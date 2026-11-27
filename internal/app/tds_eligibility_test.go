@@ -56,15 +56,15 @@ func TestTDSEligibilityFollowsObservedOperation(t *testing.T) {
 	}
 	edit := []string{"set-field-description", "--work-copy", fixtureTDSCopy, "--field", "Sales", "--description", "Gross sales"}
 	plan := h.ds(true, append(edit, "--preview")...)
-	requireTDSJSON(t, plan, `"action":"add"`, `"status":"projected"`, `"preview_token"`)
-	if strings.Contains(plan, `"operation":"datasource.tds.add"`) {
+	requireTDSJSON(t, plan, `"action":"update"`, `"status":"projected"`, `"preview_token"`)
+	if strings.Contains(plan, `"operation":"datasource.tds.update"`) {
 		t.Fatal("edit preview claimed evidence from an unsubmitted write", plan)
 	}
 	if h.fixture.writeCount() != 1 {
 		t.Fatal("edit preview wrote to Tableau")
 	}
 	actual := h.ds(true, edit...)
-	requireTDSJSON(t, actual, `"operation":"datasource.tds.add"`, `"reason":"operation_confirmed"`, `"status":"verified"`)
+	requireTDSJSON(t, actual, `"operation":"datasource.tds.update"`, `"reason":"operation_confirmed"`, `"status":"verified"`)
 	review := fmt.Sprintf("target:\n  server: %s\n  site_luid: %s\n  datasource_luid: %s\n  work_copy_luid: %s\nchanges:\n  - op: set-field-description\n    field: Sales\n    description: Gross sales\n", h.server.URL, fixtureTDSSite, fixtureTDSOriginal, fixtureTDSCopy)
 	if err := os.WriteFile(filepath.Join(h.ws, "review.yaml"), []byte(review), 0600); err != nil {
 		t.Fatal(err)

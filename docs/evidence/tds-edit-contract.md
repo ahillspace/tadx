@@ -6,8 +6,8 @@ Build with `-tags tds_qualification` to test checkout, reads, edits, and tags wi
 Managed policy, saved exact-site consent, and Tableau authorization apply to the qualification build.
 Both save modes remain gated in this build because they need destination and dispatch guarantees.
 The wire and action fixtures use simulated responses.
-Live qualification reports from Tableau Cloud informed the behavior described here.
-Those reports used TADX readback and error output, with no raw REST captures.
+Raw REST 3.30 tests on one Tableau Cloud qualification site confirmed the read and write behavior below.
+The test results establish observations for that site and version.
 
 ## Provider documentation
 
@@ -25,22 +25,28 @@ Both are UUIDs.
 
 | Operation | Request and provider evidence | TADX behavior and verification |
 | --- | --- | --- |
-| [Create work copy](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#create_work_copy) | `POST datasource/D/workcopy`, no body. HTTP 201 carries `tdsWorkCopy.workCopyLuid`. | Retain the pending attempt before dispatch. Associate the returned copy with the checked-out source. After response loss, recover the attempt by source before allocating again. |
+| [Create work copy](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#create_work_copy) | `POST datasource/D/workcopy` with zero body bytes and `Content-Length: 0`. HTTP 201 carries `tdsWorkCopy.workCopyLuid`. | Retain the pending attempt before dispatch. Associate the returned copy with the checked-out source. After response loss, recover the attempt by source before allocating again. |
 | [Read published elements](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#read_data_source_elements) | `GET datasource/D` with `elementType` and optional exact `name`. HTTP 200 carries `tdsElementList`, including any per-record gRPC errors. | Read `Column`, `FieldDescription` and `TableDescription` by name or collection within the response byte bound. `--limit` and `--all` select returned rows for display. Read the published LUID for independent save verification. |
-| [Read work-copy elements](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#read_work_copy_elements) | `GET workcopy/C` with the same query and read envelope. For either read route only HTTP 404 with sub-code `404065` establishes a missing named element. | A per-record error or omitted property leaves the value unknown. Verify column identity separately when setting a field description. A present empty description differs from an absent description. |
+| [Read work-copy elements](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#read_work_copy_elements) | `GET workcopy/C` with the same query and read envelope. Raw responses omitted `elementType`, returned all tested collection rows in one response, and varied collection order. | Use the requested element type and sort collections by exact name. A per-record error or omitted property leaves the value unknown. HTTP 404 with sub-code `404065` is a missing named element, separate from an existing description whose value is empty. |
 | [Add descriptions](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#add_work_copy_elements) | `POST workcopy/C` with a nonempty `tdsElementList`. Each entry carries a field or table description, name and description text. Full success returns HTTP 201 and an empty response object. | Add the exact named description after observing absence. The table-description read can establish absence of a description, but cannot independently identify its underlying table. |
 | [Update elements](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#update_work_copy_elements) | `PUT workcopy/C` with a description entry or a `Column` entry changing one of `caption`, `type` or `role`. Full success returns HTTP 200 and an empty response object. | TADX accepts the observed `CONTINUOUS`, `ORDINAL` and `NOMINAL` type names and `DIMENSION` and `MEASURE` role names. Exact readback verifies applicability to each field. |
-| [Delete elements](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#delete_work_copy_elements) | `DELETE workcopy/C` with `tdsElementList` entries containing a name and an element type. The reference lists column and description removal. Full success returns HTTP 200 and an empty response object. | An absent or present-empty description satisfies removal. The tested Cloud provider refused Column DELETE as unimplemented, so `delete-column` is gated. |
-| [Publish work copy](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#publish_work_copy) | `POST workcopy/C/publish` with `datasource.name` and optional `datasource.description`. HTTP 201 returns `tdsWorkCopy.datasourceLuid`. | Save as new requires verified create-only behavior and project placement before activation. Save overwrite requires a separately evidenced wire contract. Compare the exact destination and requested properties after an acknowledged save. |
+| [Delete elements](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#delete_work_copy_elements) | `DELETE workcopy/C` with `tdsElementList` entries containing a name and an element type. Raw field-description deletes returned HTTP 200 for set, cleared and never-set fields, and subsequent reads returned an empty string. | An exact empty string satisfies removal. The tested Cloud provider refused Column DELETE as unimplemented, so `delete-column` is gated. |
+| [Publish work copy](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#publish_work_copy) | `POST workcopy/C/publish` takes `datasource.name` and optional `datasource.description`. The reference describes a new datasource LUID. Both raw attempts returned HTTP 500 with sub-code `500000`. | Save as new requires verified create-only behavior and project placement before activation. Save overwrite requires a separately evidenced wire contract. |
 
 **Element failure handling.** The edit endpoints return failed elements in `tdsElementResult` and use the first failure's translated HTTP status.
-TADX submits one ordered logical edit per request after validating the complete plan.
-It checks the requested postconditions after the final write, including fields that already matched during preflight.
-Collection observations can serve multiple exact selectors during preflight, review and final checks, with named fallback when a requested property is unavailable.
-An exact failure receipt identifies a refused item.
-After a lost response the exact readback reports current state, while attribution stays unknown.
-A matching later read cannot identify which writer caused the change.
-The remaining entries stay unattempted.
+In the raw mixed PUT tests, a single invalid element caused both edits to be rejected, regardless of entry order.
+TADX groups compatible edits into one request with one property per column element.
+Different HTTP methods and dependent role and type changes require separate requests.
+For a refused request, named readback checks for changes and the response identifies the offending elements when possible.
+TADX stops submitting further writes after failure.
+After a lost or ambiguous response, exact readback reports current state and attribution stays unknown.
+After an acknowledgement, TADX verifies the requested values and reports a nonzero exit for a known mismatch.
+The final verification also checks values observed before a subsequent write.
+
+**Provider observations.** A successful role change reset the observed type to `ORDINAL` for `DIMENSION` or `CONTINUOUS` for `MEASURE`.
+Tableau acknowledged some table-description, type and generated-caption edits without applying the requested value.
+TADX identifies generated fields with names in the `usr:…:qk` shape as read-only and excludes them from templates.
+The provider returned the same `403004` for missing and inaccessible targets, and `400` with sub-code `409004` for malformed work-copy UUIDs.
 
 **Tags.** Published datasource tags use REST 1.0+ paths under `/api/{version}/sites/{site}/datasources/{id}/tags`.
 Addition uses PUT with tag labels and returns HTTP 200 with the resulting tags.

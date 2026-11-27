@@ -26,14 +26,34 @@ type TDSDisplayCoverage struct {
 
 type EditObservation struct {
 	*TDSDisplayCoverage
-	Eligibility      value.TDSEligibility `json:"eligibility,omitzero"`
-	ElementType      string               `json:"element_type"`
-	Name             string               `json:"name,omitempty"`
-	Absent           bool                 `json:"absent,omitempty"`
-	Elements         []value.TDSElement   `json:"elements"`
-	Complete         bool                 `json:"complete"`
-	Problem          string               `json:"problem,omitempty"`
-	TableauRequestID string               `json:"tableau_request_id,omitempty"`
+	Eligibility       value.TDSEligibility `json:"eligibility,omitzero"`
+	ElementType       string               `json:"element_type"`
+	Name              string               `json:"name,omitempty"`
+	Absent            bool                 `json:"absent,omitempty"`
+	Elements          []value.TDSElement   `json:"elements"`
+	NonEditableFields []string             `json:"non_editable_fields,omitempty"`
+	Complete          bool                 `json:"complete"`
+	Problem           string               `json:"problem,omitempty"`
+	TableauRequestID  string               `json:"tableau_request_id,omitempty"`
+}
+
+// Mark only columns in the current projection so hidden names respect the display limit.
+func (obs *EditObservation) markNonEditableFields() {
+	obs.NonEditableFields = nil
+	if obs.ElementType != "Column" {
+		return
+	}
+	if obs.Name != "" {
+		if TDSGeneratedField(obs.Name) {
+			obs.NonEditableFields = []string{obs.Name}
+		}
+		return
+	}
+	for _, element := range obs.Elements {
+		if TDSGeneratedField(element.Name) {
+			obs.NonEditableFields = append(obs.NonEditableFields, element.Name)
+		}
+	}
 }
 
 type CopyInspection struct {
@@ -104,6 +124,7 @@ func InspectTDSElements(ctx context.Context, reader TDSReader, kind string, targ
 		if obs.Elements == nil {
 			obs.Elements = []value.TDSElement{}
 		}
+		obs.markNonEditableFields()
 		if err == nil && !obs.Complete {
 			err = errors.New("Tableau returned an incomplete read record")
 		}

@@ -552,6 +552,8 @@ func TestTDSTemplateFallbackPreservesReadFailures(t *testing.T) {
 					io.WriteString(w, `{"tdsElementList":[{"name":"Sales","column":{"caption":"First"}},{"name":"Sales","column":{"caption":"Second"}}]}`)
 				case mode == "failed-description" && kind == "FieldDescription":
 					io.WriteString(w, `{"tdsElementList":[{"name":"Sales","error":{"code":7,"message":"Denied"}}]}`)
+				case mode == "unconfirmed-absence" && kind == "FieldDescription":
+					io.WriteString(w, `{"tdsElementList":[]}`)
 				default:
 					return false
 				}

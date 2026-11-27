@@ -17,7 +17,7 @@ func TestTDSColumnVerbsGuardAndVerifyTheExactEdit(t *testing.T) {
 	workflow.options = withSiteMutationConsent(t, workflow.options, true)
 	workflow.ds(true, "checkout", "--id", fixtureTDSOriginal)
 	for _, tc := range []struct{ property, value string }{
-		{"caption", "Revenue revised"}, {"role", "MEASURE"}, {"type", "CONTINUOUS"},
+		{"caption", "Revenue revised"}, {"role", "MEASURE"}, {"type", "ORDINAL"},
 	} {
 		op := "set-column-" + tc.property
 		t.Run(op, func(t *testing.T) {
@@ -71,7 +71,7 @@ func TestTDSColumnPreflightDistinguishesNamedAbsenceAndAmbiguousRefusal(t *testi
 	}
 	h.fixture.mu.Unlock()
 	out = h.ds(false, args...)
-	requireTDSJSON(t, out, `"upstream_code":"403004"`, "missing or invisible target", "--field Missing", `"presence":"unknown"`)
+	requireTDSJSON(t, out, `"upstream_code":"403004"`, "not found or not accessible", "--field Missing", `"presence":"unknown"`)
 	if h.fixture.writeCount() != 1 {
 		t.Fatal("preflight submitted an edit")
 	}
@@ -142,7 +142,7 @@ func TestTDSCheckoutAttemptShowsHistoryAndChecksCurrentReachability(t *testing.T
 	for _, summary := range []string{"Forbidden", "Permission denied"} {
 		setResponse(403, "403004", summary)
 		out = h.ds(false, verify...)
-		requireTDSJSON(t, out, `"verification":"unknown"`, `"outcome":"confirmed"`, `"upstream_code":"403004"`, `"permission":"unknown"`, "missing or invisible target", "current-read")
+		requireTDSJSON(t, out, `"verification":"unknown"`, `"outcome":"confirmed"`, `"upstream_code":"403004"`, `"permission":"unknown"`, "not found or not accessible", "current-read")
 	}
 	setResponse(405, "405001", "Method not allowed")
 	out = h.ds(false, verify...)

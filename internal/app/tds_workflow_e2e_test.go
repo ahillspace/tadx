@@ -53,6 +53,7 @@ type tdsWorkflowServer struct {
 	source, copy, published map[string]value.TDSElement
 	tag, name               string
 	reject                  string
+	ackWithoutEffect        string
 	writes                  []string
 }
 
@@ -60,7 +61,11 @@ func tdsEntryKey(kind, name string) string { return kind + "/" + name }
 func newTDSWorkflowServer(t *testing.T) *tdsWorkflowServer {
 	caption, role, fieldType := "Revenue", "DIMENSION", "ORDINAL"
 	v := value.TDSElement{Name: "Sales", Column: &value.TDSColumn{Caption: &caption, Role: &role, Type: &fieldType}}
-	return &tdsWorkflowServer{t: t, source: map[string]value.TDSElement{"Column/Sales": v}}
+	return &tdsWorkflowServer{t: t, source: map[string]value.TDSElement{
+		"Column/Sales":            v,
+		"FieldDescription/Sales":  {Name: "Sales", Description: new("")},
+		"TableDescription/Orders": {Name: "Orders", Description: new("")},
+	}}
 }
 func (f *tdsWorkflowServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -183,54 +188,7 @@ func (f *tdsWorkflowServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(201)
 		fmt.Fprintf(w, `{"tdsWorkCopy":{"datasourceLuid":%q}}`, fixtureTDSPublished)
 	case r.URL.Path == wcPath && (r.Method == "POST" || r.Method == "PUT" || r.Method == "DELETE"):
-		var req struct {
-			Elements []value.TDSElement `json:"tdsElementList"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Elements) != 1 {
-			f.t.Error("invalid edit request")
-			w.WriteHeader(400)
-			return
-		}
-		el := req.Elements[0]
-		key := tdsEntryKey(el.ElementType, el.Name)
-		f.writes = append(f.writes, r.Method+" "+key)
-		if key == f.reject {
-			w.WriteHeader(403)
-			fmt.Fprintf(w, `{"tdsElementResult":[{"elementType":%q,"name":%q,"status":{"code":403}}]}`, el.ElementType, el.Name)
-			return
-		}
-		if r.Method == "DELETE" {
-			if el.ElementType == "Column" {
-				w.WriteHeader(400)
-				fmt.Fprintf(w, `{"tdsElementResult":[{"elementType":%q,"name":%q,"status":{"code":400,"message":"Delete is unimplemented for Column Elements"}}]}`, el.ElementType, el.Name)
-				return
-			}
-			el.Description = new("")
-			f.copy[key] = el
-		} else {
-			if el.Column != nil {
-				col := *f.copy[key].Column
-				switch {
-				case el.Column.Caption != nil:
-					col.Caption = el.Column.Caption
-				case el.Column.Role != nil:
-					col.Role = el.Column.Role
-					col.Type = new("ORDINAL")
-				case el.Column.Type != nil:
-					col.Type = el.Column.Type
-				default:
-					f.t.Error("missing column property")
-					w.WriteHeader(400)
-					return
-				}
-				el.Column = &col
-			}
-			f.copy[key] = el
-		}
-		if r.Method == "POST" {
-			w.WriteHeader(201)
-		}
-		io.WriteString(w, "{}")
+		f.serveEdit(w, r)
 	case strings.Contains(r.URL.Path, "metadata") || strings.Contains(r.URL.Path, "vizql"):
 		w.WriteHeader(403)
 		io.WriteString(w, `{"error":{"code":"403004","summary":"Optional metadata unavailable"}}`)
@@ -239,6 +197,71 @@ func (f *tdsWorkflowServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 	}
 }
+
+func (f *tdsWorkflowServer) serveEdit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Elements []value.TDSElement `json:"tdsElementList"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Elements) < 1 || len(req.Elements) > 50 {
+		f.t.Error("invalid edit request")
+		w.WriteHeader(400)
+		return
+	}
+	keys := make([]string, len(req.Elements))
+	for i, el := range req.Elements {
+		keys[i] = tdsEntryKey(el.ElementType, el.Name)
+	}
+	f.writes = append(f.writes, r.Method+" "+strings.Join(keys, ","))
+	// Tableau's observed refusal for any member leaves all members unchanged.
+	for i, el := range req.Elements {
+		if keys[i] == f.reject {
+			w.WriteHeader(403)
+			fmt.Fprintf(w, `{"tdsElementResult":[{"elementType":%q,"name":%q,"status":{"code":403}}]}`, el.ElementType, el.Name)
+			return
+		}
+		if r.Method == "DELETE" && el.ElementType == "Column" {
+			w.WriteHeader(400)
+			fmt.Fprintf(w, `{"tdsElementResult":[{"elementType":%q,"name":%q,"status":{"code":400,"message":"Delete is unimplemented for Column Elements"}}]}`, el.ElementType, el.Name)
+			return
+		}
+	}
+	edited := maps.Clone(f.copy)
+	for i, el := range req.Elements {
+		key := keys[i]
+		if key == f.ackWithoutEffect {
+			continue
+		}
+		if r.Method == "DELETE" {
+			el.Description = new("")
+		} else if el.Column != nil {
+			col := *f.copy[key].Column
+			switch {
+			case el.Column.Caption != nil:
+				col.Caption = el.Column.Caption
+			case el.Column.Role != nil:
+				col.Role = el.Column.Role
+				col.Type = new("ORDINAL")
+				if *el.Column.Role == "MEASURE" {
+					col.Type = new("CONTINUOUS")
+				}
+			case el.Column.Type != nil:
+				col.Type = el.Column.Type
+			default:
+				f.t.Error("missing column property")
+				w.WriteHeader(400)
+				return
+			}
+			el.Column = &col
+		}
+		edited[key] = el
+	}
+	f.copy = edited
+	if r.Method == "POST" {
+		w.WriteHeader(201)
+	}
+	io.WriteString(w, "{}")
+}
+
 func (f *tdsWorkflowServer) writeCount() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.writes) }
 
 type fixtureTDSSave struct {
@@ -504,8 +527,11 @@ func TestTDSWorkflowCLI(t *testing.T) {
 	h.fixture.mu.Lock()
 	h.fixture.reject = "TableDescription/Orders"
 	h.fixture.mu.Unlock()
-	requireTDSJSON(t, h.ds(false, runFile...), "verified", "rejected", "unattempted", "Bookings")
+	requireTDSJSON(t, h.ds(false, runFile...), `"outcome":"not_applied"`, `"status":"rejected"`, `"status":"unattempted"`, "Bookings")
 	h.fixture.mu.Lock()
+	if len(h.fixture.writes) != prior+1 || *h.fixture.copy["Column/Sales"].Column.Caption != "Revenue" || *h.fixture.copy["TableDescription/Orders"].Description != "" {
+		t.Error("rejected edit request applied a member or replayed the batch")
+	}
 	h.fixture.reject = ""
 	h.fixture.mu.Unlock()
 	requireTDSJSON(t, h.ds(true, runFile...), "unchanged", "verified")
@@ -569,7 +595,7 @@ func TestTDSWorkflowCLI(t *testing.T) {
 
 }
 
-func TestTDSWorkflowCLIVerifiesBatchAfterRoleResetsType(t *testing.T) {
+func TestTDSWorkflowCLIOrdersRoleBeforeTypeAndRechecksTheReset(t *testing.T) {
 	h := newTDSWorkflowCLI(t)
 	h.options = withSiteMutationConsent(t, h.options, true)
 	h.ds(true, "checkout", "--id", fixtureTDSOriginal)
@@ -580,7 +606,7 @@ func TestTDSWorkflowCLIVerifiesBatchAfterRoleResetsType(t *testing.T) {
 changes:
   - op: set-column-type
     field: Sales
-    type: CONTINUOUS
+    type: ORDINAL
   - op: set-column-role
     field: Sales
     role: MEASURE
@@ -589,12 +615,35 @@ changes:
 		t.Fatal(err)
 	}
 	args := []string{"--workspace", "work", "--from-changes", "coupled.yaml"}
-	out := h.ds(false, append([]string{"apply-changes"}, args...)...)
-	requireTDSJSON(t, out, `"status":"unverified"`, `"status":"verified"`, "ORDINAL", "CONTINUOUS", "MEASURE")
+	apply := append([]string{"apply-changes"}, args...)
+	preview := h.ds(true, append(apply, "--preview")...)
+	var planResult ds.EditOutput
+	if err := json.Unmarshal([]byte(preview), &planResult); err != nil || len(planResult.Items) != 2 || planResult.Items[0].Index != 2 || planResult.Items[0].Op != "set-column-role" || planResult.Items[1].Index != 1 || planResult.Items[1].Op != "set-column-type" || planResult.PreviewToken == "" {
+		t.Fatalf("dependency and original indices were lost: %s", preview)
+	}
+	requireTDSJSON(t, preview, "reset", "CONTINUOUS")
+	out := h.ds(true, append(apply, "--expect-preview", planResult.PreviewToken)...)
+	if strings.Count(out, `"status":"verified"`) != 2 {
+		t.Fatalf("role and final type were not verified: %s", out)
+	}
 	if h.fixture.writeCount() != 3 {
 		t.Fatal("batch did not submit both ordered edits exactly once")
 	}
-	requireTDSJSON(t, h.ds(false, append([]string{"work-copy"}, args...)...), `"status":"different"`, `"status":"matched"`, "ORDINAL")
+	requireTDSJSON(t, h.ds(true, append([]string{"work-copy"}, args...)...), `"status":"matched"`, "ORDINAL", "MEASURE")
+}
+
+func TestTDSWorkflowCLIAcknowledgedWithoutEffectIsNotApplied(t *testing.T) {
+	h := newTDSWorkflowCLI(t)
+	h.options = withSiteMutationConsent(t, h.options, true)
+	h.ds(true, "checkout", "--id", fixtureTDSOriginal)
+	h.fixture.mu.Lock()
+	h.fixture.ackWithoutEffect = "TableDescription/Orders"
+	h.fixture.mu.Unlock()
+	result := h.ds(false, "set-table-description", "--work-copy", fixtureTDSCopy, "--table", "Orders", "--description", "Line items")
+	requireTDSJSON(t, result, `"submission":"acknowledged"`, `"status":"not_applied"`, `"observed":{"presence":"present","value":""}`)
+	if h.fixture.writeCount() != 2 {
+		t.Fatal("unapplied acknowledgement was replayed")
+	}
 }
 
 func TestTDSWorkflowCLIUnknownCheckoutRecovery(t *testing.T) {

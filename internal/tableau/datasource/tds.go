@@ -1,13 +1,16 @@
 package datasource
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ahillspace/tadx/internal/tableau"
 	"github.com/ahillspace/tadx/internal/value"
@@ -186,6 +189,7 @@ func (c *Client) ReadTDSElements(ctx context.Context, targetKind, id, elementTyp
 		}
 		read.Elements = append(read.Elements, el)
 	}
+	slices.SortFunc(read.Elements, func(a, b value.TDSElement) int { return cmp.Compare(a.Name, b.Name) })
 	if incomplete {
 		return read, tableau.NewProtocolError(op, response, errors.New("Tableau reported one or more failed TDS read records"), false)
 	}
@@ -203,82 +207,121 @@ func protectedElement(response tableau.Response, el value.TDSElement) bool {
 	return el.Column != nil && (contains(el.Column.Caption) || contains(el.Column.Role) || contains(el.Column.Type))
 }
 
-// EditTDSElement dispatches one property at a time. An edit response contains
-// only failures; a successful acknowledgement still needs exact readback.
-func (c *Client) EditTDSElement(ctx context.Context, copyID, verb string, element value.TDSElement) (result value.TDSReceipt, resultErr error) {
+type tdsElementID struct {
+	kind string
+	name string
+}
+
+// EditTDSElements sends one request for compatible edits. Failure records
+// name offending elements. An acknowledgement still requires exact readback.
+func (c *Client) EditTDSElements(ctx context.Context, copyID, verb string, elements []value.TDSElement) (result value.TDSReceipt, failures []value.TDSElementFailure, resultErr error) {
 	op := "datasource.tds." + verb
-	defer func() {
-		c.qualifyTDSReceipt(op, &result, resultErr)
-	}()
-	if !tdsElementType(element.ElementType) || element.Name == "" || element.Error != nil {
-		return value.TDSReceipt{}, errors.New("invalid TDS edit element")
-	}
-	method := http.MethodPut
-	success := http.StatusOK
+	defer func() { c.qualifyTDSReceipt(op, &result, resultErr) }()
+	method, success := http.MethodPut, http.StatusOK
 	switch verb {
 	case "add":
 		method, success = http.MethodPost, http.StatusCreated
-		if element.ElementType == "Column" {
-			return value.TDSReceipt{}, errors.New("Tableau does not add TDS columns")
-		}
 	case "update":
 	case "delete":
 		method = http.MethodDelete
-		if element.Description != nil || element.Column != nil {
-			return value.TDSReceipt{}, errors.New("TDS element deletion takes only type and name")
-		}
 	default:
-		return value.TDSReceipt{}, errors.New("unknown TDS edit verb")
+		return value.TDSReceipt{Status: "not_attempted"}, nil, errors.New("unknown TDS edit verb")
 	}
-	if method != http.MethodDelete {
-		if element.ElementType == "Column" {
-			if element.Description != nil || element.Column == nil || !singleColumnProperty(*element.Column) {
-				return value.TDSReceipt{}, errors.New("TDS column update requires exactly one caption, role or type")
-			}
-		} else if element.Column != nil || element.Description == nil {
-			return value.TDSReceipt{}, errors.New("TDS description edits require an explicit description")
+	if len(elements) < 1 || len(elements) > 50 {
+		return value.TDSReceipt{Status: "not_attempted"}, nil, errors.New("a TDS edit request requires one to 50 elements")
+	}
+	submitted := make(map[tdsElementID]bool, len(elements))
+	for _, el := range elements {
+		if err := validateTDSEditElement(method, el); err != nil {
+			return value.TDSReceipt{Status: "not_attempted"}, nil, err
 		}
+		id := tdsElementID{el.ElementType, el.Name}
+		if submitted[id] {
+			return value.TDSReceipt{Status: "not_attempted"}, nil, errors.New("TDS edit request repeats an element identity")
+		}
+		submitted[id] = true
 	}
 	body, err := json.Marshal(struct {
 		Elements []value.TDSElement `json:"tdsElementList"`
-	}{[]value.TDSElement{element}})
+	}{elements})
 	if err != nil {
-		return value.TDSReceipt{}, err
+		return value.TDSReceipt{Status: "not_attempted"}, nil, err
 	}
 	response, err := c.doTDS(ctx, "workcopy", copyID, "", tableau.Request{Method: method, Operation: op, Body: body})
 	if err != nil {
 		got := failedReceipt(err)
-		var body struct {
-			Failures []struct {
-				Type   string           `json:"elementType"`
-				Name   string           `json:"name"`
-				Status *value.TDSStatus `json:"status"`
-			} `json:"tdsElementResult"`
+		var envelope map[string]json.RawMessage
+		if json.Unmarshal(response.Body, &envelope) != nil || envelope["tdsElementResult"] == nil {
+			return got, nil, err
 		}
-		if json.Unmarshal(response.Body, &body) == nil && body.Failures != nil {
-			got.Status = "unknown"
-			if len(body.Failures) == 1 {
-				f := body.Failures[0]
-				if f.Type == element.ElementType && f.Name == element.Name && f.Status != nil && f.Status.Code == response.StatusCode {
-					f.Status.Message = response.Diagnostic(f.Status.Message)
-					got.Failure = f.Status
-					// Server-side or intermediary failures do not establish that no
-					// state changed. Keep the per-element status for exact recovery.
-					if f.Status.Code < http.StatusInternalServerError {
-						got.Status = "rejected"
-					}
-				}
-			}
+		got.Status = "unknown"
+		if len(envelope) != 1 {
+			return got, nil, err
 		}
-		return got, err
+		failures = tdsElementFailures(envelope["tdsElementResult"], response, submitted)
+		if len(failures) == 0 {
+			return got, nil, err
+		}
+		if len(elements) == 1 {
+			got.Failure = &failures[0].Status
+		}
+		if !slices.ContainsFunc(failures, func(f value.TDSElementFailure) bool {
+			return f.Status.Code >= http.StatusInternalServerError
+		}) {
+			got.Status = "rejected"
+		}
+		return got, failures, err
 	}
 	got := value.TDSReceipt{Status: "unknown", TableauRequestID: response.TableauRequestID}
 	var envelope map[string]json.RawMessage
 	if response.StatusCode != success || json.Unmarshal(response.Body, &envelope) != nil || envelope == nil || len(envelope) != 0 {
-		return got, tableau.NewProtocolError(op, response, errors.New("unexpected TDS edit acknowledgement"), false)
+		return got, nil, tableau.NewProtocolError(op, response, errors.New("unexpected TDS edit acknowledgement"), false)
 	}
 	got.Status = "acknowledged"
-	return got, nil
+	return got, nil, nil
+}
+
+func validateTDSEditElement(method string, element value.TDSElement) error {
+	if !tdsElementType(element.ElementType) || element.Name == "" || !utf8.ValidString(element.Name) || element.Error != nil {
+		return errors.New("invalid TDS edit element")
+	}
+	if method == http.MethodDelete {
+		if element.ElementType == "Column" {
+			return errors.New("Tableau does not implement deletion of TDS columns")
+		}
+		if element.Description != nil || element.Column != nil {
+			return errors.New("TDS element deletion takes only type and name")
+		}
+		return nil
+	}
+	if element.ElementType == "Column" {
+		if method == http.MethodPost {
+			return errors.New("Tableau does not add TDS columns")
+		}
+		if element.Description != nil || element.Column == nil || !singleColumnProperty(*element.Column) {
+			return errors.New("TDS column update requires exactly one caption, role or type")
+		}
+	} else if element.Column != nil || element.Description == nil {
+		return errors.New("TDS description edits require an explicit description")
+	}
+	return nil
+}
+
+func tdsElementFailures(raw json.RawMessage, response tableau.Response, submitted map[tdsElementID]bool) []value.TDSElementFailure {
+	var failures []value.TDSElementFailure
+	if json.Unmarshal(raw, &failures) != nil || len(failures) == 0 || len(failures) > len(submitted) || failures[0].Status.Code != response.StatusCode {
+		return nil
+	}
+	for i := range failures {
+		f := &failures[i]
+		id := tdsElementID{f.ElementType, f.Name}
+		if !submitted[id] || f.Status.Code < 400 || f.Status.Code > 599 || response.ContainsCredential(f.Name) {
+			return nil
+		}
+		delete(submitted, id)
+		f.Status.Message = response.Diagnostic(f.Status.Message)
+	}
+	return failures
 }
 
 func singleColumnProperty(column value.TDSColumn) bool {

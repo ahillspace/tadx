@@ -17,6 +17,7 @@ var editTarget = EditTarget{Server: "https://tableau.example.test", SiteLUID: "0
 type editFixture struct {
 	values     map[string]value.TDSElement
 	writes     []string
+	requests   [][]value.TDSElement
 	reads      []string
 	collection func(string) (value.TDSRead, error)
 	afterWrite func()
@@ -43,20 +44,44 @@ func (f *editFixture) ReadTDSElements(_ context.Context, _, _, kind, name string
 	}
 	return value.TDSRead{Elements: []value.TDSElement{e}}, nil
 }
-func (f *editFixture) EditTDSElement(_ context.Context, _ string, verb string, e value.TDSElement) (value.TDSReceipt, error) {
-	f.writes = append(f.writes, verb+" "+e.Name)
-	if verb == "delete" {
-		delete(f.values, e.ElementType+e.Name)
-	} else {
-		f.values[e.ElementType+e.Name] = e
+func (f *editFixture) EditTDSElements(_ context.Context, _ string, verb string, elements []value.TDSElement) (value.TDSReceipt, []value.TDSElementFailure, error) {
+	f.requests = append(f.requests, elements)
+	for _, e := range elements {
+		f.writes = append(f.writes, verb+" "+e.Name)
+		key := e.ElementType + e.Name
+		if verb == "delete" && e.ElementType == "Column" {
+			delete(f.values, key)
+		} else if verb == "delete" {
+			e.Description = new("")
+			f.values[key] = e
+		} else if patch := e.Column; patch != nil {
+			col := *f.values[key].Column
+			if patch.Caption != nil {
+				col.Caption = patch.Caption
+			}
+			if patch.Role != nil {
+				col.Role = patch.Role
+				col.Type = new("ORDINAL")
+				if *patch.Role == "MEASURE" {
+					col.Type = new("CONTINUOUS")
+				}
+			}
+			if patch.Type != nil {
+				col.Type = patch.Type
+			}
+			e.Column = &col
+			f.values[key] = e
+		} else {
+			f.values[key] = e
+		}
 	}
 	if f.afterWrite != nil {
 		f.afterWrite()
 	}
 	if f.failWrite {
-		return value.TDSReceipt{Status: "unknown"}, errors.New("response lost")
+		return value.TDSReceipt{Status: "unknown"}, nil, errors.New("response lost")
 	}
-	return value.TDSReceipt{Status: "acknowledged", TableauRequestID: fmt.Sprintf("write-%d", len(f.writes))}, nil
+	return value.TDSReceipt{Status: "acknowledged", TableauRequestID: fmt.Sprintf("write-%d", len(f.requests))}, nil, nil
 }
 func editFields(names ...string) *editFixture {
 	f := &editFixture{values: map[string]value.TDSElement{}}
@@ -68,6 +93,7 @@ func editFields(names ...string) *editFixture {
 func TestTDSEditOrderedEffects(t *testing.T) {
 	f := editFields("Sales", "Date")
 	changes := []EditChange{{Op: "set-field-description", Field: "Sales", Description: "Amount"}, {Op: "set-field-description", Field: "Date", Description: "Placed on"}}
+	f.values["FieldDescriptionDate"] = value.TDSElement{Name: "Date", Description: new("old")}
 	preview, err := Edit(t.Context(), f, editTarget, "demo", changes, true, "")
 	if err != nil || len(f.writes) > 0 || preview.PreviewToken == "" {
 		t.Fatalf("preview %#v %v", preview, err)
@@ -84,7 +110,7 @@ func TestTDSEditUnknownIsNeverReplayed(t *testing.T) {
 	f := editFields("outside collection", "B")
 	f.failWrite = true
 	out, err := Edit(t.Context(), f, editTarget, "demo", []EditChange{{Op: "set-field-description", Field: "outside collection", Description: "value"}, {Op: "set-field-description", Field: "B", Description: "next"}}, false, "")
-	if err == nil || len(f.writes) != 1 || out.Items[0].Status != "unknown" || out.Items[0].Observed.Value != "value" || out.Items[1].Status != "unattempted" || !strings.Contains(out.Help[0], "--field") {
+	if err == nil || len(f.requests) != 1 || len(f.requests[0]) != 2 || out.Items[0].Status != "unknown" || out.Items[0].Observed.Value != "value" || out.Items[1].Status != "unknown" || !strings.Contains(out.Help[0], "--field") {
 		t.Fatalf("uncertainty %#v %v", out, err)
 	}
 }
@@ -103,7 +129,6 @@ func TestTDSEditMethodsAndReview(t *testing.T) {
 		{EditChange{Op: "set-table-description", Table: "X", Description: "new"}, new("new"), "unchanged"},
 		{EditChange{Op: "remove-table-description", Table: "X"}, new("old"), "delete"},
 		{EditChange{Op: "remove-field-description", Field: "X"}, new("old"), "delete"},
-		{EditChange{Op: "remove-field-description", Field: "X"}, nil, "unchanged"},
 		{EditChange{Op: "set-column-caption", Field: "X", Caption: "new"}, new("old"), "update"},
 		{EditChange{Op: "set-column-type", Field: "X", Type: "NOMINAL"}, new("CONTINUOUS"), "update"},
 		{EditChange{Op: "set-column-role", Field: "X", Role: "DIMENSION"}, new("MEASURE"), "update"},
@@ -167,55 +192,84 @@ type refusal struct {
 	status string
 }
 
-func (r refusal) EditTDSElement(_ context.Context, _ string, _ string, _ value.TDSElement) (value.TDSReceipt, error) {
-	return value.TDSReceipt{Status: r.status, TableauRequestID: "request-1", Failure: &value.TDSStatus{Code: 403}}, errors.New("insufficient rights")
+func (r refusal) EditTDSElements(_ context.Context, _, _ string, elements []value.TDSElement) (value.TDSReceipt, []value.TDSElementFailure, error) {
+	r.requests = append(r.requests, elements)
+	return value.TDSReceipt{Status: r.status, TableauRequestID: "request-1"}, []value.TDSElementFailure{
+		{ElementType: "FieldDescription", Name: "Y", Status: value.TDSStatus{Code: 403, Message: "denied"}},
+		{ElementType: "FieldDescription", Name: "Z", Status: value.TDSStatus{Code: 403, Message: "unsupported"}},
+	}, errors.New("insufficient rights")
 }
+
 func TestTDSEditRejectionRetainsReceipt(t *testing.T) {
-	for _, tc := range []struct{ wire, want string }{{"rejected", "rejected"}, {"not_attempted", "unattempted"}} {
-		client := refusal{editFields("X", "Y"), tc.wire}
-		out, err := Edit(t.Context(), client, editTarget, "test", []EditChange{{Op: "set-field-description", Field: "X", Description: "amount"}, {Op: "set-field-description", Field: "Y", Description: "later"}}, false, "")
-		if err == nil || out.Items[0].Status != tc.want || out.Items[0].Failure.Code != 403 || out.Items[0].TableauRequestID != "request-1" || out.Items[1].Status != "unattempted" {
-			t.Fatal(out, err)
+	for _, status := range []string{"rejected", "unknown"} {
+		client := refusal{editFields("X", "Y", "Z"), status}
+		ops := []EditChange{
+			{Op: "set-field-description", Field: "X", Description: "x"},
+			{Op: "set-field-description", Field: "Y", Description: "y"},
+			{Op: "set-field-description", Field: "Z", Description: "z"},
+			{Op: "set-column-caption", Field: "X", Caption: "later"},
+		}
+		out, err := Edit(t.Context(), client, editTarget, "test", ops, false, "")
+		failure, ok := errors.AsType[*errs.Error](err)
+		wantOutcome := errs.OutcomeNotApplied
+		if status == "unknown" {
+			wantOutcome = errs.OutcomeUnknown
+		}
+		if !ok || failure.Outcome != wantOutcome || failure.Failed != "2: set-field-description" || len(client.requests) != 1 || len(client.requests[0]) != 3 || len(failure.Completed) > 0 {
+			t.Fatal(out, err, client.requests)
+		}
+		if out.Items[0].Failure != nil || out.Items[1].Failure.Message != "denied" || out.Items[2].Failure.Message != "unsupported" || out.Items[3].Status != "unattempted" {
+			t.Fatal(out)
+		}
+		for _, row := range out.Items[:3] {
+			if row.Status != status || row.Submission != status || row.Observed == nil || *row.Observed != row.Before || row.TableauRequestID != "request-1" {
+				t.Fatal(row)
+			}
+		}
+		wantReads := []string{"Column X", "FieldDescription X", "Column Y", "FieldDescription Y", "Column Z", "FieldDescription Z"}
+		if !slices.Equal(client.reads[len(client.reads)-len(wantReads):], wantReads) {
+			t.Fatal(client.reads)
 		}
 	}
 }
 
-func TestTDSEditRoleResetsEarlierType(t *testing.T) {
-	for _, initialNoop := range []bool{false, true} {
+func TestTDSEditOrdersRoleBeforeType(t *testing.T) {
+	for _, tc := range []struct {
+		role, initialRole, initialType, intendedType, resetType string
+		writes                                                  int
+	}{
+		{"DIMENSION", "MEASURE", "CONTINUOUS", "NOMINAL", "ORDINAL", 2},
+		{"DIMENSION", "MEASURE", "NOMINAL", "NOMINAL", "ORDINAL", 2},
+		{"DIMENSION", "MEASURE", "CONTINUOUS", "ORDINAL", "ORDINAL", 1},
+		{"MEASURE", "DIMENSION", "ORDINAL", "CONTINUOUS", "CONTINUOUS", 1},
+	} {
 		f := editFields("Sales")
-		typ := "CONTINUOUS"
-		if initialNoop {
-			typ = "ORDINAL"
+		f.values["ColumnSales"] = value.TDSElement{Name: "Sales", Column: &value.TDSColumn{Type: &tc.initialType, Role: &tc.initialRole}}
+		ops := []EditChange{{Op: "set-column-type", Field: "Sales", Type: tc.intendedType}, {Op: "set-column-role", Field: "Sales", Role: tc.role}}
+		preview, err := Edit(t.Context(), f, editTarget, "demo", ops, true, "")
+		if err != nil || preview.Items[0].Index != 2 || preview.Items[0].Warning == "" || preview.Items[1].Action != "check_after_role" || preview.Items[1].ExpectedAfterRole.Value != tc.resetType || preview.Items[0].RequestGroup == preview.Items[1].RequestGroup {
+			t.Fatal(preview, err)
 		}
-		col := value.TDSColumn{Type: &typ, Role: new("MEASURE")}
-		f.values["ColumnSales"] = value.TDSElement{Name: "Sales", Column: &col}
-		f.afterWrite = func() {
-			e := f.values["ColumnSales"]
-			if e.Column.Role != nil {
-				col.Role = e.Column.Role
-				col.Type = new("NOMINAL")
-			} else {
-				col.Type = e.Column.Type
-			}
-			e.Column = &col
-			f.values["ColumnSales"] = e
+		out, err := Edit(t.Context(), f, editTarget, "demo", ops, false, preview.PreviewToken)
+		role, typ := out.Items[0], out.Items[1]
+		if err != nil || len(f.requests) != tc.writes || role.Status != "verified" || role.Observed.Value != tc.role || typ.Observed.Value != tc.intendedType || typ.Before.Value != tc.initialType || f.requests[0][0].Column.Role == nil {
+			t.Fatal(out, err, f.requests)
 		}
-		ops := []EditChange{{Op: "set-column-type", Field: "Sales", Type: "ORDINAL"}, {Op: "set-column-role", Field: "Sales", Role: "DIMENSION"}}
-		out, err := Edit(t.Context(), f, editTarget, "demo", ops, false, "")
-		if err == nil || out.Items[0].Status != "unverified" || out.Items[0].Observed.Value != "NOMINAL" || out.Items[1].Status != "verified" || out.Items[1].TableauRequestID == "" {
-			t.Fatalf("initialNoop=%v out=%#v err=%v", initialNoop, out, err)
+		if tc.writes == 1 && (typ.Status != "unchanged" || typ.Action != "unchanged" || typ.TableauRequestID != "" || typ.Submission != "") || tc.writes == 2 && (typ.Status != "verified" || typ.Submission != "acknowledged" || f.requests[1][0].Column.Type == nil) {
+			t.Fatal(typ)
 		}
-		wantWrites := 2
-		if initialNoop {
-			wantWrites = 1
-		}
-		if len(f.writes) != wantWrites {
-			t.Fatal(f.writes)
-		}
-		review, err := ReviewEdits(t.Context(), f, editTarget, "demo", ops)
-		if err == nil || review.Items[0].Status != "different" || review.Items[1].Status != "matched" {
-			t.Fatal(review, err)
-		}
+	}
+}
+
+func TestTDSEditRoleDoesNotAuthorizeUnexpectedType(t *testing.T) {
+	f := editFields("Sales")
+	f.values["ColumnSales"].Column.Type = new("CONTINUOUS")
+	f.values["ColumnSales"].Column.Role = new("MEASURE")
+	f.afterWrite = func() { f.values["ColumnSales"].Column.Type = new("NOMINAL") }
+	ops := []EditChange{{Op: "set-column-type", Field: "Sales", Type: "NOMINAL"}, {Op: "set-column-role", Field: "Sales", Role: "DIMENSION"}}
+	out, err := Edit(t.Context(), f, editTarget, "demo", ops, false, "")
+	if err == nil || len(f.requests) != 1 || out.Items[0].Status != "verified" || out.Items[1].Status != "stale" || out.Items[1].Observed.Value != "NOMINAL" {
+		t.Fatal(out, err, f.requests)
 	}
 }
 
@@ -261,7 +315,7 @@ func TestTDSColumnAuthoringTokens(t *testing.T) {
 }
 
 func TestTDSMultiEditReadCounts(t *testing.T) {
-	const n = 35
+	const n = 50
 	f := editFields()
 	var changes []EditChange
 	for i := range n {
@@ -284,14 +338,8 @@ func TestTDSMultiEditReadCounts(t *testing.T) {
 	}
 	f.reads = nil
 	out, err := Edit(t.Context(), f, editTarget, "demo", changes, false, preview.PreviewToken)
-	expected := slices.Clone(collections)
-	for _, ch := range changes {
-		named := []string{"Column " + ch.Field, "FieldDescription " + ch.Field}
-		expected = append(expected, named...)
-		expected = append(expected, named...)
-	}
-	expected = append(expected, collections...)
-	if err != nil || !slices.Equal(f.reads, expected) || len(f.writes) != n || out.PreviewToken != "" {
+	expected := slices.Repeat(collections, 3)
+	if err != nil || !slices.Equal(f.reads, expected) || len(f.requests) != 1 || len(f.requests[0]) != n || out.PreviewToken != "" {
 		t.Fatal(f.reads, out, err)
 	}
 	f.reads = nil
@@ -346,6 +394,7 @@ func TestTDSCollectionFallsBackToNamedObservation(t *testing.T) {
 func TestTDSEditUnknownPreservesFailureAndReconcilesPrefix(t *testing.T) {
 	f := editFields()
 	changes := []EditChange{{Op: "set-table-description", Table: "One", Description: "first"}, {Op: "set-table-description", Table: "Two", Description: "second"}, {Op: "set-table-description", Table: "Three", Description: "third"}}
+	f.values["TableDescriptionTwo"] = value.TDSElement{Name: "Two", Description: new("old")}
 	f.afterWrite = func() {
 		if len(f.writes) == 2 {
 			f.values["TableDescriptionOne"] = value.TDSElement{Name: "One", Description: new("changed")}
@@ -369,6 +418,7 @@ func (f interruptedEditReads) ReadTDSElements(ctx context.Context, kind, id, typ
 }
 func TestTDSInterruptedFinalReadRetainsEarlierVerification(t *testing.T) {
 	f := interruptedEditReads{editFields()}
+	f.values["TableDescriptionTwo"] = value.TDSElement{Name: "Two", Description: new("old")}
 	f.afterWrite = func() { f.failWrite = len(f.writes) == 2 }
 	changes := []EditChange{{Op: "set-table-description", Table: "One", Description: "first"}, {Op: "set-table-description", Table: "Two", Description: "second"}, {Op: "set-table-description", Table: "Three", Description: "third"}}
 	out, err := Edit(t.Context(), f, editTarget, "demo", changes, false, "")
@@ -390,6 +440,182 @@ func TestTDSRemovalRequiresObservableDescription(t *testing.T) {
 		review, err := ReviewEdits(t.Context(), f, editTarget, "demo", []EditChange{change})
 		if err == nil || review.Items[0].Status != "unknown" {
 			t.Fatal(review, err)
+		}
+	}
+}
+
+func TestTDSEditAcknowledgedReadback(t *testing.T) {
+	for _, tc := range []struct{ mode, status, presence string }{
+		{"different", "not_applied", "present"},
+		{"absent", "not_applied", "absent"},
+		{"missing property", "unverified", "unknown"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f := editFields()
+			f.afterWrite = func() {
+				switch tc.mode {
+				case "absent":
+					delete(f.values, "TableDescriptionX")
+				case "different":
+					f.values["TableDescriptionX"] = value.TDSElement{Name: "X", Description: new("different")}
+				case "missing property":
+					f.values["TableDescriptionX"] = value.TDSElement{Name: "X"}
+				}
+			}
+			out, err := Edit(t.Context(), f, editTarget, "demo", []EditChange{
+				{Op: "set-table-description", Table: "X", Description: "x"},
+				{Op: "set-table-description", Table: "Y", Description: "y"},
+			}, false, "")
+			failure, ok := errors.AsType[*errs.Error](err)
+			if !ok || failure.Outcome != errs.OutcomeConfirmed || failure.Phase != errs.PhaseVerification || len(f.requests) != 1 || len(failure.Completed) != 1 {
+				t.Fatal(out, err)
+			}
+			x, y := out.Items[0], out.Items[1]
+			if x.Status != tc.status || x.Observed.Presence != tc.presence || x.Submission != "acknowledged" || x.TableauRequestID != "write-1" || y.Status != "verified" || y.TableauRequestID != x.TableauRequestID {
+				t.Fatal(x, y)
+			}
+			if x.Status == "not_applied" && !strings.Contains(failure.Summary, "requested value was not applied") {
+				t.Fatal(failure)
+			}
+		})
+	}
+}
+
+func TestTDSEditRejectsGeneratedFieldBeforeWrites(t *testing.T) {
+	f := editFields("ordinary", "usr:Total:qk")
+	ops := []EditChange{
+		{Op: "set-column-caption", Field: "ordinary", Caption: "new"},
+		{Op: "set-column-caption", Field: "usr:Total:qk", Caption: "unsupported"},
+	}
+	for _, preview := range []bool{true, false} {
+		out, err := Edit(t.Context(), f, editTarget, "test", ops, preview, "")
+		if err == nil || len(f.requests) != 0 || out.Items[0].Status != "unattempted" || out.Items[1].Status != "non_editable" {
+			t.Fatal(out, err)
+		}
+	}
+}
+
+func TestTDSEditAcknowledgementDoesNotVerifyAbsentRemoval(t *testing.T) {
+	f := editFields("X")
+	f.values["FieldDescriptionX"] = value.TDSElement{Name: "X", Description: new("old")}
+	f.afterWrite = func() { delete(f.values, "FieldDescriptionX") }
+	ops := []EditChange{{Op: "remove-field-description", Field: "X"}}
+	out, err := Edit(t.Context(), f, editTarget, "test", ops, false, "")
+	if err == nil || len(f.requests) != 1 || out.Items[0].Status != "not_applied" || out.Items[0].Observed.Presence != "absent" || out.Items[0].Intended != (EditState{"present", ""}) {
+		t.Fatal(out, err)
+	}
+	out, err = Edit(t.Context(), f, editTarget, "test", ops, false, "")
+	if err == nil || len(f.requests) != 1 || out.Items[0].Status != "unreadable" || out.Items[0].Before.Presence != "absent" {
+		t.Fatal(out, err)
+	}
+}
+
+func TestTDSEditCoalescesAroundNoopsAndSplitsRepeatedColumns(t *testing.T) {
+	f := editFields("X", "Y", "Z")
+	for _, name := range []string{"X", "Y"} {
+		f.values["Column"+name].Column.Role = new("MEASURE")
+	}
+	ops := []EditChange{
+		{Op: "set-column-caption", Field: "X", Caption: "updated"},
+		{Op: "set-column-caption", Field: "Z", Caption: "Z"},
+		{Op: "set-column-role", Field: "X", Role: "DIMENSION"},
+		{Op: "set-column-role", Field: "Y", Role: "DIMENSION"},
+	}
+	out, err := Edit(t.Context(), f, editTarget, "test", ops, false, "")
+	if err != nil || len(f.requests) != 2 || len(f.requests[0]) != 2 || len(f.requests[1]) != 1 || f.requests[0][0].Column.Caption == nil || f.requests[0][1].Name != "Y" || f.requests[1][0].Name != "X" || f.requests[1][0].Column.Role == nil || out.Items[1].Status != "unchanged" {
+		t.Fatal(out, err, f.requests)
+	}
+}
+
+// Tableau rejects the second HTTP request. A different reader can still
+// change the work copy between a rejection and its diagnostic readback.
+type refusedSecondGroup struct {
+	*editFixture
+	readback string
+}
+
+func (f refusedSecondGroup) EditTDSElements(ctx context.Context, copyID, verb string, elements []value.TDSElement) (value.TDSReceipt, []value.TDSElementFailure, error) {
+	if len(f.requests) == 0 {
+		return f.editFixture.EditTDSElements(ctx, copyID, verb, elements)
+	}
+	f.requests = append(f.requests, elements)
+	switch f.readback {
+	case "different":
+		f.values["ColumnX"].Column.Type = new("NOMINAL")
+	case "unknown":
+		f.values["ColumnX"].Column.Type = nil
+	}
+	return value.TDSReceipt{Status: "rejected", TableauRequestID: "refused"}, []value.TDSElementFailure{
+		{ElementType: "Column", Name: "Y", Status: value.TDSStatus{Code: 400}},
+	}, errors.New("provider refusal")
+}
+
+func TestTDSEditRejectionComparedWithFreshBeforeAndEarlierGroupRetained(t *testing.T) {
+	for _, readback := range []string{"unchanged", "different", "unknown"} {
+		f := refusedSecondGroup{editFields("X", "Y"), readback}
+		var ops []EditChange
+		for _, name := range []string{"X", "Y"} {
+			f.values["Column"+name].Column.Role = new("MEASURE")
+			f.values["Column"+name].Column.Type = new("CONTINUOUS")
+			ops = append(ops, EditChange{Op: "set-column-role", Field: name, Role: "DIMENSION"}, EditChange{Op: "set-column-type", Field: name, Type: "NOMINAL"})
+		}
+		out, err := Edit(t.Context(), f, editTarget, "test", ops, false, "")
+		failure, ok := errors.AsType[*errs.Error](err)
+		if !ok || len(f.requests) != 2 || len(f.requests[1]) != 2 || len(failure.Completed) != 2 || out.Items[0].Status != "verified" || out.Items[1].Status != "verified" || out.Items[0].TableauRequestID != "write-1" || out.Items[3].Failure == nil || out.Items[3].Failure.Code != 400 || failure.Failed != "4: set-column-type" {
+			t.Fatal(out, err)
+		}
+		want := "unknown"
+		wantOutcome := errs.OutcomeUnknown
+		if readback == "unchanged" {
+			want, wantOutcome = "rejected", errs.OutcomeNotApplied
+		}
+		for _, row := range out.Items[2:] {
+			if row.Before.Value != "CONTINUOUS" || row.BeforeSubmission == nil || row.BeforeSubmission.Value != "ORDINAL" || row.Status != want || row.Submission != "rejected" || row.TableauRequestID != "refused" || failure.Outcome != wantOutcome {
+				t.Fatal(readback, row, failure)
+			}
+		}
+	}
+}
+
+type typeDriftBeforeRole struct{ *editFixture }
+
+func (f typeDriftBeforeRole) ReadTDSElements(ctx context.Context, kind, id, typ, name string) (value.TDSRead, error) {
+	if len(f.reads) == 2 {
+		f.values["ColumnX"].Column.Type = new("NOMINAL")
+	}
+	return f.editFixture.ReadTDSElements(ctx, kind, id, typ, name)
+}
+
+func TestTDSEditChecksDependentTypeBeforeRoleCanMaskDrift(t *testing.T) {
+	f := typeDriftBeforeRole{editFields("X")}
+	f.values["ColumnX"].Column.Role = new("MEASURE")
+	f.values["ColumnX"].Column.Type = new("CONTINUOUS")
+	ops := []EditChange{{Op: "set-column-role", Field: "X", Role: "DIMENSION"}, {Op: "set-column-type", Field: "X", Type: "ORDINAL"}}
+	out, err := Edit(t.Context(), f, editTarget, "test", ops, false, "")
+	if err == nil || len(f.requests) != 0 || out.Items[0].Status != "unattempted" || out.Items[1].Status != "stale" || out.Items[1].Observed.Value != "NOMINAL" {
+		t.Fatal(out, err)
+	}
+}
+
+type deniedEdit struct{ *editFixture }
+
+func (f deniedEdit) EditTDSElements(context.Context, string, string, []value.TDSElement) (value.TDSReceipt, []value.TDSElementFailure, error) {
+	return value.TDSReceipt{Status: "not_attempted"}, nil, errors.New("consent changed before dispatch")
+}
+
+func TestTDSEditAdmissionDeniedBeforeGroupDispatch(t *testing.T) {
+	f := deniedEdit{editFields("X", "Y")}
+	out, err := Edit(t.Context(), f, editTarget, "test", []EditChange{
+		{Op: "set-column-caption", Field: "X", Caption: "first"},
+		{Op: "set-column-caption", Field: "Y", Caption: "second"},
+	}, false, "")
+	failure, ok := errors.AsType[*errs.Error](err)
+	if !ok || failure.Outcome != errs.OutcomeNotAttempted || failure.Phase != errs.PhaseSetup || failure.Failed != "request group 1" || len(f.requests) != 0 {
+		t.Fatal(out, err)
+	}
+	for _, row := range out.Items {
+		if row.Submission != "not_attempted" || row.Status != "unattempted" || row.Observed != nil {
+			t.Fatal(row)
 		}
 	}
 }

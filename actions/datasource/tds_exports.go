@@ -181,7 +181,7 @@ func (inspect CopyInspection) editableDescriptionFields(allowCollectionAbsence b
 				delete(columns, q.Name)
 			}
 			for _, e := range q.Elements {
-				if e.Name != "" && e.Error == nil && e.Column != nil {
+				if e.Name != "" && e.Error == nil && e.Column != nil && !TDSGeneratedField(e.Name) {
 					columns[e.Name] = true
 				}
 			}
@@ -230,7 +230,7 @@ func (inspect CopyInspection) UnobservedTemplateFields(requested []string) []str
 	}
 	var missing []string
 	for _, name := range requested {
-		if _, ok := observed[name]; !ok {
+		if _, ok := observed[name]; !ok && !TDSGeneratedField(name) {
 			missing = append(missing, name)
 		}
 	}
@@ -251,6 +251,9 @@ func editTemplate(inspect CopyInspection, fields []string, redact func(string) s
 	for _, name := range fields {
 		if redact(name) != name {
 			return nil, errors.New("an observed template binding contains protected credential material")
+		}
+		if TDSGeneratedField(name) {
+			return nil, fmt.Errorf("template field %q is a generated Tableau field and cannot be edited", name)
 		}
 		description, ok := eligible[name]
 		if !ok {

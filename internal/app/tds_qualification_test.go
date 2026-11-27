@@ -147,6 +147,11 @@ func (h tdsAfterRead) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestTDSRevokedConsentPreservesVerifiedPrefixAtDispatch(t *testing.T) {
 	h := newTDSWorkflowCLI(t)
 	h.options = withSiteMutationConsent(t, h.options, true)
+	// Exercise separate POST and PUT request groups. Ordinary blank field
+	// descriptions are present and use PUT.
+	h.fixture.mu.Lock()
+	delete(h.fixture.source, "FieldDescription/Sales")
+	h.fixture.mu.Unlock()
 	h.ds(true, "checkout", "--id", fixtureTDSOriginal)
 	plan := fmt.Sprintf("target:\n  server: %s\n  site_luid: %s\n  work_copy_luid: %s\nchanges:\n  - op: set-field-description\n    field: Sales\n    description: Gross sales\n  - op: set-table-description\n    table: Orders\n    description: Line items\n", h.server.URL, fixtureTDSSite, fixtureTDSCopy)
 	if err := os.WriteFile(filepath.Join(h.ws, "two.yaml"), []byte(plan), 0600); err != nil {

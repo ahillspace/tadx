@@ -84,6 +84,8 @@ A source build with `-tags tds_qualification` exposes checkout, reads, edits, an
 Both save modes and column deletion return `datasource.evidence_required`.
 Use `elements --all` or `work-copy --all` to show every returned row within the transport bound, or `--limit` to select a smaller collection view.
 Use `set-column-caption`, `set-column-role`, or `set-column-type` for one exact property on the selected copy.
+Preview `apply-changes` to inspect request groups and role-before-type dependencies.
+An acknowledged edit needs readback of the requested value, including an empty string for description removal.
 When a named read is available, use it for a field outside a bounded inventory or after a lost response.
 A matching value shows what is observable now and leaves an uncertain submission unattributed.
 

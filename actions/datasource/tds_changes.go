@@ -60,6 +60,11 @@ type EditState struct {
 	Value    string `json:"value"`
 }
 
+// TDSGeneratedField identifies Tableau's generated usr:…:qk column names.
+func TDSGeneratedField(name string) bool {
+	return len(name) > len("usr::qk") && strings.HasPrefix(name, "usr:") && strings.HasSuffix(name, ":qk")
+}
+
 func (c EditChange) CapabilityID() string { return "datasource." + c.Op }
 
 func (c EditChange) Selector() EditSelector {
@@ -85,6 +90,8 @@ func (c EditChange) Intended() EditState {
 	switch c.Op {
 	case "set-field-description", "set-table-description":
 		return EditState{"present", c.Description}
+	case "remove-field-description", "remove-table-description":
+		return EditState{Presence: "present", Value: ""}
 	case "set-column-caption":
 		return EditState{"present", c.Caption}
 	case "set-column-role":
@@ -94,16 +101,6 @@ func (c EditChange) Intended() EditState {
 	default:
 		return EditState{Presence: "absent"}
 	}
-}
-
-// Tableau can represent a removed description as either an absent element or a
-// present empty string. Keep the actual observation for planning and retention.
-func matchesEdit(op string, intended, observed EditState) bool {
-	if intended == observed {
-		return true
-	}
-	removal := op == "remove-field-description" || op == "remove-table-description"
-	return removal && intended.Presence == "absent" && observed == (EditState{Presence: "present"})
 }
 
 func ValidateEditChanges(changes []EditChange) error {
@@ -134,8 +131,9 @@ func ValidateEditChanges(changes []EditChange) error {
 		case "set-column-type":
 			expected.Type = c.Type
 		}
-		wanted := c.Intended()
-		if expected != c || strings.TrimSpace(s.Name) == "" || !utf8.ValidString(s.Name) || (wanted.Presence == "present" && (!utf8.ValidString(wanted.Value) || strings.TrimSpace(wanted.Value) == "")) {
+		setting := c.Intended().Value
+		invalidSetting := strings.HasPrefix(c.Op, "set-") && (!utf8.ValidString(setting) || strings.TrimSpace(setting) == "")
+		if expected != c || strings.TrimSpace(s.Name) == "" || !utf8.ValidString(s.Name) || invalidSetting {
 			return editUsage(fmt.Sprintf("Entry %d requires an exact name and the properties for %s.", i+1, c.Op))
 		}
 		if c.Op == "set-column-type" && !value.ValidTDSColumnType(c.Type) {

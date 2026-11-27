@@ -335,9 +335,13 @@ Exact `--field` and `--table` reads have their own scope.
 
 Tableau publishes the entire work copy when an eligible save completes.
 The field edit above changes only the selected work copy.
-For a reviewed file, use `apply-changes --from-changes changes.yaml --preview` and inspect the ordered intended effects before execution.
-After an ordered batch, TADX checks the requested values again so a later edit that changes an earlier value is reported.
-Description removal accepts an exact absent or present-empty readback, and a repeated removal of a cleared description submits no DELETE.
+For a reviewed file, use `apply-changes --from-changes changes.yaml --preview` and inspect the request groups and intended effects before execution.
+Compatible edits share a request.
+Role edits run before type edits on the same column because a role change can reset its type.
+On failure, TADX stops sending writes and reports the readback and any identified offending elements.
+An acknowledged write whose requested value differs on readback exits nonzero.
+Description removal requires a readback of the empty string, and a repeated removal of a cleared description submits no DELETE.
+Generated `usr:…:qk` fields are readable and appear as non-editable in column inspection.
 Use `work-copy --attempts` to see recorded checkout times, and `work-copy --attempt <id> --verify` to check current reachability for an acknowledged copy.
 An audit reports current TDS observations and separate Metadata API context from the published source when the exact source is known and the managed `datasource.schema` capability is allowed.
 The audit includes up to 100 indexed fields and 100 upstream columns per field, reports omissions and retains observations from a partial metadata read.

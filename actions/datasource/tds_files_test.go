@@ -208,3 +208,54 @@ func TestTDSExportBudgetsFailExplicitly(t *testing.T) {
 		t.Fatal("oversized description silently truncated", out, err)
 	}
 }
+
+func TestTDSRemovalIntendsPresentEmptyDescription(t *testing.T) {
+	for _, tc := range []struct {
+		op  string
+		key string
+	}{{"remove-field-description", "field"}, {"remove-table-description", "table"}} {
+		doc, err := parseEditDocument([]byte(editDocumentPrefix + "changes:\n  - op: " + tc.op + "\n    " + tc.key + ": Sales\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := doc.Changes[0].Intended(); got != (EditState{Presence: "present", Value: ""}) {
+			t.Fatalf("%s intended %+v", tc.op, got)
+		}
+	}
+	for _, ch := range []EditChange{
+		{Op: "set-field-description", Field: "Sales"}, {Op: "set-table-description", Table: "Sales", Description: " "},
+		{Op: "set-column-caption", Field: "Sales", Caption: "\t"}, {Op: "remove-field-description", Field: "Sales", Description: "text"},
+	} {
+		if err := ValidateEditChanges([]EditChange{ch}); err == nil {
+			t.Fatalf("accepted malformed change %+v", ch)
+		}
+	}
+	deletion := EditChange{Op: "delete-column", Field: "Sales"}
+	if err := ValidateEditChanges([]EditChange{deletion}); err != nil || deletion.Intended() != (EditState{Presence: "absent"}) {
+		t.Fatal(deletion, err)
+	}
+}
+
+func TestTDSGeneratedFieldsOmittedFromEditTemplates(t *testing.T) {
+	const generated = "usr:Sales:qk"
+	inspect := CopyInspection{EditTarget: editTarget, Observations: []EditObservation{
+		{ElementType: "Column", Complete: true, Elements: []value.TDSElement{
+			{Name: generated, Column: &value.TDSColumn{}}, {Name: "Sales", Column: &value.TDSColumn{}},
+		}},
+		{ElementType: "FieldDescription", Complete: true, Elements: []value.TDSElement{
+			{Name: generated, Description: new("internal")}, {Name: "Sales", Description: new("Revenue")},
+		}},
+	}}
+	draft, err := editTemplate(inspect, nil, identityRedactor)
+	if err != nil || strings.Contains(string(draft), generated) || !strings.Contains(string(draft), "Revenue") {
+		t.Fatal("unexpected default edit examples", string(draft), err)
+	}
+	missing := inspect.UnobservedTemplateFields([]string{generated, "usr:Unseen:qk", "Unseen"})
+	if len(missing) != 1 || missing[0] != "Unseen" {
+		t.Fatal("incorrect named lookup candidates", missing)
+	}
+	draft, err = editTemplate(inspect, []string{generated}, identityRedactor)
+	if err == nil || !strings.Contains(err.Error(), "generated") || len(draft) != 0 {
+		t.Fatal("explicit generated selector was not identified", string(draft), err)
+	}
+}

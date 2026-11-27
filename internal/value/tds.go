@@ -23,6 +23,13 @@ type TDSStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
+// TDSElementFailure identifies one offender in an edit failure receipt.
+type TDSElementFailure struct {
+	ElementType string    `json:"elementType"`
+	Name        string    `json:"name"`
+	Status      TDSStatus `json:"status"`
+}
+
 type TDSElement struct {
 	ElementType string     `json:"elementType,omitempty"`
 	Name        string     `json:"name"`

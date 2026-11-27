@@ -1526,7 +1526,7 @@ Add one published datasource tag and read back membership.
 
 ### `datasource.apply-changes`
 
-Preview or apply ordered edits and preserve each observed result.
+Preview or apply compatible edit groups and verify each requested value.
 
 - Surface: tadx content datasource apply-changes
 - Operation type: change
@@ -1796,7 +1796,7 @@ Download one datasource, or up to 100 repeated authoritative datasource LUIDs in
 
 ### `datasource.remove-field-description`
 
-Remove a field description from the work copy and verify it is empty or absent.
+Clear a field description on the work copy and verify it is empty.
 
 - Surface: tadx content datasource remove-field-description
 - Operation type: change
@@ -1823,7 +1823,7 @@ Remove a field description from the work copy and verify it is empty or absent.
 
 ### `datasource.remove-table-description`
 
-Remove a table description from the work copy and verify it is empty or absent.
+Clear a table description on the work copy and verify it is empty.
 
 - Surface: tadx content datasource remove-table-description
 - Operation type: change

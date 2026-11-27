@@ -143,7 +143,13 @@ func (e tdsRefusal) CorrectiveAction() string { return e.hint }
 // ID while adding advice specific to TDS targets and the observed refusal.
 func tdsRefusalAdvice(operation string, err error) error {
 	up, ok := errors.AsType[*tableau.UpstreamError](err)
-	if !ok || !(up.StatusCode == 403 && up.Code == "403004" || up.StatusCode == 405 && up.Code == "405001") {
+	if !ok {
+		return err
+	}
+	if up.StatusCode == http.StatusBadRequest && up.Code == "409004" {
+		return tdsRefusal{error: err, hint: "Verify that the exact datasource or work-copy LUID is a valid UUID for the selected site."}
+	}
+	if !(up.StatusCode == 403 && up.Code == "403004" || up.StatusCode == 405 && up.Code == "405001") {
 		return err
 	}
 	var hint string
@@ -156,7 +162,7 @@ func tdsRefusalAdvice(operation string, err error) error {
 		hint = "Check TDS method availability for the selected Tableau site."
 	default:
 		if up.StatusCode == 403 {
-			hint = "Check the selected site, exact datasource or work-copy LUID, and caller access. A missing or invisible target can produce the same refusal."
+			hint = "Verify the selected site, exact datasource or work-copy LUID and caller access. Tableau can return this refusal for a target that is not found or not accessible."
 		} else {
 			hint = "Check this TDS method for the selected site and target. The response leaves the scope of the restriction unknown."
 		}

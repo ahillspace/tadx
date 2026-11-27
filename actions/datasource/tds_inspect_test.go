@@ -156,3 +156,63 @@ func TestTDSAuditRedactsCredentialsAndContainsMarkup(t *testing.T) {
 		t.Fatalf("unsafe audit %q", data)
 	}
 }
+
+func TestTDSGeneratedFieldNames(t *testing.T) {
+	for name, want := range map[string]bool{
+		"usr:amount:qk": true, "usr:a:b:qk": true, "usr:Δ:qk": true,
+		"usr::qk": false, "usr:qk": false, "usr:amount:QK": false, "Usr:amount:qk": false,
+		" usr:amount:qk": false, "usr:amount:qk ": false, "[usr:amount:qk]": false, "Amount": false,
+	} {
+		if got := TDSGeneratedField(name); got != want {
+			t.Errorf("TDSGeneratedField(%q) = %t, want %t", name, got, want)
+		}
+	}
+}
+
+func TestTDSInspectGeneratedFieldEditability(t *testing.T) {
+	const generated = "usr:amount:qk"
+	var queries []string
+	read := inspectionReader(func(kind, id, typ, name string) (value.TDSRead, error) {
+		queries = append(queries, typ+":"+name)
+		var elements []value.TDSElement
+		switch typ {
+		case "Column":
+			elements = append(elements, value.TDSElement{Name: generated, Column: &value.TDSColumn{}})
+			if name == "" {
+				elements = append(elements, value.TDSElement{Name: "Amount", Column: &value.TDSColumn{}})
+			}
+		case "FieldDescription":
+			elements = append(elements, value.TDSElement{Name: generated, Description: new("Readable")})
+		}
+		return value.TDSRead{Elements: elements}, nil
+	})
+	named, err := InspectTDSElements(t.Context(), read, "workcopy", editTarget, "demo", []string{generated}, nil)
+	if err != nil || !slices.Equal(queries, []string{"Column:" + generated, "FieldDescription:" + generated}) {
+		t.Fatalf("named read changed: %v %v", queries, err)
+	}
+	for _, full := range []bool{false, true} {
+		shown := named.project(full)
+		if !slices.Equal(shown.Observations[0].NonEditableFields, []string{generated}) || *shown.Observations[1].Elements[0].Description != "Readable" {
+			t.Fatalf("lost generated field or editability marker: %+v", shown)
+		}
+	}
+	collection, err := InspectTDSElements(t.Context(), read, "workcopy", editTarget, "demo", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection.Limit = 1
+	for _, full := range []bool{false, true} {
+		obs := collection.project(full).Observations[0]
+		if len(obs.NonEditableFields) != 0 || len(obs.Elements) != 1 || obs.Elements[0].Name != "Amount" {
+			t.Fatal("limited inspection exposed hidden names", obs)
+		}
+	}
+	collection.All = true
+	if obs := collection.project(false).Observations[0]; !slices.Equal(obs.NonEditableFields, []string{generated}) || len(obs.Elements) != 2 {
+		t.Fatal("unbounded inspection lost generated column", obs)
+	}
+	audit, err := editAudit(collection, identityRedactor)
+	if err != nil || !bytes.Contains(audit, []byte(`"non_editable_fields"`)) {
+		t.Fatal("audit lost editability marker", err)
+	}
+}

@@ -197,7 +197,7 @@ func addDatasourceEditCommands(parent *cobra.Command, d Dependencies, sel comman
 			summary = "Set one exact work-copy column " + property + " and verify its value."
 		}
 		if op == "apply-changes" {
-			summary = "Apply up to 50 typed work-copy edits in file order with independent readback."
+			summary = "Apply up to 50 typed work-copy edits in compatible groups and verify the result."
 		}
 		mount(parent, "datasource."+op, summary, func(c *cobra.Command) func(context.Context) (any, error) {
 			var in ApplyOptions

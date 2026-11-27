@@ -1508,7 +1508,7 @@
   {
     "id": "datasource.apply-changes",
     "surface": "tadx content datasource apply-changes",
-    "outcome": "Preview or apply ordered edits and preserve each observed result.",
+    "outcome": "Preview or apply compatible edit groups and verify each requested value.",
     "type": "change",
     "disposition": "ship",
     "owner": "cli",
@@ -1854,7 +1854,7 @@
   {
     "id": "datasource.remove-field-description",
     "surface": "tadx content datasource remove-field-description",
-    "outcome": "Remove a field description from the work copy and verify it is empty or absent.",
+    "outcome": "Clear a field description on the work copy and verify it is empty.",
     "type": "change",
     "disposition": "ship",
     "owner": "cli",
@@ -1879,7 +1879,7 @@
   {
     "id": "datasource.remove-table-description",
     "surface": "tadx content datasource remove-table-description",
-    "outcome": "Remove a table description from the work copy and verify it is empty or absent.",
+    "outcome": "Clear a table description on the work copy and verify it is empty.",
     "type": "change",
     "disposition": "ship",
     "owner": "cli",

@@ -245,7 +245,7 @@ func planTDSSave(ctx context.Context, p TDSSaveProvider, in SaveWorkCopyInput, a
 		if in.FromChanges {
 			want := in.Changes[i].Intended()
 			out.Observations[i].Expected = &want
-			if !matchesEdit(in.Changes[i].Op, want, o.State) {
+			if o.State != want {
 				out.Observations[i].Status = "mismatch"
 				return dest, errors.New("the current work copy differs from the changes file")
 			}

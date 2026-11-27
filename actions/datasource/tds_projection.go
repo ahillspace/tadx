@@ -63,6 +63,7 @@ func (out CopyInspection) project(full bool) CopyInspection {
 				}
 			}
 		}
+		obs.markNonEditableFields()
 		shown := len(obs.Elements)
 		obs.TDSDisplayCoverage = &TDSDisplayCoverage{Total: len(all), Shown: shown, Omitted: len(all) - shown, MoreAvailable: len(all) > shown}
 		if !full {

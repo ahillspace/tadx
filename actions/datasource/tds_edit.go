@@ -18,12 +18,16 @@ type TDSReader interface {
 }
 type TDSEditor interface {
 	TDSReader
-	EditTDSElement(ctx context.Context, copyID, verb string, e value.TDSElement) (value.TDSReceipt, error)
+	EditTDSElements(ctx context.Context, copyID, verb string, elements []value.TDSElement) (value.TDSReceipt, []value.TDSElementFailure, error)
 }
 
 type EditItem struct {
 	Eligibility        value.TDSEligibility `json:"eligibility,omitzero"`
 	Failure            *value.TDSStatus     `json:"failure,omitempty"`
+	RequestGroup       int                  `json:"request_group,omitempty"`
+	Warning            string               `json:"warning,omitempty"`
+	BeforeSubmission   *EditState           `json:"before_submission,omitempty"`
+	ExpectedAfterRole  *EditState           `json:"expected_after_role,omitempty"`
 	Index              int                  `json:"index"`
 	Op                 string               `json:"op"`
 	Target             EditSelector         `json:"target"`
@@ -40,6 +44,7 @@ type EditOutput struct {
 	Mode        string `json:"mode"`
 	Environment string `json:"environment"`
 	EditTarget
+	Atomicity    string     `json:"atomicity,omitempty"`
 	PreviewToken string     `json:"preview_token,omitempty"`
 	Items        []EditItem `json:"items"`
 	Help         []string   `json:"help,omitempty"`
@@ -173,9 +178,9 @@ func editItem(c EditChange, i int) EditItem {
 
 func itemAction(row EditItem) string {
 	switch {
-	case matchesEdit(row.Op, row.Intended, row.Before):
+	case row.Intended == row.Before:
 		return "unchanged"
-	case row.Intended.Presence == "absent":
+	case row.Op == "remove-field-description" || row.Op == "remove-table-description" || row.Intended.Presence == "absent":
 		return "delete"
 	case row.Before.Presence == "absent":
 		return "add"
@@ -235,7 +240,7 @@ func (o EditOutput) failure(item EditItem, summary string, cause error, phase er
 // The caller holds the per-copy lock throughout execution. Tableau provides no
 // compare-and-swap for element edits, so independent clients can still race.
 func Edit(ctx context.Context, client TDSEditor, target EditTarget, env string, changes []EditChange, preview bool, expectToken string) (EditOutput, error) {
-	out := EditOutput{Mode: "execute", Environment: env, EditTarget: target}
+	out := EditOutput{Mode: "execute", Environment: env, EditTarget: target, Atomicity: "per_request"}
 	if preview {
 		out.Mode = "preview"
 	}
@@ -248,6 +253,14 @@ func Edit(ctx context.Context, client TDSEditor, target EditTarget, env string, 
 	for i, c := range changes {
 		out.Items = append(out.Items, editItem(c, i))
 	}
+	for i := range out.Items {
+		row := &out.Items[i]
+		if row.Target.ElementType != "TableDescription" && TDSGeneratedField(row.Target.Name) {
+			row.Status = "non_editable"
+			out.Help = []string{out.inspectCommand(*row)}
+			return out, out.failure(*row, "This generated Tableau field does not support TDS editing.", nil, errs.PhaseValidation, errs.OutcomeNotAttempted)
+		}
+	}
 	named := editObservations{reader: client, kind: "workcopy", id: target.WorkCopyLUID}
 	preflight := named.forPlan(ctx, editSelectors(out.Items))
 	for i := range out.Items {
@@ -258,6 +271,8 @@ func Edit(ctx context.Context, client TDSEditor, target EditTarget, env string, 
 		switch {
 		case err != nil:
 			summary = "Edit preflight failed before submission."
+		case (row.Op == "remove-field-description" || row.Op == "remove-table-description") && before.Presence == "absent":
+			summary = "The description is absent. Removal requires an observable description to clear."
 		case row.Target.ElementType == "Column" && row.Intended.Presence == "present" && before.Presence == "absent":
 			summary = "Edit preflight found no column with the requested exact name."
 		default:
@@ -269,6 +284,7 @@ func Edit(ctx context.Context, client TDSEditor, target EditTarget, env string, 
 			return out, out.failure(*row, summary, err, errs.PhaseValidation, errs.OutcomeNotAttempted)
 		}
 	}
+	groupEnds := planEditGroups(&out)
 	digestInput := struct {
 		Target EditTarget
 		Items  []EditItem
@@ -289,95 +305,7 @@ func Edit(ctx context.Context, client TDSEditor, target EditTarget, env string, 
 		}
 		return out, nil
 	}
-	var primary *errs.Error
-	recheckPrefix := 0
-	for i := range out.Items {
-		row := &out.Items[i]
-		primary = out.applyEdit(ctx, client, named, row)
-		if primary != nil {
-			out.Help = []string{out.inspectCommand(*row)}
-			recheckPrefix = i
-			break
-		}
-		if row.Status == "verified" {
-			recheckPrefix = i
-		}
-	}
-	// The last dispatch has its own named readback. Subsequent unchanged rows
-	// also have fresh observations. Reconcile the prefix even after interruption.
-	if recheckPrefix > 0 {
-		final := named.forPlan(ctx, editSelectors(out.Items[:recheckPrefix]))
-		for i := range out.Items[:recheckPrefix] {
-			row := &out.Items[i]
-			observed, _, err := final.observe(ctx, row.Target)
-			if err != nil {
-				row.PreviouslyVerified = row.Observed
-			}
-			row.Observed = &observed
-			if err != nil || !matchesEdit(row.Op, row.Intended, observed) {
-				row.Status = "unverified"
-				if primary == nil {
-					outcome := errs.OutcomeConfirmed
-					if row.Submission == "" {
-						outcome = errs.OutcomeNotAttempted
-					}
-					out.Help = []string{out.inspectCommand(*row)}
-					primary = out.failure(*row, "Final observation could not verify the requested value after subsequent edits.", err, errs.PhaseVerification, outcome)
-				}
-			}
-		}
-	}
-	if primary != nil {
-		for _, row := range out.Items {
-			if row.Status == "verified" || row.Status == "unchanged" {
-				primary.Completed = append(primary.Completed, fmt.Sprintf("%d: %s", row.Index, row.Op))
-			}
-		}
-		return out, primary
-	}
-	return out, nil
-}
-
-func (out EditOutput) applyEdit(ctx context.Context, client TDSEditor, named editObservations, row *EditItem) *errs.Error {
-	before, _, err := named.observe(ctx, row.Target)
-	if err != nil || before != row.Before {
-		row.Observed = &before
-		row.Status = "stale"
-		return out.failure(*row, "Fresh pre-write observation differs or is unavailable.", err, errs.PhaseValidation, errs.OutcomeNotAttempted)
-	}
-	if row.Action == "unchanged" {
-		row.Observed = &before
-		row.Status = "unchanged"
-		return nil
-	}
-	receipt, submitErr := client.EditTDSElement(ctx, out.WorkCopyLUID, row.Action, elementForEdit(*row))
-	row.Eligibility = receipt.Eligibility
-	row.Failure = receipt.Failure
-	row.Submission = receipt.Status
-	row.TableauRequestID = receipt.TableauRequestID
-	if receipt.Status == "rejected" || receipt.Status == "not_attempted" || (receipt.Status == "" && submitErr != nil) {
-		row.Status = "rejected"
-		outcome := errs.OutcomeNotApplied
-		phase := errs.PhaseSubmission
-		if receipt.Status == "" || receipt.Status == "not_attempted" {
-			row.Status = "unattempted"
-			outcome = errs.OutcomeNotAttempted
-			phase = errs.PhaseSetup
-		}
-		return out.failure(*row, "Tableau edit did not complete.", submitErr, phase, outcome)
-	}
-	observed, _, readErr := named.observe(ctx, row.Target)
-	row.Observed = &observed
-	if submitErr != nil || receipt.Status != "acknowledged" {
-		row.Status = "unknown"
-		return out.failure(*row, "The effect of this submission is uncertain. Review the current value.", errors.Join(submitErr, readErr), errs.PhaseSubmission, errs.OutcomeUnknown)
-	}
-	if readErr != nil || !matchesEdit(row.Op, row.Intended, observed) {
-		row.Status = "unverified"
-		return out.failure(*row, "Tableau acknowledged the edit. Its intended value could not be verified.", readErr, errs.PhaseVerification, errs.OutcomeConfirmed)
-	}
-	row.Status = "verified"
-	return nil
+	return out.executeGroups(ctx, client, named, groupEnds)
 }
 
 // ReviewEdits checks all requested properties even if an earlier one differs.
@@ -400,7 +328,7 @@ func ReviewEdits(ctx context.Context, reader TDSReader, target EditTarget, env s
 		switch {
 		case err != nil:
 			item.Status = "unknown"
-		case !matchesEdit(item.Op, item.Intended, current):
+		case item.Intended != current:
 			item.Status = "different"
 		default:
 			item.Status = "matched"
