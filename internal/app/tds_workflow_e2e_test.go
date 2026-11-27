@@ -58,7 +58,7 @@ type tdsWorkflowServer struct {
 
 func tdsEntryKey(kind, name string) string { return kind + "/" + name }
 func newTDSWorkflowServer(t *testing.T) *tdsWorkflowServer {
-	caption, role, fieldType := "Revenue", "DIMENSION", "INTEGER"
+	caption, role, fieldType := "Revenue", "DIMENSION", "ORDINAL"
 	v := value.TDSElement{Name: "Sales", Column: &value.TDSColumn{Caption: &caption, Role: &role, Type: &fieldType}}
 	return &tdsWorkflowServer{t: t, source: map[string]value.TDSElement{"Column/Sales": v}}
 }
@@ -200,7 +200,13 @@ func (f *tdsWorkflowServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == "DELETE" {
-			delete(f.copy, key)
+			if el.ElementType == "Column" {
+				w.WriteHeader(400)
+				fmt.Fprintf(w, `{"tdsElementResult":[{"elementType":%q,"name":%q,"status":{"code":400,"message":"Delete is unimplemented for Column Elements"}}]}`, el.ElementType, el.Name)
+				return
+			}
+			el.Description = new("")
+			f.copy[key] = el
 		} else {
 			if el.Column != nil {
 				col := *f.copy[key].Column
@@ -209,6 +215,7 @@ func (f *tdsWorkflowServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					col.Caption = el.Column.Caption
 				case el.Column.Role != nil:
 					col.Role = el.Column.Role
+					col.Type = new("ORDINAL")
 				case el.Column.Type != nil:
 					col.Type = el.Column.Type
 				default:
@@ -292,24 +299,17 @@ func (f fixtureTDSSave) FindDatasources(ctx context.Context, name, project strin
 
 func qualifiedTDSDefinitions() []capability.Definition {
 	definitions := capability.All()
-	for i, d := range definitions {
-		if !strings.HasPrefix(d.ID, "datasource.") {
+	enableTDSQualificationCommands(definitions)
+	for i := range definitions {
+		d := &definitions[i]
+		if d.ID != "datasource.save.as-new" && d.ID != "datasource.save.overwrite" {
 			continue
 		}
-		verb := strings.TrimPrefix(d.ID, "datasource.")
-		switch verb {
-		case "checkout", "elements", "work-copy", "set-field-description", "remove-field-description", "set-table-description", "remove-table-description", "apply-changes", "save.as-new", "save.overwrite", "add-tag", "remove-tag":
-			d.CommandPath = append([]string{"content", "datasource"}, strings.Split(verb, ".")...)
-			d.Implementation = capability.ImplementationImplemented
-		case "set-column-caption", "set-column-role", "set-column-type", "delete-column":
-			d.Implementation = capability.ImplementationPlanned
-		default:
-			continue
-		}
+		d.CommandPath = []string{"content", "datasource", "save", strings.TrimPrefix(d.ID, "datasource.save.")}
+		d.Implementation = capability.ImplementationImplemented
 		d.Verification = capability.VerificationReady
 		d.Blocker = ""
 		d.EvidenceLevel = capability.EvidenceContractVerified
-		definitions[i] = d
 	}
 	return definitions
 }
@@ -485,7 +485,7 @@ func TestTDSWorkflowCLI(t *testing.T) {
     role: MEASURE
   - op: set-column-type
     field: Sales
-    type: REAL`, 1)
+    type: CONTINUOUS`, 1)
 	if err := os.WriteFile(filepath.Join(h.ws, "edits.yaml"), []byte(edits), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -535,23 +535,66 @@ func TestTDSWorkflowCLI(t *testing.T) {
 	requireTDSJSON(t, h.ds(true, overwrite...), fixtureTDSOriginal, "matched")
 	requireTDSJSON(t, h.ds(true, "add-tag", "--id", fixtureTDSOriginal, "--tag", "Quarterly"), "verified", "Quarterly")
 	requireTDSJSON(t, h.ds(true, "remove-tag", "--id", fixtureTDSOriginal, "--tag", "Quarterly"), "verified", "Quarterly")
-	requireTDSJSON(t, h.ds(true, "elements", "--id", fixtureTDSPublished, "--field", "Sales"), "Gross sales", "Bookings", "MEASURE", "REAL")
-	requireTDSJSON(t, h.ds(true, "remove-field-description", "--work-copy", fixtureTDSCopy, "--field", "Sales"), "verified", "absent")
-	requireTDSJSON(t, h.ds(true, "remove-table-description", "--work-copy", fixtureTDSCopy, "--table", "Orders"), "verified", "absent")
-	if err := os.WriteFile(filepath.Join(h.ws, "edits.yaml"), []byte(strings.Replace(string(starter), "changes: []", "changes:\n  - op: delete-column\n    field: Sales", 1)), 0600); err != nil {
+	requireTDSJSON(t, h.ds(true, "elements", "--id", fixtureTDSPublished, "--field", "Sales"), "Gross sales", "Bookings", "MEASURE", "CONTINUOUS")
+	fieldRemoval := []string{"remove-field-description", "--work-copy", fixtureTDSCopy, "--field", "Sales"}
+	tableRemoval := []string{"remove-table-description", "--work-copy", fixtureTDSCopy, "--table", "Orders"}
+	for _, removal := range [][]string{fieldRemoval, tableRemoval} {
+		before := h.fixture.writeCount()
+		requireTDSJSON(t, h.ds(true, removal...), `"status":"verified"`, `"observed":{"presence":"present","value":""}`)
+		requireTDSJSON(t, h.ds(true, removal...), `"status":"unchanged"`)
+		if h.fixture.writeCount() != before+1 {
+			t.Fatal("removing cleared description resubmitted DELETE")
+		}
+	}
+	blocked := strings.Replace(string(starter), "changes: []", "changes:\n  - op: set-table-description\n    table: Orders\n    description: Do not apply\n  - op: delete-column\n    field: Sales", 1)
+	if err := os.WriteFile(filepath.Join(h.ws, "edits.yaml"), []byte(blocked), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := h.process(append([]string{"content", "datasource"}, runFile...)...)
+	beforeBlocked := h.fixture.writeCount()
+	requireTDSJSON(t, h.ds(false, append([]string{"validate-changes"}, file...)...), "datasource.evidence_required", "delete-column")
+	requireTDSJSON(t, h.ds(false, runFile...), "datasource.evidence_required", "delete-column")
+	if h.fixture.writeCount() != beforeBlocked {
+		t.Fatal("blocked delete-column allowed a prefix write")
+	}
+	cmd := h.process(append([]string{"content", "datasource"}, fieldRemoval...)...)
 	compact, err := cmd.Output()
-	if err != nil || !bytes.Contains(compact, []byte("verified")) || !bytes.Contains(compact, []byte("last --full")) {
-		t.Fatalf("compact delete: %s (%v)", compact, err)
+	if err != nil || !bytes.Contains(compact, []byte("unchanged")) || !bytes.Contains(compact, []byte("last --full")) {
+		t.Fatalf("compact removal: %s (%v)", compact, err)
 	}
 	beforeLast := h.fixture.writeCount()
-	requireTDSJSON(t, h.command(true, "last"), "verified", "delete-column")
+	requireTDSJSON(t, h.command(true, "last"), "unchanged", "remove-field-description")
 	if h.fixture.writeCount() != beforeLast {
 		t.Error("last repeated a remote operation")
 	}
 
+}
+
+func TestTDSWorkflowCLIVerifiesBatchAfterRoleResetsType(t *testing.T) {
+	h := newTDSWorkflowCLI(t)
+	h.options = withSiteMutationConsent(t, h.options, true)
+	h.ds(true, "checkout", "--id", fixtureTDSOriginal)
+	plan := fmt.Sprintf(`target:
+  server: %s
+  site_luid: %s
+  work_copy_luid: %s
+changes:
+  - op: set-column-type
+    field: Sales
+    type: CONTINUOUS
+  - op: set-column-role
+    field: Sales
+    role: MEASURE
+`, h.server.URL, fixtureTDSSite, fixtureTDSCopy)
+	if err := os.WriteFile(filepath.Join(h.ws, "coupled.yaml"), []byte(plan), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--workspace", "work", "--from-changes", "coupled.yaml"}
+	out := h.ds(false, append([]string{"apply-changes"}, args...)...)
+	requireTDSJSON(t, out, `"status":"unverified"`, `"status":"verified"`, "ORDINAL", "CONTINUOUS", "MEASURE")
+	if h.fixture.writeCount() != 3 {
+		t.Fatal("batch did not submit both ordered edits exactly once")
+	}
+	requireTDSJSON(t, h.ds(false, append([]string{"work-copy"}, args...)...), `"status":"different"`, `"status":"matched"`, "ORDINAL")
 }
 
 func TestTDSWorkflowCLIUnknownCheckoutRecovery(t *testing.T) {

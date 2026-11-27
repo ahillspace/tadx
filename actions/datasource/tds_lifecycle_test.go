@@ -94,7 +94,7 @@ func (f *lifecycleFixture) ReadTDSElements(_ context.Context, kind, id, typ, nam
 	switch typ {
 	case "Column":
 		e.Column = &value.TDSColumn{}
-	case "FieldDescription":
+	case "FieldDescription", "TableDescription":
 		e.Description = &v
 	default:
 		return value.TDSRead{}, errors.New("unsupported test type")
@@ -794,4 +794,43 @@ func TestSavePreviewBindsMatchedAcknowledgementsAndGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	rejectStale(last, a.ID)
+}
+
+type absentPublishedDescription struct{ *lifecycleFixture }
+
+func (f absentPublishedDescription) ReadTDSElements(ctx context.Context, kind, id, typ, name string) (value.TDSRead, error) {
+	if kind == "datasource" && (typ == "FieldDescription" || typ == "TableDescription") {
+		return value.TDSRead{Absent: true}, nil
+	}
+	return f.lifecycleFixture.ReadTDSElements(ctx, kind, id, typ, name)
+}
+
+func TestSaveRemovedDescriptionRetainsExactClearedObservation(t *testing.T) {
+	for _, change := range []ds.EditChange{{Op: "remove-field-description", Field: "[Sales]"}, {Op: "remove-table-description", Table: "[Sales]"}} {
+		t.Run(change.Op, func(t *testing.T) {
+			j := operationrun.TDSJournal{Directory: filepath.Join(t.TempDir(), "attempts")}
+			f := &lifecycleFixture{destName: "Report", revision: "v1"}
+			in := saveIn("as-new")
+			in.FromChanges = true
+			in.Fields = nil
+			in.Changes = []ds.EditChange{change}
+			preview, err := ds.SaveWorkCopy(t.Context(), f, j, in, true)
+			if err != nil || preview.PreviewToken == "" || preview.Observations[0].State != (ds.EditState{Presence: "present"}) {
+				t.Fatal(preview, err)
+			}
+			in.ExpectPreview = preview.PreviewToken
+			out, err := ds.SaveWorkCopy(t.Context(), f, j, in, false)
+			if err != nil || out.Verification != "matched" {
+				t.Fatal(out, err)
+			}
+			rows, _, err := j.Attempts(t.Context(), tdsScope, out.AttemptID, "", "")
+			if err != nil || len(rows) != 1 {
+				t.Fatal(rows, err)
+			}
+			verified, err := ds.VerifySaveAttempt(t.Context(), f, absentPublishedDescription{f}, rows[0])
+			if err == nil || verified.Verification != "mismatch" || verified.Observations[0].State.Presence != "absent" {
+				t.Fatal(verified, err)
+			}
+		})
+	}
 }

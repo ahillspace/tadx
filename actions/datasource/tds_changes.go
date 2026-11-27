@@ -96,6 +96,16 @@ func (c EditChange) Intended() EditState {
 	}
 }
 
+// Tableau can represent a removed description as either an absent element or a
+// present empty string. Keep the actual observation for planning and retention.
+func matchesEdit(op string, intended, observed EditState) bool {
+	if intended == observed {
+		return true
+	}
+	removal := op == "remove-field-description" || op == "remove-table-description"
+	return removal && intended.Presence == "absent" && observed == (EditState{Presence: "present"})
+}
+
 func ValidateEditChanges(changes []EditChange) error {
 	if len(changes) == 0 || len(changes) > maxEditCount {
 		return editUsage("Activate one to 50 entries in the changes list.")
@@ -128,8 +138,11 @@ func ValidateEditChanges(changes []EditChange) error {
 		if expected != c || strings.TrimSpace(s.Name) == "" || !utf8.ValidString(s.Name) || (wanted.Presence == "present" && (!utf8.ValidString(wanted.Value) || strings.TrimSpace(wanted.Value) == "")) {
 			return editUsage(fmt.Sprintf("Entry %d requires an exact name and the properties for %s.", i+1, c.Op))
 		}
-		if c.Type == "FIELD_TYPE_UNKNOWN" || c.Role == "FIELD_ROLE_UNKNOWN" || c.Type == "UNRECOGNIZED" || c.Role == "UNRECOGNIZED" {
-			return editUsage(fmt.Sprintf("Entry %d uses a rejected column type or role.", i+1))
+		if c.Op == "set-column-type" && !value.ValidTDSColumnType(c.Type) {
+			return editUsage(fmt.Sprintf("Entry %d requires column type CONTINUOUS, ORDINAL or NOMINAL.", i+1))
+		}
+		if c.Op == "set-column-role" && !value.ValidTDSColumnRole(c.Role) {
+			return editUsage(fmt.Sprintf("Entry %d requires column role DIMENSION or MEASURE.", i+1))
 		}
 		if seen[s] || s.ElementType != "TableDescription" && (deleted[s.Name] || c.Op == "delete-column" && columnEdits[s.Name]) {
 			return editUsage(fmt.Sprintf("Entry %d conflicts with another edit to the same target.", i+1))

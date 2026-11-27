@@ -81,7 +81,9 @@ Run `tadx content datasource validate-changes --workspace <name> --from-changes 
 Use `tadx capability get <capability-id> --full` to check availability for the exact operation.
 Remote TDS operations are gated in standard builds.
 A source build with `-tags tds_qualification` exposes checkout, reads, edits, and tags for authorized live tests with normal policy and consent checks.
-Both save modes still return `datasource.evidence_required`.
+Both save modes and column deletion return `datasource.evidence_required`.
+Use `elements --all` or `work-copy --all` to show every returned row within the transport bound, or `--limit` to select a smaller collection view.
+Use `set-column-caption`, `set-column-role`, or `set-column-type` for one exact property on the selected copy.
 When a named read is available, use it for a field outside a bounded inventory or after a lost response.
 A matching value shows what is observable now and leaves an uncertain submission unattributed.
 

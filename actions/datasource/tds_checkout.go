@@ -291,6 +291,7 @@ func submitOutcome(status string) errs.Outcome {
 // Exact verification values stay in the full result. Compact output preserves
 // the preview settings and every nonmatching observation, even after truncation.
 func (o LifecycleOutput) CompactOutput() any {
+	o.Checkout = nil
 	o.RequestID = ""
 	if len(o.Observations) > 10 {
 		kept := make([]SaveObservation, 0, 10)

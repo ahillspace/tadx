@@ -13,25 +13,35 @@ import (
 	"github.com/ahillspace/tadx/internal/value"
 )
 
-const maxTDSElements = 100
+const defaultTDSDisplayLimit = 10
+
+// Display counts cover only the records received in this observation.
+// Complete independently reports whether the provider read succeeded.
+type TDSDisplayCoverage struct {
+	Total         int  `json:"total"`
+	Shown         int  `json:"shown"`
+	Omitted       int  `json:"omitted"`
+	MoreAvailable bool `json:"more_available"`
+}
 
 type EditObservation struct {
+	*TDSDisplayCoverage
 	Eligibility      value.TDSEligibility `json:"eligibility,omitzero"`
-	DisplayOmitted   int                  `json:"display_omitted,omitempty"`
 	ElementType      string               `json:"element_type"`
 	Name             string               `json:"name,omitempty"`
 	Absent           bool                 `json:"absent,omitempty"`
 	Elements         []value.TDSElement   `json:"elements"`
-	Omitted          int                  `json:"omitted"`
 	Complete         bool                 `json:"complete"`
 	Problem          string               `json:"problem,omitempty"`
 	TableauRequestID string               `json:"tableau_request_id,omitempty"`
 }
 
 type CopyInspection struct {
-	Checkout            *value.TDSCheckoutContext `json:"checkout_receipt,omitempty"`
-	Files               *EditExports              `json:"files,omitempty"`
-	OmittedObservations int                       `json:"omitted_observations,omitempty"`
+	SharedProblem string                    `json:"shared_problem,omitempty"`
+	Checkout      *value.TDSCheckoutContext `json:"checkout_receipt,omitempty"`
+	Files         *EditExports              `json:"files,omitempty"`
+	Limit         int                       `json:"-"`
+	All           bool                      `json:"-"`
 	EditTarget
 	Environment     string                         `json:"environment"`
 	TargetKind      string                         `json:"target_kind"`
@@ -81,7 +91,8 @@ func InspectTDSElements(ctx context.Context, reader TDSReader, kind string, targ
 		}
 	}
 	var problems []error
-	for _, q := range queries {
+	seenProblems := map[string]bool{}
+	for i, q := range queries {
 		response, err := reader.ReadTDSElements(ctx, kind, id, q.typ, q.name)
 		obs := EditObservation{Eligibility: response.Eligibility, ElementType: q.typ, Name: q.name, Absent: response.Absent, Complete: err == nil, TableauRequestID: response.TableauRequestID}
 		for _, e := range response.Elements {
@@ -89,24 +100,26 @@ func InspectTDSElements(ctx context.Context, reader TDSReader, kind string, targ
 				obs.Complete = false
 			}
 		}
-		n := min(len(response.Elements), maxTDSElements)
-		obs.Elements = response.Elements[:n]
+		obs.Elements = response.Elements
 		if obs.Elements == nil {
 			obs.Elements = []value.TDSElement{}
 		}
-		obs.Omitted = len(response.Elements) - n
-		if obs.Omitted > 0 {
-			obs.Complete = false
+		if err == nil && !obs.Complete {
+			err = errors.New("Tableau returned an incomplete read record")
 		}
 		if err != nil {
 			obs.Problem = err.Error()
-			problems = append(problems, fmt.Errorf("read %s: %w", q.typ, err))
-		} else if !obs.Complete && obs.Omitted == 0 {
-			problems = append(problems, fmt.Errorf("%s has incomplete read records", q.typ))
+			if !seenProblems[obs.Problem] {
+				seenProblems[obs.Problem] = true
+				problems = append(problems, fmt.Errorf("read %s: %w", q.typ, err))
+			}
 		}
 		out.Complete = out.Complete && obs.Complete
 		out.Observations = append(out.Observations, obs)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && i+1 < len(queries) {
+			if !seenProblems[ctx.Err().Error()] {
+				problems = append(problems, ctx.Err())
+			}
 			out.Complete = false
 			break
 		}

@@ -42,7 +42,8 @@ func (c *Client) doTDS(ctx context.Context, kind, id, suffix string, req tableau
 	}
 	req.StructuredFailures = true
 	req.MaxResponseBytes = maxListResponseBytes
-	return c.transport.Do(ctx, c.session, req)
+	response, err := c.transport.Do(ctx, c.session, req)
+	return response, tdsRefusalAdvice(req.Operation, err)
 }
 
 func (c *Client) CreateWorkCopy(ctx context.Context, sourceID string) (result value.TDSReceipt, resultErr error) {
@@ -287,5 +288,5 @@ func singleColumnProperty(column value.TDSColumn) bool {
 			fields++
 		}
 	}
-	return fields == 1 && (column.Role == nil || (*column.Role != "" && *column.Role != "FIELD_ROLE_UNKNOWN" && *column.Role != "UNRECOGNIZED")) && (column.Type == nil || (*column.Type != "" && *column.Type != "FIELD_TYPE_UNKNOWN" && *column.Type != "UNRECOGNIZED"))
+	return fields == 1 && (column.Role == nil || value.ValidTDSColumnRole(*column.Role)) && (column.Type == nil || value.ValidTDSColumnType(*column.Type))
 }

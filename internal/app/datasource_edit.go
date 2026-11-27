@@ -28,12 +28,9 @@ func enableTDSQualificationCommands(definitions []capability.Definition) {
 			continue
 		}
 		switch verb {
-		case "checkout", "elements", "work-copy", "set-field-description", "remove-field-description", "set-table-description", "remove-table-description", "apply-changes", "add-tag", "remove-tag":
+		case "checkout", "elements", "work-copy", "set-field-description", "remove-field-description", "set-table-description", "remove-table-description", "set-column-caption", "set-column-role", "set-column-type", "apply-changes", "add-tag", "remove-tag":
 			d.CommandPath = []string{"content", "datasource", verb}
 			d.Implementation = capability.ImplementationImplemented
-		case "set-column-caption", "set-column-role", "set-column-type", "delete-column":
-			// These are policy-checked edits within apply-changes, with no direct binding.
-			d.Implementation = capability.ImplementationPlanned
 		default:
 			continue
 		}
@@ -124,6 +121,11 @@ func (c *remoteContentCommands) ValidateChanges(ctx context.Context, in contentc
 	}
 	operations := make([]string, len(doc.Changes))
 	for i, ch := range doc.Changes {
+		if ch.Op == "delete-column" {
+			if reason := c.tdsBlocker(ch.CapabilityID()); reason != "" {
+				return nil, tdsQualificationError(ch.CapabilityID(), reason)
+			}
+		}
 		operations[i] = ch.Op
 	}
 	return struct {
@@ -131,6 +133,10 @@ func (c *remoteContentCommands) ValidateChanges(ctx context.Context, in contentc
 		Target     ds.EditTarget `json:"target"`
 		Operations []string      `json:"operations"`
 	}{"valid", doc.Target, operations}, nil
+}
+
+func tdsQualificationError(operation, reason string) error {
+	return &errs.Error{ID: "datasource.evidence_required", Kind: errs.KindOperation, Operation: operation, Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Summary: reason, Retryable: new(false), CorrectiveAction: "Inspect tadx capability get " + operation + " --full for qualification requirements."}
 }
 
 type tdsConnection struct {
@@ -310,6 +316,11 @@ func (c *remoteContentCommands) inspectAndExport(ctx context.Context, conn tdsCo
 
 func (c *remoteContentCommands) InspectElements(ctx context.Context, in contentcli.InspectionOptions) (any, error) {
 	attempts := in.ListAttempts || in.Attempt != ""
+	collectionDisplay := in.All || in.Limit != 0
+	selectedMode := attempts || in.Verify || in.FromChanges != "" || len(in.Fields)+len(in.Tables) > 0
+	if in.Limit < 0 || in.All && in.Limit != 0 || collectionDisplay && selectedMode {
+		return nil, errs.New(errs.KindUsage, "Choose either a positive --limit or --all for an unnamed collection.")
+	}
 	if in.Verify && in.Attempt == "" || in.Attempt != "" && (in.ListAttempts || in.SourceID != "" || in.WorkCopy != "") || attempts && (len(in.Fields)+len(in.Tables) > 0 || in.EditFiles.Workspace != "" || in.AuditFile != "" || in.ChangesFile != "" || in.FromChanges != "" || len(in.TemplateFields) > 0) {
 		return nil, errs.New(errs.KindUsage, "Use --attempt with optional --verify, or --attempts with an optional source or copy filter.")
 	}
@@ -357,12 +368,17 @@ func (c *remoteContentCommands) InspectElements(ctx context.Context, in contentc
 			return nil, errs.New(errs.KindOperation, "No matching attempt in the authenticated scope.")
 		}
 		if in.Verify {
+			if records[0].Operation == "datasource.checkout" {
+				return ds.VerifyCheckoutAttempt(ctx, conn.tds, conn.environment.Alias, records[0])
+			}
 			return ds.VerifySaveAttempt(ctx, resourcedatasource.TDSResolver{Adapter: conn.datasources}, conn.tds, records[0])
 		}
 		return ds.DescribeTDSAttempts(conn.environment.Alias, records, more), nil
 	}
 	if in.SourceID != "" {
-		return ds.InspectTDSElements(ctx, conn.tds, "datasource", ds.EditTarget{Server: conn.scope.Server, SiteLUID: conn.siteLUID, DatasourceLUID: in.SourceID}, conn.environment.Alias, in.Fields, in.Tables)
+		inspect, err := ds.InspectTDSElements(ctx, conn.tds, "datasource", ds.EditTarget{Server: conn.scope.Server, SiteLUID: conn.siteLUID, DatasourceLUID: in.SourceID}, conn.environment.Alias, in.Fields, in.Tables)
+		inspect.Limit, inspect.All = in.Limit, in.All
+		return inspect, err
 	}
 	origin, err := conn.journal.Origin(ctx, conn.scope, in.WorkCopy)
 	if err != nil {
@@ -379,7 +395,9 @@ func (c *remoteContentCommands) InspectElements(ctx context.Context, in contentc
 		return ds.ReviewEdits(ctx, conn.tds, target, conn.environment.Alias, doc.Changes)
 	}
 
-	return c.inspectAndExport(ctx, conn, root, target, origin.Checkout, in.EditFiles, in.Fields, in.Tables)
+	inspect, err := c.inspectAndExport(ctx, conn, root, target, origin.Checkout, in.EditFiles, in.Fields, in.Tables)
+	inspect.Limit, inspect.All = in.Limit, in.All
+	return inspect, err
 }
 
 func (c *remoteContentCommands) ApplyEdits(ctx context.Context, in contentcli.ApplyOptions) (result any, resultErr error) {
@@ -401,7 +419,7 @@ func (c *remoteContentCommands) ApplyEdits(ctx context.Context, in contentcli.Ap
 				return nil, err
 			}
 			if reason := c.tdsBlocker(ch.CapabilityID()); reason != "" {
-				return nil, &errs.Error{ID: "datasource.evidence_required", Kind: errs.KindOperation, Operation: ch.CapabilityID(), Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Summary: reason}
+				return nil, tdsQualificationError(ch.CapabilityID(), reason)
 			}
 		}
 	}
@@ -427,19 +445,7 @@ func (c *remoteContentCommands) ApplyEdits(ctx context.Context, in contentcli.Ap
 		defer func() { resultErr = errors.Join(resultErr, release()) }()
 	}
 	ctx = c.tdsWriteContext(ctx, op, conn.environment, in.Preview)
-	out, err := ds.Edit(ctx, conn.tds, target, conn.environment.Alias, doc.Changes, in.Preview, in.ExpectPreview)
-	for i := range out.Items {
-		row := &out.Items[i]
-		if row.Eligibility.Operation == "" {
-			operation := "datasource." + row.Op
-			switch row.Action {
-			case "add", "update", "delete":
-				operation = "datasource.tds." + row.Action
-			}
-			row.Eligibility = conn.tds.TDSPrerequisites(operation)
-		}
-	}
-	return out, err
+	return ds.Edit(ctx, conn.tds, target, conn.environment.Alias, doc.Changes, in.Preview, in.ExpectPreview)
 }
 
 func (c *remoteContentCommands) SaveCopy(ctx context.Context, in contentcli.SaveOptions) (any, error) {

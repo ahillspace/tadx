@@ -7,6 +7,10 @@ var tdsUUID = regexp.MustCompile("^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-
 
 func ValidTDSLUID(s string) bool { return tdsUUID.MatchString(s) }
 
+// TDS column authoring types describe field behavior, independently of the data type.
+func ValidTDSColumnType(s string) bool { return s == "CONTINUOUS" || s == "ORDINAL" || s == "NOMINAL" }
+func ValidTDSColumnRole(s string) bool { return s == "DIMENSION" || s == "MEASURE" }
+
 type TDSColumn struct {
 	Caption *string `json:"caption,omitempty"`
 	Role    *string `json:"role,omitempty"`

@@ -158,3 +158,53 @@ func TestTDSExplicitTemplateFieldIncomplete(t *testing.T) {
 }
 
 func identityRedactor(v string) string { return v }
+
+func TestTDSTemplateStartsFromObservedDescriptions(t *testing.T) {
+	const existing = "Readable units\nchanges: []\n# A second line"
+	inspect := CopyInspection{EditTarget: editTarget, Observations: []EditObservation{
+		{ElementType: "Column", Complete: true, Elements: []value.TDSElement{
+			{Name: "current", Column: &value.TDSColumn{}}, {Name: "empty", Column: &value.TDSColumn{}},
+			{Name: "absent", Column: &value.TDSColumn{}},
+		}},
+		{ElementType: "FieldDescription", Complete: true, Elements: []value.TDSElement{
+			{Name: "current", Description: new(existing)}, {Name: "empty", Description: new("")},
+		}},
+		{ElementType: "FieldDescription", Name: "absent", Complete: true, Absent: true},
+	}}
+	draft, err := editTemplate(inspect, []string{"current", "empty", "absent"}, identityRedactor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draftText := string(draft)
+	start, examples, ok := strings.Cut(draftText, "# changes:\n")
+	if !ok || strings.Contains(draftText, "delete-column") || strings.Contains(draftText, "\nchanges: []\n# A second line") {
+		t.Fatal("inactive template instructions changed unexpectedly", draftText)
+	}
+	// Activate just the generated examples as a user would.
+	doc, err := parseEditDocument([]byte(strings.Split(start, "changes: []")[0] + "changes:\n" + strings.ReplaceAll(strings.TrimPrefix(examples, "# "), "\n# ", "\n")))
+	if err != nil || len(doc.Changes) != 3 || doc.Changes[0].Description != existing || !strings.HasPrefix(doc.Changes[1].Description, "TODO:") || !strings.HasPrefix(doc.Changes[2].Description, "TODO:") {
+		t.Fatal(doc, err)
+	}
+	if data, err := editTemplate(inspect, []string{"current"}, func(s string) string { return strings.ReplaceAll(s, "units", "[REDACTED]") }); err == nil || len(data) != 0 {
+		t.Fatal("protected starting text was exported")
+	}
+}
+
+func TestTDSExportBudgetsFailExplicitly(t *testing.T) {
+	root := t.TempDir()
+	inspect := CopyInspection{EditTarget: editTarget, Observations: []EditObservation{
+		{ElementType: "Column", Complete: true, Elements: []value.TDSElement{{Name: "Large", Column: &value.TDSColumn{}}, {Name: "Small", Column: &value.TDSColumn{}}}},
+		{ElementType: "FieldDescription", Complete: true, Elements: []value.TDSElement{{Name: "Large", Description: new(strings.Repeat("x", 8<<20))}, {Name: "Small", Description: new("Small description")}}},
+	}}
+	out, err := ExportEditCopy(root, "audit.md", "small.yaml", inspect, []string{"Small"}, identityRedactor)
+	if err == nil || out.AuditFile != "" || out.ChangesFile != "small.yaml" {
+		t.Fatal("oversized audit did not retain the separate template", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "audit.md")); !os.IsNotExist(err) {
+		t.Fatal("oversized audit created a partial file", err)
+	}
+	out, err = ExportEditCopy(root, "", "large.yaml", inspect, []string{"Large"}, identityRedactor)
+	if err == nil || out.ChangesFile != "" || !strings.Contains(err.Error(), "256 KiB") {
+		t.Fatal("oversized description silently truncated", out, err)
+	}
+}

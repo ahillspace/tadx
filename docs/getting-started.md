@@ -288,9 +288,11 @@ Work-copy existence, permissions and current values require Tableau observations
 | `set-field-description`, `remove-field-description` | `field`. Setting also requires `description` |
 | `set-table-description`, `remove-table-description` | `table`. Setting also requires `description` |
 | `set-column-caption` | `field` and `caption` |
-| `set-column-role` | `field` and `role` |
-| `set-column-type` | `field` and `type` |
-| `delete-column` | `field` |
+| `set-column-role` | `field` and `role` (`DIMENSION` or `MEASURE`) |
+| `set-column-type` | `field` and `type` (`CONTINUOUS`, `ORDINAL`, or `NOMINAL`) |
+
+Tableau can accept a type name and still leave a particular field unchanged.
+Column deletion is blocked because the tested provider returned an unimplemented error.
 
 ### Test the remote workflow from source
 
@@ -302,7 +304,7 @@ go build -tags tds_qualification -trimpath -o ./bin/ ./cmd/tadx
 ```
 
 Use `bin/tadx.exe` on Windows.
-This build exposes checkout, published and work-copy reads, description edits, `apply-changes`, and published datasource tags for live verification.
+This build exposes checkout, published and work-copy reads, description and column edits, `apply-changes`, and published datasource tags for live verification.
 Use an authorized test site and a disposable datasource.
 Managed policy, saved exact-site mutation consent, and Tableau authorization still apply.
 If an existing standard superuser policy predates the branch, [check compatibility and refresh it](managed-policy.md#refresh-a-standard-template) with the branch executable.
@@ -321,9 +323,22 @@ Use the copy LUID returned by checkout and the token returned by preview.
 ./bin/tadx content datasource work-copy --environment dev --work-copy "$COPY_LUID" --field Sales
 ```
 
+Use `set-column-caption --caption`, `set-column-role --role`, or `set-column-type --type` with the same `--work-copy` and `--field` selectors for one column property.
+The column commands also support `--preview` and `--expect-preview`.
+Use `--limit N` to select the first N rows per collection or `--all` to show all rows Tableau returned within the 16 MiB per-response limit.
+The default selects the first 10 rows per collection in exact-name order.
+Failed records remain visible beyond the selected prefix.
+Both `elements` and `work-copy` report how many rows were returned, shown, and omitted.
+`complete` reports whether the provider reads succeeded, and `more_available` reports rows omitted from the view.
+`--full` expands details for the same selection.
+Exact `--field` and `--table` reads have their own scope.
+
 Tableau publishes the entire work copy when an eligible save completes.
 The field edit above changes only the selected work copy.
 For a reviewed file, use `apply-changes --from-changes changes.yaml --preview` and inspect the ordered intended effects before execution.
+After an ordered batch, TADX checks the requested values again so a later edit that changes an earlier value is reported.
+Description removal accepts an exact absent or present-empty readback, and a repeated removal of a cleared description submits no DELETE.
+Use `work-copy --attempts` to see recorded checkout times, and `work-copy --attempt <id> --verify` to check current reachability for an acknowledged copy.
 An audit reports current TDS observations and separate Metadata API context from the published source when the exact source is known and the managed `datasource.schema` capability is allowed.
 The audit includes up to 100 indexed fields and 100 upstream columns per field, reports omissions and retains observations from a partial metadata read.
 A changes template starts with an empty list and commented examples using observed fields.

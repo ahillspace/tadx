@@ -72,39 +72,94 @@ func (c *Client) observedTDS(operation string, accepted bool, failure *value.TDS
 		}
 		return e
 	}
-	e.Reason = "provider_refusal_unclassified"
-	// Match only the documented Tableau condition or its explicit diagnostic.
-	// A generic "Forbidden" can represent several different conditions.
+	e.Reason = tdsRefusalReason(operation, up)
+	switch e.Reason {
+	case "composable_datasource", "semantic_data_model_datasource":
+		e.SourceType, e.Status = "unsupported", "unsupported"
+	case "missing_entitlement":
+		e.Entitlement, e.Status = "unsupported", "unsupported"
+	case "permission_denied":
+		e.Permission, e.Status = "unsupported", "unsupported"
+	case "open_work_copy_limit":
+		e.OpenCopyQuota, e.Status = "unsupported", "unsupported"
+	case "method_unsupported_on_site":
+		e.Status = "unsupported"
+	}
+	return e
+}
+
+func tdsRefusalReason(operation string, up *tableau.UpstreamError) string {
+	// Codes 403004 and 405001 cover multiple conditions. Classify a
+	// permission, entitlement or site limitation only when its details say so.
 	describes := func(messages ...string) bool {
 		for _, message := range messages {
-			if strings.EqualFold(strings.TrimSpace(up.Summary), message) || strings.EqualFold(strings.TrimSpace(up.Detail), message) {
-				return true
+			for _, detail := range []string{up.Summary, up.Detail} {
+				if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(detail), "."), message) {
+					return true
+				}
 			}
 		}
 		return false
 	}
 	switch {
-	case operation == "datasource.checkout" && up.StatusCode == 405 && (up.Code == "405003" || up.Code == "405004"):
-		e.SourceType, e.Status, e.Reason = "unsupported", "unsupported", "composable_datasource"
-		if up.Code == "405004" {
-			e.Reason = "semantic_data_model_datasource"
-		}
+	case operation == "datasource.checkout" && up.StatusCode == 405 && up.Code == "405003":
+		return "composable_datasource"
+	case operation == "datasource.checkout" && up.StatusCode == 405 && up.Code == "405004":
+		return "semantic_data_model_datasource"
+	case up.StatusCode == 405 && up.Code == "405001" && describes("This method is not supported on this site", "Method not supported for this site"):
+		return "method_unsupported_on_site"
 	case up.StatusCode == 403 && up.Code == "403004" && describes("Unable to resolve tenant"):
-		e.Reason = "entitlement_check_unavailable"
+		return "entitlement_check_unavailable"
 	case up.StatusCode == 403 && up.Code == "403004" && describes("Data Management Bundle not licensed", "No cloud entitlements", "Subscription not entitled"):
-		e.Entitlement, e.Status, e.Reason = "unsupported", "unsupported", "missing_entitlement"
-	case up.StatusCode == 403 && describes("Permission denied", "Insufficient permissions"):
-		e.Permission, e.Status, e.Reason = "unsupported", "unsupported", "permission_denied"
+		return "missing_entitlement"
+	case up.StatusCode == 403 && (describes("Insufficient permissions") || up.Code != "403004" && describes("Permission denied")):
+		return "permission_denied"
 	case up.StatusCode == 403:
-		e.Reason = "forbidden_cause_unknown"
+		return "forbidden_cause_unknown"
 	case operation == "datasource.checkout" && up.StatusCode == 429 && up.Code == "" && describes("Work copy limit exceeded"):
-		e.OpenCopyQuota, e.Status, e.Reason = "unsupported", "unsupported", "open_work_copy_limit"
+		return "open_work_copy_limit"
 	case up.StatusCode == 429 && up.Code == "429000":
-		e.Reason = "rate_limited"
+		return "rate_limited"
 	case up.StatusCode == 404:
-		e.Reason = "target_not_found_or_not_visible"
+		return "target_not_found_or_not_visible"
 	case up.StatusCode >= 500:
-		e.Reason = "provider_unavailable"
+		return "provider_unavailable"
+	default:
+		return "provider_refusal_unclassified"
 	}
-	return e
+}
+
+type tdsRefusal struct {
+	error
+	hint string
+}
+
+func (e tdsRefusal) Unwrap() error            { return e.error }
+func (e tdsRefusal) Retryable() bool          { return false }
+func (e tdsRefusal) TDSRefusalAdvice() string { return e.hint }
+func (e tdsRefusal) CorrectiveAction() string { return e.hint }
+
+// Preserve the original redacted Tableau error, HTTP status, code and request
+// ID while adding advice specific to TDS targets and the observed refusal.
+func tdsRefusalAdvice(operation string, err error) error {
+	up, ok := errors.AsType[*tableau.UpstreamError](err)
+	if !ok || !(up.StatusCode == 403 && up.Code == "403004" || up.StatusCode == 405 && up.Code == "405001") {
+		return err
+	}
+	var hint string
+	switch tdsRefusalReason(operation, up) {
+	case "permission_denied":
+		hint = "Check the caller's TDS permissions on the exact datasource or work copy."
+	case "missing_entitlement", "entitlement_check_unavailable":
+		hint = "Check the selected site's TDS entitlement with its Tableau administrator."
+	case "method_unsupported_on_site":
+		hint = "Check TDS method availability for the selected Tableau site."
+	default:
+		if up.StatusCode == 403 {
+			hint = "Check the selected site, exact datasource or work-copy LUID, and caller access. A missing or invisible target can produce the same refusal."
+		} else {
+			hint = "Check this TDS method for the selected site and target. The response leaves the scope of the restriction unknown."
+		}
+	}
+	return tdsRefusal{error: err, hint: hint}
 }

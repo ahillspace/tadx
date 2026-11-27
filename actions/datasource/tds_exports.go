@@ -168,38 +168,46 @@ func createEditFile(workspace, rel string, body []byte) error {
 	return dir.Link(tmp, name)
 }
 
-func (inspect CopyInspection) editableDescriptionFields(allowCollectionAbsence bool) map[string]bool {
-	// An exact column name can supply an example if its description was
-	// observable. An explicit named observation supersedes the earlier collection.
-	eligible := map[string]bool{}
-	descriptions := map[string]bool{}
+func (inspect CopyInspection) editableDescriptionFields(allowCollectionAbsence bool) map[string]string {
+	// A named read supersedes the earlier collection. A nil value records a
+	// failed description read so it cannot be mistaken for confirmed absence.
+	columns := map[string]bool{}
+	descriptions := map[string]*string{}
 	completeDescriptions := false
 	for _, q := range inspect.Observations {
 		switch q.ElementType {
 		case "Column":
 			if q.Name != "" {
-				delete(eligible, q.Name)
+				delete(columns, q.Name)
 			}
 			for _, e := range q.Elements {
 				if e.Name != "" && e.Error == nil && e.Column != nil {
-					eligible[e.Name] = true
+					columns[e.Name] = true
 				}
 			}
 		case "FieldDescription":
 			if q.Name == "" {
 				completeDescriptions = q.Complete && allowCollectionAbsence
 			} else {
-				descriptions[q.Name] = q.Complete && q.Absent
+				descriptions[q.Name] = nil
+				if q.Complete && q.Absent {
+					descriptions[q.Name] = new("")
+				}
 			}
 			for _, e := range q.Elements {
-				descriptions[e.Name] = e.Error == nil && e.Description != nil
+				descriptions[e.Name] = nil
+				if e.Error == nil {
+					descriptions[e.Name] = e.Description
+				}
 			}
 		}
 	}
-	for name := range eligible {
-		observed, known := descriptions[name]
-		if known && !observed || !known && !completeDescriptions {
-			delete(eligible, name)
+	eligible := map[string]string{}
+	for name := range columns {
+		if description, known := descriptions[name]; description != nil {
+			eligible[name] = *description
+		} else if !known && completeDescriptions {
+			eligible[name] = ""
 		}
 	}
 	return eligible
@@ -217,12 +225,12 @@ func (inspect CopyInspection) UnobservedTemplateFields(requested []string) []str
 		// An explicitly inspected field already had its named reads, including
 		// any refusal or missing column. Preserve that outcome without retrying.
 		if q.ElementType == "Column" && q.Name != "" {
-			observed[q.Name] = true
+			observed[q.Name] = ""
 		}
 	}
 	var missing []string
 	for _, name := range requested {
-		if !observed[name] {
+		if _, ok := observed[name]; !ok {
 			missing = append(missing, name)
 		}
 	}
@@ -239,14 +247,28 @@ func editTemplate(inspect CopyInspection, fields []string, redact func(string) s
 		fields = fields[:min(len(fields), 5)]
 	}
 	examples := make([]EditChange, 0, len(fields))
+	var exampleBytes int
 	for _, name := range fields {
 		if redact(name) != name {
 			return nil, errors.New("an observed template binding contains protected credential material")
 		}
-		if !eligible[name] {
+		description, ok := eligible[name]
+		if !ok {
 			return nil, fmt.Errorf("template field %q lacks an exact readable column or description observation", name)
 		}
-		examples = append(examples, EditChange{Op: "set-field-description", Field: name, Description: "Describe the meaning of this field."})
+		if redact(description) != description {
+			return nil, errors.New("an observed template description contains protected credential material")
+		}
+		if strings.TrimSpace(description) == "" {
+			description = "TODO: Describe the meaning of this field."
+		}
+		// A provider description can exceed the entire changes-file budget.
+		// Reject oversized input before YAML allocates and quotes the examples.
+		exampleBytes += len(name) + len(description)
+		if exampleBytes > maxEditBytes {
+			return nil, errors.New("template exceeds the 256 KiB changes-file limit")
+		}
+		examples = append(examples, EditChange{Op: "set-field-description", Field: name, Description: description})
 	}
 	if len(examples) > 0 {
 		if err := ValidateEditChanges(examples); err != nil {
@@ -265,8 +287,7 @@ func editTemplate(inspect CopyInspection, fields []string, redact func(string) s
 
 	base = append(base, []byte("# Use field + description for set-field-description, or table + description for set-table-description.\n"+
 		"# To remove only a description, use remove-field-description or remove-table-description with its exact name.\n"+
-		"# Column edits use field and one setting: set-column-caption (caption), set-column-type (type), set-column-role (role).\n"+
-		"# delete-column with field removes the entire column from the work copy.\n")...)
+		"# Column edits use field and one setting: set-column-caption (caption), set-column-type (type), set-column-role (role).\n")...)
 	if len(examples) == 0 {
 		return base, nil
 	}
@@ -278,6 +299,7 @@ func editTemplate(inspect CopyInspection, fields []string, redact func(string) s
 	}
 	var out bytes.Buffer
 	out.Write(base)
+	out.WriteString("# Examples start with the observed description. TODO marks a placeholder for a blank or missing description.\n")
 	out.WriteString("# Replace the active changes: [] line with the entries to apply.\n")
 	for _, line := range strings.Split(strings.TrimSuffix(string(list), "\n"), "\n") {
 		out.WriteString("# " + line + "\n")

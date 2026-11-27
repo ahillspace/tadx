@@ -25,7 +25,8 @@ type CheckoutOptions struct {
 type InspectionOptions struct {
 	EditFiles
 	Environment, SourceID, WorkCopy, Attempt string
-	ListAttempts, Verify                     bool
+	ListAttempts, Verify, All                bool
+	Limit                                    int
 	Fields, Tables                           []string
 }
 type ApplyOptions struct {
@@ -149,6 +150,22 @@ func addDatasourceEditCommands(parent *cobra.Command, d Dependencies, sel comman
 			environmentFlag(c, &in.Environment)
 			c.Flags().StringArrayVar(&in.Fields, "field", nil, "read an exact TDS field name (repeatable)")
 			c.Flags().StringArrayVar(&in.Tables, "table", nil, "read an exact TDS table description (repeatable)")
+			c.Flags().IntVar(&in.Limit, "limit", 0, "select this many rows per collection before adding any failed rows (default 10)")
+			c.Flags().BoolVar(&in.All, "all", false, "display every acquired element in each collection")
+			c.MarkFlagsMutuallyExclusive("all", "limit")
+			for _, display := range []string{"all", "limit"} {
+				c.MarkFlagsMutuallyExclusive(display, "field")
+				c.MarkFlagsMutuallyExclusive(display, "table")
+			}
+			c.Args = func(cmd *cobra.Command, args []string) error {
+				if err := cobra.NoArgs(cmd, args); err != nil {
+					return err
+				}
+				if cmd.Flags().Changed("limit") && in.Limit <= 0 {
+					return clierr.Usage(cmd.CommandPath(), errors.New("--limit must be positive"))
+				}
+				return nil
+			}
 			c.Flags().StringVar(&in.SourceID, "id", "", "exact published datasource LUID")
 			if kind == "elements" {
 				_ = c.MarkFlagRequired("id")
@@ -159,7 +176,12 @@ func addDatasourceEditCommands(parent *cobra.Command, d Dependencies, sel comman
 				workCopyFlag(c, &in.WorkCopy)
 				c.Flags().StringVar(&in.Attempt, "attempt", "", "scoped checkout or save attempt ID")
 				c.Flags().BoolVar(&in.ListAttempts, "attempts", false, "list recent scoped attempts")
-				c.Flags().BoolVar(&in.Verify, "verify", false, "compare a saved attempt with its published projection")
+				c.Flags().BoolVar(&in.Verify, "verify", false, "check an acknowledged checkout copy or compare a saved published projection")
+				for _, display := range []string{"all", "limit"} {
+					for _, mode := range []string{"attempt", "attempts", "verify", "from-changes"} {
+						c.MarkFlagsMutuallyExclusive(display, mode)
+					}
+				}
 			}
 			return func(ctx context.Context) (any, error) {
 				if kind == "work-copy" && in.SourceID != "" && !in.ListAttempts {
@@ -169,8 +191,11 @@ func addDatasourceEditCommands(parent *cobra.Command, d Dependencies, sel comman
 			}
 		})
 	}
-	for _, op := range []string{"set-field-description", "remove-field-description", "set-table-description", "remove-table-description", "apply-changes"} {
+	for _, op := range []string{"set-field-description", "remove-field-description", "set-table-description", "remove-table-description", "set-column-caption", "set-column-type", "set-column-role", "apply-changes"} {
 		summary := "Edit one exact work-copy description and verify its value."
+		if property, column := strings.CutPrefix(op, "set-column-"); column {
+			summary = "Set one exact work-copy column " + property + " and verify its value."
+		}
 		if op == "apply-changes" {
 			summary = "Apply up to 50 typed work-copy edits in file order with independent readback."
 		}
@@ -187,16 +212,26 @@ func addDatasourceEditCommands(parent *cobra.Command, d Dependencies, sel comman
 				workCopyFlag(c, &in.WorkCopy)
 				_ = c.MarkFlagRequired("work-copy")
 				in.Change.Op = op
-				if strings.Contains(op, "field") {
-					c.Flags().StringVar(&in.Change.Field, "field", "", "exact TDS field name")
-					_ = c.MarkFlagRequired("field")
-				} else {
+				if strings.Contains(op, "table") {
 					c.Flags().StringVar(&in.Change.Table, "table", "", "exact TDS table name")
 					_ = c.MarkFlagRequired("table")
+				} else {
+					c.Flags().StringVar(&in.Change.Field, "field", "", "exact TDS field name")
+					_ = c.MarkFlagRequired("field")
 				}
-				if strings.HasPrefix(op, "set-") {
+				switch op {
+				case "set-field-description", "set-table-description":
 					c.Flags().StringVar(&in.Change.Description, "description", "", "new description text")
 					_ = c.MarkFlagRequired("description")
+				case "set-column-caption":
+					c.Flags().StringVar(&in.Change.Caption, "caption", "", "new column caption")
+					_ = c.MarkFlagRequired("caption")
+				case "set-column-type":
+					c.Flags().StringVar(&in.Change.Type, "type", "", "Tableau column type (CONTINUOUS, ORDINAL or NOMINAL)")
+					_ = c.MarkFlagRequired("type")
+				case "set-column-role":
+					c.Flags().StringVar(&in.Change.Role, "role", "", "Tableau column role (DIMENSION or MEASURE)")
+					_ = c.MarkFlagRequired("role")
 				}
 			}
 			return func(ctx context.Context) (any, error) { return editor.ApplyEdits(ctx, in) }

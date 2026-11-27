@@ -56,7 +56,10 @@ func TestTDSEligibilityFollowsObservedOperation(t *testing.T) {
 	}
 	edit := []string{"set-field-description", "--work-copy", fixtureTDSCopy, "--field", "Sales", "--description", "Gross sales"}
 	plan := h.ds(true, append(edit, "--preview")...)
-	requireTDSJSON(t, plan, `"operation":"datasource.tds.add"`, `"reason":"operation_not_observed"`, `"permission":"unknown"`)
+	requireTDSJSON(t, plan, `"action":"add"`, `"status":"projected"`, `"preview_token"`)
+	if strings.Contains(plan, `"operation":"datasource.tds.add"`) {
+		t.Fatal("edit preview claimed evidence from an unsubmitted write", plan)
+	}
 	if h.fixture.writeCount() != 1 {
 		t.Fatal("edit preview wrote to Tableau")
 	}

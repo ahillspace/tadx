@@ -52,17 +52,18 @@ func TestTDSAuditRetainsHistoricalSourceAndBoundedExport(t *testing.T) {
 		t.Fatalf("reinspect: %v: %s", err, compact)
 	}
 	var inspected struct {
-		Checkout     value.TDSCheckoutContext `json:"checkout_receipt"`
-		Observations []struct {
-			Elements       []value.TDSElement `json:"elements"`
-			DisplayOmitted int                `json:"display_omitted"`
+		Checkout       *value.TDSCheckoutContext `json:"checkout_receipt"`
+		DatasourceLUID string                    `json:"datasource_luid"`
+		Observations   []struct {
+			Elements []value.TDSElement `json:"elements"`
+			Omitted  int                `json:"omitted"`
 		} `json:"observations"`
 		Details string `json:"details"`
 	}
 	if err = json.Unmarshal(compact, &inspected); err != nil {
 		t.Fatal(err)
 	}
-	if inspected.Checkout != checked.Checkout || len(inspected.Observations) != 3 || len(inspected.Observations[0].Elements) != 10 || inspected.Observations[0].DisplayOmitted != 16 || !strings.Contains(inspected.Details, "--full") {
+	if inspected.Checkout != nil || inspected.DatasourceLUID != fixtureTDSOriginal || len(inspected.Observations) != 3 || len(inspected.Observations[0].Elements) != 10 || inspected.Observations[0].Omitted != 16 || !strings.Contains(inspected.Details, "--full") {
 		t.Fatalf("unexpected compact re-export: %s", compact)
 	}
 	for _, file := range []string{"first.md", "second.md"} {
@@ -87,6 +88,69 @@ func TestTDSAuditRetainsHistoricalSourceAndBoundedExport(t *testing.T) {
 	}
 	if h.fixture.writeCount() != 1 {
 		t.Fatal("re-export created another copy")
+	}
+}
+
+func TestTDSInspectionCanDisplayAllRowsFromLargeDatasource(t *testing.T) {
+	h := newTDSWorkflowCLI(t)
+	const size = 1205
+	h.fixture.mu.Lock()
+	h.fixture.source = make(map[string]value.TDSElement, size)
+	for i := range size {
+		name := fmt.Sprintf("Field %04d", i)
+		h.fixture.source[tdsEntryKey("Column", name)] = value.TDSElement{Name: name, Column: &value.TDSColumn{Caption: new(name)}}
+	}
+	h.fixture.mu.Unlock()
+	h.options = withSiteMutationConsent(t, h.options, true)
+	h.ds(true, "checkout", "--id", fixtureTDSOriginal)
+	for _, selector := range [][]string{{"elements", "--id", fixtureTDSOriginal}, {"work-copy", "--work-copy", fixtureTDSCopy}} {
+		for _, tc := range []struct {
+			name  string
+			flags []string
+			shown int
+		}{
+			{name: "default", shown: 10},
+			{name: "limit", flags: []string{"--limit", "141"}, shown: 141},
+			{name: "all", flags: []string{"--all"}, shown: size},
+		} {
+			t.Run(selector[0]+"/"+tc.name, func(t *testing.T) {
+				args := append(append([]string{"content", "datasource"}, selector...), tc.flags...)
+				var first, last string
+				for _, full := range []bool{false, true} {
+					invocation := append(append([]string{}, args...), "--json")
+					if full {
+						invocation = append(invocation, "--full")
+					}
+					data, err := h.process(invocation...).Output()
+					if err != nil {
+						t.Fatalf("inspection failed: %v\n%s", err, data)
+					}
+					var got struct {
+						Complete     bool
+						Observations []struct {
+							ElementType   string `json:"element_type"`
+							Total         int
+							Shown         int
+							Omitted       int
+							MoreAvailable bool `json:"more_available"`
+							Elements      []value.TDSElement
+						}
+					}
+					if err := json.Unmarshal(data, &got); err != nil || !got.Complete || len(got.Observations) != 3 {
+						t.Fatalf("unexpected inspection: %v\n%s", err, data)
+					}
+					columns := got.Observations[0]
+					if columns.ElementType != "Column" || len(columns.Elements) != tc.shown || columns.Total != size || columns.Shown != tc.shown || columns.Omitted != size-tc.shown || columns.MoreAvailable != (size > tc.shown) {
+						t.Fatalf("full=%t: %d elements shown, total=%d shown=%d omitted=%d more=%t", full, len(columns.Elements), columns.Total, columns.Shown, columns.Omitted, columns.MoreAvailable)
+					}
+					if !full {
+						first, last = columns.Elements[0].Name, columns.Elements[tc.shown-1].Name
+					} else if columns.Elements[0].Name != first || columns.Elements[tc.shown-1].Name != last {
+						t.Fatal("expanded view changed selected fields")
+					}
+				}
+			})
+		}
 	}
 }
 

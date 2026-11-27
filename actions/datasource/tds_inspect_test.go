@@ -1,15 +1,18 @@
 package datasource
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ahillspace/tadx/internal/output"
 	"github.com/ahillspace/tadx/internal/value"
 )
 
@@ -19,46 +22,120 @@ func (read inspectionReader) ReadTDSElements(_ context.Context, kind, id, typ, n
 	return read(kind, id, typ, name)
 }
 
-func TestTDSInspectionBoundedCollectionsAndExactReads(t *testing.T) {
-	id := "00000000-0000-4000-8000-000000000003"
+func TestTDSInspectionCollectionCoverage(t *testing.T) {
+	const count = 2048
+	const last = "Field 2047"
 	var queries []string
-	read := inspectionReader(func(kind, gotID, typ, name string) (value.TDSRead, error) {
-		if kind != "datasource" || gotID != id {
-			t.Fatalf("target %s %s", kind, gotID)
+	read := inspectionReader(func(kind, id, typ, name string) (value.TDSRead, error) {
+		if kind != "workcopy" || id != editTarget.WorkCopyLUID {
+			t.Fatalf("target %s %s", kind, id)
 		}
 		queries = append(queries, typ+":"+name)
-		if name != "" {
-			return value.TDSRead{Absent: true}, nil
-		}
+		response := value.TDSRead{TableauRequestID: "request-" + typ}
 		switch typ {
 		case "Column":
-			var rows []value.TDSElement
-			for i := range maxTDSElements + 2 {
-				rows = append(rows, value.TDSElement{Name: fmt.Sprint(i), Column: &value.TDSColumn{}})
+			for i := range count {
+				response.Elements = append(response.Elements, value.TDSElement{Name: fmt.Sprintf("Field %04d", i), Column: &value.TDSColumn{Caption: new("label")}})
 			}
-			return value.TDSRead{Elements: rows}, nil
 		case "FieldDescription":
-			return value.TDSRead{Elements: []value.TDSElement{{Name: "Broken", Error: &value.TDSStatus{Code: 7}}, {Name: "Visible", Description: new("units")}}}, errors.New("partial response")
-		default:
-			return value.TDSRead{}, nil
+			for i := range count {
+				response.Elements = append(response.Elements, value.TDSElement{Name: fmt.Sprintf("Field %04d", i), Description: new("existing description")})
+			}
+			response.Elements[150] = value.TDSElement{Name: "Field 0150", Error: &value.TDSStatus{Code: 7, Message: "Unreadable"}}
+			slices.Reverse(response.Elements)
+			return response, errors.New("partial descriptions")
 		}
+		slices.Reverse(response.Elements)
+		return response, nil
 	})
-	target := editTarget
-	target.DatasourceLUID = id
-	target.WorkCopyLUID = ""
-	out, err := InspectTDSElements(t.Context(), read, "datasource", target, "demo", nil, nil)
-	if err == nil || out.Complete || len(out.Observations) != 3 || out.Observations[0].Omitted != 2 || len(out.Observations[0].Elements) != maxTDSElements || len(out.Observations[1].Elements) != 2 {
-		t.Fatal(out, err)
+	out, err := InspectTDSElements(t.Context(), read, "workcopy", editTarget, "demo", nil, nil)
+	if err == nil || out.Complete || len(queries) != 3 || len(out.Observations[0].Elements) != count || !out.Observations[0].Complete || out.Observations[1].Complete {
+		t.Fatalf("collection coverage: queries %v, complete %t, err %v", queries, out.Complete, err)
 	}
-	compact, _ := json.Marshal(out.CompactOutput())
-	full, _ := json.Marshal(out.FullOutput())
-	if len(compact) >= len(full) || !strings.Contains(string(compact), `"details":"--full"`) {
-		t.Fatal("unbounded compact projection")
+	for _, tc := range []struct {
+		limit                 int
+		all                   bool
+		columns, descriptions int
+	}{{0, false, 10, 11}, {141, false, 141, 142}, {count + 1, false, count, count}, {0, true, count, count}} {
+		out.Limit, out.All = tc.limit, tc.all
+		for _, full := range []bool{false, true} {
+			var doc bytes.Buffer
+			if err := output.RenderWithOptions(&doc, out, output.Options{Full: full, JSON: true}); err != nil {
+				t.Fatal(err)
+			}
+			var shown CopyInspection
+			if err := json.Unmarshal(doc.Bytes(), &shown); err != nil {
+				t.Fatal(err)
+			}
+			if len(shown.Observations) != 3 || shown.Complete {
+				t.Fatalf("projection lost partial result")
+			}
+			for i, want := range []int{tc.columns, tc.descriptions, 0} {
+				o := shown.Observations[i]
+				total := len(out.Observations[i].Elements)
+				if o.Total != total || o.Shown != want || o.Omitted != total-want || o.MoreAvailable != (want < total) || len(o.Elements) != want || (o.TableauRequestID != "") != full {
+					t.Fatalf("limit %d all %v full %v type %s coverage %+v", tc.limit, tc.all, full, o.ElementType, o.TDSDisplayCoverage)
+				}
+			}
+			desc := shown.Observations[1]
+			broken := desc.Elements[min(tc.descriptions-1, 150)]
+			if desc.Complete || desc.Problem != "partial descriptions" || broken.Name != "Field 0150" || broken.Error == nil || broken.Error.Code != 7 || desc.Elements[0].Name != "Field 0000" {
+				t.Fatal("failed record or successful prefix was lost")
+			}
+			if (shown.Observations[0].Elements[tc.columns-1].Name == last) != (tc.columns == count) {
+				t.Fatal("unexpected collection boundary")
+			}
+		}
 	}
-	queries = nil
-	named, err := InspectTDSElements(t.Context(), read, "datasource", target, "demo", []string{"out of page"}, []string{"T"})
-	if err != nil || !named.Complete || strings.Join(queries, ",") != "Column:out of page,FieldDescription:out of page,TableDescription:T" || !named.Observations[0].Absent {
-		t.Fatal(named, queries, err)
+	out.All, out.Limit = false, 1
+	if missing := out.UnobservedTemplateFields([]string{last, "Field 0150"}); len(missing) != 1 || missing[0] != "Field 0150" {
+		t.Fatalf("unexpected named fallback %q", missing)
+	}
+	starter, err := editTemplate(out, []string{last}, identityRedactor)
+	if err != nil || !bytes.Contains(starter, []byte("existing description")) || !bytes.Contains(starter, []byte(last)) {
+		t.Fatal("template lost trailing field", err)
+	}
+	audit, err := editAudit(out, identityRedactor)
+	if err != nil || !bytes.Contains(audit, []byte(last)) || !bytes.Contains(audit, []byte("Unreadable")) {
+		t.Fatal("audit was limited by display", err)
+	}
+	out.All = true
+	if _, err := output.Snapshot(out, 1024); err == nil {
+		t.Fatal("oversized --all snapshot silently truncated")
+	}
+}
+
+func TestTDSInspectionAllExactObservationsAndSharedRefusal(t *testing.T) {
+	var names []string
+	for i := range 25 {
+		names = append(names, fmt.Sprintf("field %d", i))
+	}
+	var queries []string
+	denied := errors.New("HTTP 405 code 405001")
+	read := inspectionReader(func(kind, id, typ, name string) (value.TDSRead, error) {
+		queries = append(queries, typ+":"+name)
+		return value.TDSRead{TableauRequestID: fmt.Sprintf("request-%d", len(queries))}, denied
+	})
+	out, err := InspectTDSElements(t.Context(), read, "workcopy", editTarget, "demo", names, []string{"table"})
+	if !errors.Is(err, denied) || strings.Count(err.Error(), "405001") != 1 || len(queries) != 51 {
+		t.Fatal("lost or repeated refusal", queries, err)
+	}
+	out.Limit = 1
+	for _, full := range []bool{false, true} {
+		projection := out.project(full)
+		if len(projection.Observations) != len(queries) || (projection.SharedProblem == denied.Error()) == full {
+			t.Fatalf("unexpected %d observations or shared refusal %q in full=%t", len(projection.Observations), projection.SharedProblem, full)
+		}
+		for i, o := range projection.Observations {
+			if o.ElementType+":"+o.Name != queries[i] || o.Complete || o.Total != 0 || o.Shown != 0 || o.MoreAvailable || (o.Problem != "") != full || (o.TableauRequestID == fmt.Sprintf("request-%d", i+1)) != full {
+				t.Fatalf("lost exact outcome in full=%t row=%+v", full, o)
+			}
+		}
+	}
+	out.Observations[1].Problem = "different diagnostic"
+	mixed := out.project(false)
+	if mixed.SharedProblem != "" || mixed.Observations[0].Problem != denied.Error() || mixed.Observations[1].Problem != "different diagnostic" {
+		t.Fatal("different refusal was collapsed")
 	}
 }
 

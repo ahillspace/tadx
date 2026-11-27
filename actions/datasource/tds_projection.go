@@ -1,53 +1,93 @@
 package datasource
 
-import "github.com/ahillspace/tadx/internal/value"
+import (
+	"slices"
+	"strings"
 
-// Compact output retains all decisions, values and ordered outcomes. The full
-// projection also carries per-request evidence, including failed-element status.
+	"github.com/ahillspace/tadx/internal/value"
+)
+
+// Compact output keeps ordered decisions and exceptions. Identical eligibility
+// evidence is shared only among explicitly listed entries in the same result.
 func (out EditOutput) CompactOutput() any {
-	type item struct {
-		Eligibility value.TDSEligibility `json:"eligibility,omitzero"`
-		Index       int                  `json:"index"`
-		Op          string               `json:"op"`
-		Target      EditSelector         `json:"target"`
-		Action      string               `json:"action,omitempty"`
-		Status      string               `json:"status"`
-		Before      EditState            `json:"before"`
-		Intended    EditState            `json:"intended"`
-		Observed    *EditState           `json:"observed,omitempty"`
-		Submission  string               `json:"submission,omitempty"`
+	type sharedEligibility struct {
+		Items       []int                `json:"items"`
+		Eligibility value.TDSEligibility `json:"eligibility"`
 	}
-	rows := make([]item, len(out.Items))
-	for i, r := range out.Items {
-		rows[i] = item{r.Eligibility, r.Index, r.Op, r.Target, r.Action, r.Status, r.Before, r.Intended, r.Observed, r.Submission}
+	var shared []sharedEligibility
+	groups := make(map[value.TDSEligibility][]int)
+	for _, row := range out.Items {
+		groups[row.Eligibility] = append(groups[row.Eligibility], row.Index)
+	}
+	out.Items = slices.Clone(out.Items)
+	for i := range out.Items {
+		row := &out.Items[i]
+		row.TableauRequestID = ""
+		if group := groups[row.Eligibility]; len(group) > 1 && row.Eligibility != (value.TDSEligibility{}) {
+			if row.Index == group[0] {
+				shared = append(shared, sharedEligibility{group, row.Eligibility})
+			}
+			row.Eligibility = value.TDSEligibility{}
+		}
 	}
 	return struct {
-		Mode        string `json:"mode"`
-		Environment string `json:"environment"`
-		EditTarget
-		PreviewToken string   `json:"preview_token,omitempty"`
-		Items        []item   `json:"items"`
-		Details      string   `json:"details"`
-		Help         []string `json:"help,omitempty"`
-	}{out.Mode, out.Environment, out.EditTarget, out.PreviewToken, rows, "--full", out.Help}
+		EditOutput
+		SharedEligibility []sharedEligibility `json:"shared_eligibility,omitempty"`
+		Details           string              `json:"details"`
+	}{out, shared, "--full"}
 }
+
 func (out EditOutput) FullOutput() any { return out }
 
-func (out CopyInspection) CompactOutput() any {
-	n := min(len(out.Observations), 10)
-	observations := make([]EditObservation, n)
-	for i, o := range out.Observations[:n] {
-		o.TableauRequestID = ""
-		if o.Name == "" && len(o.Elements) > 10 {
-			o.DisplayOmitted = len(o.Elements) - 10
-			o.Elements = o.Elements[:10]
-		}
-		observations[i] = o
+func (out CopyInspection) project(full bool) CopyInspection {
+	limit := out.Limit
+	if limit <= 0 {
+		limit = defaultTDSDisplayLimit
 	}
-	out.OmittedObservations = len(out.Observations) - n
-	out.Observations = observations
 	out.SourceMetadata = nil
-	out.Details = "--full"
+	out.Observations = slices.Clone(out.Observations)
+	for i := range out.Observations {
+		obs := &out.Observations[i]
+		all := obs.Elements
+		if obs.Name == "" && !slices.IsSortedFunc(all, compareElementNames) {
+			all = slices.Clone(all)
+			slices.SortFunc(all, compareElementNames)
+			obs.Elements = all
+		}
+		if obs.Name == "" && !out.All && len(all) > limit {
+			// Error records beyond the selected prefix must remain visible.
+			obs.Elements = slices.Clone(all[:limit])
+			for _, e := range all[limit:] {
+				if e.Error != nil {
+					obs.Elements = append(obs.Elements, e)
+				}
+			}
+		}
+		shown := len(obs.Elements)
+		obs.TDSDisplayCoverage = &TDSDisplayCoverage{Total: len(all), Shown: shown, Omitted: len(all) - shown, MoreAvailable: len(all) > shown}
+		if !full {
+			obs.TableauRequestID = ""
+		}
+	}
+	if !full {
+		out.Checkout = nil
+		out.Details = "--full"
+		if len(out.Observations) > 1 {
+			problem := out.Observations[0].Problem
+			if problem != "" && !slices.ContainsFunc(out.Observations, func(o EditObservation) bool { return o.Problem != problem }) {
+				out.SharedProblem = problem
+				for i := range out.Observations {
+					out.Observations[i].Problem = ""
+				}
+			}
+		}
+	}
 	return out
 }
-func (out CopyInspection) FullOutput() any { return out }
+
+func compareElementNames(left, right value.TDSElement) int {
+	return strings.Compare(left.Name, right.Name)
+}
+
+func (out CopyInspection) CompactOutput() any { return out.project(false) }
+func (out CopyInspection) FullOutput() any    { return out.project(true) }

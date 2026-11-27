@@ -111,6 +111,8 @@ func TestTDSEditElementWire(t *testing.T) {
 	}{
 		{"add", "POST", 201, value.TDSElement{ElementType: "TableDescription", Name: "Orders", Description: &desc}, `{"elementType":"TableDescription","name":"Orders","description":"new"}`},
 		{"update", "PUT", 200, value.TDSElement{ElementType: "Column", Name: "Sales", Column: &value.TDSColumn{Caption: &caption}}, `{"elementType":"Column","name":"Sales","column":{"caption":"Display"}}`},
+		{"update", "PUT", 200, value.TDSElement{ElementType: "Column", Name: "Sales", Column: &value.TDSColumn{Type: new("ORDINAL")}}, `{"elementType":"Column","name":"Sales","column":{"type":"ORDINAL"}}`},
+		{"update", "PUT", 200, value.TDSElement{ElementType: "Column", Name: "Sales", Column: &value.TDSColumn{Role: new("DIMENSION")}}, `{"elementType":"Column","name":"Sales","column":{"role":"DIMENSION"}}`},
 		{"delete", "DELETE", 200, value.TDSElement{ElementType: "FieldDescription", Name: "Sales"}, `{"elementType":"FieldDescription","name":"Sales"}`},
 	} {
 		client := tdsFixture(t, "3.30", func(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +213,16 @@ func TestTDSCredentialBearingMetadataCannotBecomeAnEditInput(t *testing.T) {
 		got, err := client.ReadTDSElements(t.Context(), "workcopy", copyID, "FieldDescription", "")
 		if err == nil || len(got.Elements) != 0 || strings.Contains(got.TableauRequestID, "token") || strings.Contains(err.Error(), "token") {
 			t.Fatalf("sensitive TDS read was accepted or exposed")
+		}
+	}
+}
+
+func TestTDSInvalidColumnAuthoringTokenStopsBeforeDispatch(t *testing.T) {
+	client := tdsFixture(t, "3.30", func(http.ResponseWriter, *http.Request) { t.Error("invalid authoring token submitted") })
+	for _, col := range []value.TDSColumn{{Type: new("INTEGER")}, {Role: new("FIELD_ROLE_DIMENSION")}} {
+		_, err := client.EditTDSElement(t.Context(), copyID, "update", value.TDSElement{ElementType: "Column", Name: "Sales", Column: &col})
+		if err == nil {
+			t.Fatal("accepted", col)
 		}
 	}
 }

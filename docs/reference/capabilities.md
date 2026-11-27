@@ -1613,7 +1613,7 @@ Delete one named column in a typed changes file.
 - Operation type: change
 - Owner: cli
 - Selectors: Bound YAML target and exact field
-- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Products and availability: Blocked for execution; column deletion was rejected on the tested Tableau Cloud site
 - Product disposition: ship
 - Evidence level: contract-verified
 - Verification readiness: blocked
@@ -1628,7 +1628,7 @@ Delete one named column in a typed changes file.
 - Artifact effect: None
 - Upstream operation: Delete Work Copy Elements
 - Evidence: docs/evidence/tds-edit-contract.md
-- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Validation or blocker: Column deletion is blocked. The tested Tableau Cloud site returned HTTP 400: Delete is unimplemented for Column Elements.
 - Blocker ID: provider-qualification
 - Command binding: None
 
@@ -1639,7 +1639,7 @@ Inspect published TDS columns and descriptions.
 - Surface: tadx content datasource elements
 - Operation type: inspect
 - Owner: cli
-- Selectors: Exact published LUID; optional exact field and table names
+- Selectors: Exact published LUID; exact fields and tables or a collection with --limit or --all
 - Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
 - Product disposition: ship
 - Evidence level: contract-verified
@@ -1796,7 +1796,7 @@ Download one datasource, or up to 100 repeated authoritative datasource LUIDs in
 
 ### `datasource.remove-field-description`
 
-Remove a field description from the work copy and verify absence.
+Remove a field description from the work copy and verify it is empty or absent.
 
 - Surface: tadx content datasource remove-field-description
 - Operation type: change
@@ -1823,7 +1823,7 @@ Remove a field description from the work copy and verify absence.
 
 ### `datasource.remove-table-description`
 
-Remove a table description from the work copy and verify absence.
+Remove a table description from the work copy and verify it is empty or absent.
 
 - Surface: tadx content datasource remove-table-description
 - Operation type: change
@@ -1958,12 +1958,12 @@ Inspect one datasource's logical tables and search a bounded field projection.
 
 ### `datasource.set-column-caption`
 
-Set one column caption in a typed changes file.
+Set one work-copy column caption and verify its exact value.
 
-- Surface: tadx content datasource apply-changes (YAML op set-column-caption)
+- Surface: tadx content datasource set-column-caption
 - Operation type: change
 - Owner: cli
-- Selectors: Bound YAML target and exact field; caption
+- Selectors: Exact work-copy LUID and field; caption, or a bound changes file
 - Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
 - Product disposition: ship
 - Evidence level: contract-verified
@@ -1985,12 +1985,12 @@ Set one column caption in a typed changes file.
 
 ### `datasource.set-column-role`
 
-Set one column role in a typed changes file.
+Set one work-copy column role and verify its exact value.
 
-- Surface: tadx content datasource apply-changes (YAML op set-column-role)
+- Surface: tadx content datasource set-column-role
 - Operation type: change
 - Owner: cli
-- Selectors: Bound YAML target and exact field; Tableau FieldRole
+- Selectors: Exact work-copy LUID and field; Tableau FieldRole, or a bound changes file
 - Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
 - Product disposition: ship
 - Evidence level: contract-verified
@@ -2012,12 +2012,12 @@ Set one column role in a typed changes file.
 
 ### `datasource.set-column-type`
 
-Set one column type in a typed changes file.
+Set one work-copy column type and verify its exact value.
 
-- Surface: tadx content datasource apply-changes (YAML op set-column-type)
+- Surface: tadx content datasource set-column-type
 - Operation type: change
 - Owner: cli
-- Selectors: Bound YAML target and exact field; Tableau FieldType
+- Selectors: Exact work-copy LUID and field; Tableau FieldType, or a bound changes file
 - Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
 - Product disposition: ship
 - Evidence level: contract-verified
@@ -2168,7 +2168,7 @@ Validate one local changes file and list its ordered edit kinds.
 - Artifact effect: None
 - Upstream operation: None
 - Evidence: docs/evidence/tds-edit-contract.md
-- Validation or blocker: Validates edit and target syntax. Remote eligibility requires live preflight.
+- Validation or blocker: Validates edit and target syntax and reports blocked column deletion. Remote eligibility requires live preflight.
 - Blocker ID: None
 - Command binding: `tadx content datasource validate-changes`
 
@@ -2179,7 +2179,7 @@ Read and export an exact work copy, compare an intent file, or recover an attemp
 - Surface: tadx content datasource work-copy
 - Operation type: inspect
 - Owner: cli
-- Selectors: Exact work-copy LUID, changes file or authenticated attempt selection
+- Selectors: Exact copy with named or bounded collection display, changes file, or authenticated attempt selection
 - Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
 - Product disposition: ship
 - Evidence level: contract-verified

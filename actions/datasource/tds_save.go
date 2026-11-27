@@ -245,7 +245,7 @@ func planTDSSave(ctx context.Context, p TDSSaveProvider, in SaveWorkCopyInput, a
 		if in.FromChanges {
 			want := in.Changes[i].Intended()
 			out.Observations[i].Expected = &want
-			if o.State != want {
+			if !matchesEdit(in.Changes[i].Op, want, o.State) {
 				out.Observations[i].Status = "mismatch"
 				return dest, errors.New("the current work copy differs from the changes file")
 			}
@@ -288,8 +288,9 @@ func readSaveScope(ctx context.Context, p TDSReader, kind, id string, selectors 
 		slices.SortFunc(obs, func(a, b SaveObservation) int { return cmp.Compare(a.Selector.Name, b.Selector.Name) })
 		return obs, nil
 	}
+	scope := (editObservations{reader: p, kind: kind, id: id}).forPlan(ctx, selectors)
 	for _, s := range selectors {
-		state, _, err := observeEdit(ctx, p, kind, id, s)
+		state, _, err := scope.observe(ctx, s)
 		o := SaveObservation{Selector: s, State: state, Status: "observed"}
 		if err != nil || state.Presence == "unknown" {
 			o.Status = "unknown"
