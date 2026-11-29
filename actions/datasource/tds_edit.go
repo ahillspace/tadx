@@ -285,25 +285,27 @@ func Edit(ctx context.Context, client TDSEditor, target EditTarget, env string, 
 		}
 	}
 	groupEnds := planEditGroups(&out)
-	digestInput := struct {
-		Target EditTarget
-		Items  []EditItem
-	}{target, out.Items}
-	data, err := json.Marshal(digestInput)
-	if err != nil {
-		return out, err
-	}
-	digest := sha256.Sum256(data)
-	token := "sha256:" + hex.EncodeToString(digest[:])
-	if expectToken != "" && expectToken != token {
-		return out, &errs.Error{ID: "datasource.tds.stale_preview", Kind: errs.KindOperation, Summary: "The selected copy, request or observed values changed since preview.", Resource: target.WorkCopyLUID, Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: new(false)}
-	}
-	if preview {
-		out.PreviewToken = token
-		for i := range out.Items {
-			out.Items[i].Status = "projected"
+	if preview || expectToken != "" {
+		digestInput := struct {
+			Target EditTarget
+			Items  []EditItem
+		}{target, out.Items}
+		data, err := json.Marshal(digestInput)
+		if err != nil {
+			return out, err
 		}
-		return out, nil
+		digest := sha256.Sum256(data)
+		token := "sha256:" + hex.EncodeToString(digest[:])
+		if expectToken != "" && expectToken != token {
+			return out, &errs.Error{ID: "datasource.tds.stale_preview", Kind: errs.KindOperation, Summary: "The selected copy, request or observed values changed since preview.", Resource: target.WorkCopyLUID, Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: new(false)}
+		}
+		if preview {
+			out.PreviewToken = token
+			for i := range out.Items {
+				out.Items[i].Status = "projected"
+			}
+			return out, nil
+		}
 	}
 	return out.executeGroups(ctx, client, named, groupEnds)
 }

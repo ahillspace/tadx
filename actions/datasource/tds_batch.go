@@ -12,20 +12,21 @@ import (
 // planEditGroups orders the output itself so a preview shows the dispatch
 // sequence. Index continues to identify the user's original changes-file row.
 func planEditGroups(out *EditOutput) []int {
-	roles := map[string]EditItem{}
-	for i := range out.Items {
-		row := &out.Items[i]
+	items := out.Items
+	roles := map[string]*EditItem{}
+	for i := range items {
+		row := &items[i]
 		if row.Target.Property == "role" {
-			roles[row.Target.Name] = *row
+			roles[row.Target.Name] = row
 			if row.Action != "unchanged" {
 				row.Warning = "Changing the column role may reset its type to ORDINAL for DIMENSION or CONTINUOUS for MEASURE."
 			}
 		}
 	}
-	for i := range out.Items {
-		row := &out.Items[i]
-		role, paired := roles[row.Target.Name]
-		if row.Target.Property == "type" && paired && role.Action != "unchanged" {
+	for i := range items {
+		row := &items[i]
+		role := roles[row.Target.Name]
+		if row.Target.Property == "type" && role != nil && role.Action != "unchanged" {
 			defaultType := "ORDINAL"
 			if role.Intended.Value == "MEASURE" {
 				defaultType = "CONTINUOUS"
@@ -35,39 +36,44 @@ func planEditGroups(out *EditOutput) []int {
 		}
 	}
 
-	remaining := out.Items
-	out.Items = make([]EditItem, 0, len(remaining))
+	remaining := make([]int, len(items))
+	for i := range remaining {
+		remaining[i] = i
+	}
+	out.Items = make([]EditItem, 0, len(items))
+	used := map[[2]string]bool{}
 	var groupEnds []int
 	requestNumber := 0
 	for len(remaining) > 0 {
 		start := len(out.Items)
 		var verb string
-		next := make([]EditItem, 0, len(remaining))
-		used := map[[2]string]bool{}
-		for i, row := range remaining {
-			_, rolePending := roles[row.Target.Name]
+		// Compact deferred indexes in place. The output receives each row once.
+		next := remaining[:0]
+		clear(used)
+		for i, index := range remaining {
+			row := &items[index]
+			rolePending := roles[row.Target.Name] != nil
 			key := [2]string{row.Target.ElementType, row.Target.Name}
 			if (rolePending && row.Target.Property == "type") || used[key] {
-				next = append(next, row)
+				next = append(next, index)
 				continue
 			}
 			method := row.Action
 			if method == "check_after_role" {
 				method = "update"
 			}
-			if method != "unchanged" && verb == "" {
-				verb = method
-				requestNumber++
-			}
-			if method != "unchanged" && method != verb {
-				next = append(next, remaining[i:]...)
-				break
-			}
-			used[key] = true
 			if method != "unchanged" {
+				if verb == "" {
+					verb = method
+					requestNumber++
+				} else if method != verb {
+					next = append(next, remaining[i:]...)
+					break
+				}
 				row.RequestGroup = requestNumber
 			}
-			out.Items = append(out.Items, row)
+			used[key] = true
+			out.Items = append(out.Items, *row)
 		}
 		for _, row := range out.Items[start:] {
 			if row.Target.Property == "role" {
