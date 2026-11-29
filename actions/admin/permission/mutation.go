@@ -87,6 +87,23 @@ func validateInput(operation string, in Input) error {
 	}
 	return nil
 }
+func writeFailure(operation string, in Input, out Output, result Result, cause error) (Output, error) {
+	if _, classified := cause.(*errs.Error); classified && result == (Result{}) {
+		// Resource authorization can reject the write before the REST client runs.
+		return out, cause
+	}
+	id, summary := "failed", "Permission write failed."
+	if result.Status == "unknown" {
+		id, summary = "outcome_unknown", "The permission mutation outcome could not be determined safely."
+	}
+	if result.ResourceLUID != "" || result.TableauRequestID != "" {
+		out.Result = &result
+	}
+	e := failure(operation, in, id, errs.KindOperation, summary, "Inspect the exact rule and Tableau request before attempting another write.")
+	e.Cause, e.TableauRequestID = cause, result.TableauRequestID
+	return out, errs.MutationFailure(*e, result.Status)
+}
+
 func observedRule(in Input, mode string) *Rule {
 	if mode == "" {
 		return nil

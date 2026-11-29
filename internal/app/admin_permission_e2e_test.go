@@ -21,6 +21,9 @@ func TestAdminPermissionMutationsThroughCLI(t *testing.T) {
 		preview, full, disabled, drift, badSuccess bool
 		wantCode, wantReads, wantWrites            int
 		wantOutput                                 string
+		writeStatus                                int
+		principalDisappears                        bool
+		wantOutcome, wantPhase, wantStatus         string
 	}{
 		{name: "create preview", operation: "create", preview: true, wantReads: 1, wantOutput: "mode: preview"},
 		{name: "create", operation: "create", wantReads: 3, wantWrites: 1, wantOutput: "status: created"},
@@ -37,6 +40,12 @@ func TestAdminPermissionMutationsThroughCLI(t *testing.T) {
 		{name: "delete drift", operation: "delete", initial: "Allow", drift: true, wantCode: 1, wantReads: 2, wantOutput: "admin.permission.delete.target_changed"},
 		{name: "unknown create", operation: "create", badSuccess: true, wantCode: 1, wantReads: 2, wantWrites: 1, wantOutput: "admin.permission.create.outcome_unknown"},
 		{name: "unknown delete", operation: "delete", initial: "Allow", badSuccess: true, wantCode: 1, wantReads: 2, wantWrites: 1, wantOutput: "admin.permission.delete.outcome_unknown"},
+		{name: "delete principal disappeared", operation: "delete", initial: "Allow", principalDisappears: true, wantCode: 1, wantReads: 2, wantWrites: 1, wantOutput: "admin.permission.delete.verification_failed", wantOutcome: "confirmed", wantPhase: "verification", wantStatus: "deleted"},
+		{name: "delete denied", operation: "delete", initial: "Allow", writeStatus: http.StatusForbidden, wantCode: 1, wantReads: 2, wantWrites: 1, wantOutput: "admin.permission.delete.failed", wantOutcome: "not_applied", wantPhase: "submission", wantStatus: ""},
+		{name: "delete gateway", operation: "delete", initial: "Allow", writeStatus: http.StatusBadGateway, wantCode: 1, wantReads: 2, wantWrites: 1, wantOutput: "admin.permission.delete.outcome_unknown", wantOutcome: "unknown", wantPhase: "submission", wantStatus: "unknown"},
+		{name: "create principal disappeared", operation: "create", initial: "", principalDisappears: true, wantCode: 1, wantReads: 2, wantWrites: 1, wantOutput: "admin.permission.create.verification_failed", wantOutcome: "confirmed", wantPhase: "verification", wantStatus: "created"},
+		{name: "create denied", operation: "create", initial: "", writeStatus: http.StatusForbidden, wantCode: 1, wantReads: 2, wantWrites: 1, wantOutput: "admin.permission.create.failed", wantOutcome: "not_applied", wantPhase: "submission", wantStatus: ""},
+		{name: "create gateway", operation: "create", initial: "", writeStatus: http.StatusBadGateway, wantCode: 1, wantReads: 2, wantWrites: 1, wantOutput: "admin.permission.create.outcome_unknown", wantOutcome: "unknown", wantPhase: "submission", wantStatus: "unknown"},
 		{name: "disabled create", operation: "create", disabled: true, wantCode: 1, wantOutput: "mutation.disabled"},
 		{name: "disabled delete", operation: "delete", disabled: true, wantCode: 1, wantOutput: "mutation.disabled"},
 	}
@@ -50,6 +59,11 @@ func TestAdminPermissionMutationsThroughCLI(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					io.WriteString(w, `{"credentials":{"token":"permission-session-secret","site":{"id":"site-1"},"user":{"id":"u1"}}}`)
 				case r.Method == http.MethodGet && r.URL.Path == "/api/3.29/sites/site-1/users/u1":
+					if tt.principalDisappears && writes.Load() > 0 {
+						w.Header().Set("X-Tableau-Request-Id", "principal-readback")
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
 					io.WriteString(w, `<tsResponse><user id="u1" name="test-user"/></tsResponse>`)
 				case r.Method == http.MethodGet && r.URL.Path == "/api/3.29/sites/site-1/workbooks/w1/permissions":
 					n := reads.Add(1)
@@ -76,6 +90,10 @@ func TestAdminPermissionMutationsThroughCLI(t *testing.T) {
 				case r.Method == http.MethodPut && r.URL.Path == "/api/3.29/sites/site-1/workbooks/w1/permissions":
 					writes.Add(1)
 					w.Header().Set("X-Tableau-Request-Id", "permission-write")
+					if tt.writeStatus != 0 {
+						w.WriteHeader(tt.writeStatus)
+						return
+					}
 					if tt.badSuccess {
 						io.WriteString(w, `<tsResponse/>`)
 						return
@@ -84,6 +102,10 @@ func TestAdminPermissionMutationsThroughCLI(t *testing.T) {
 				case r.Method == http.MethodDelete && r.URL.Path == "/api/3.29/sites/site-1/workbooks/w1/permissions/users/u1/Read/Allow":
 					writes.Add(1)
 					w.Header().Set("X-Tableau-Request-Id", "permission-write")
+					if tt.writeStatus != 0 {
+						w.WriteHeader(tt.writeStatus)
+						return
+					}
 					if tt.badSuccess {
 						w.WriteHeader(http.StatusOK)
 						return
@@ -113,6 +135,19 @@ func TestAdminPermissionMutationsThroughCLI(t *testing.T) {
 			code := app.Run(context.Background(), args, &stdout, withSiteMutationConsent(t, app.Options{ConfigPath: configPath, HTTPClient: server.Client()}, !tt.disabled && !tt.preview))
 			if code != tt.wantCode || reads.Load() != int32(tt.wantReads) || writes.Load() != int32(tt.wantWrites) || !strings.Contains(stdout.String(), tt.wantOutput) {
 				t.Fatalf("code=%d reads=%d writes=%d output=%s", code, reads.Load(), writes.Load(), stdout.String())
+			}
+			if tt.wantOutcome != "" {
+				for _, want := range []string{"outcome: " + tt.wantOutcome, "phase: " + tt.wantPhase, "retryable: false", "resource: w1", "tableau_request_id: permission-write", "mode: execute", "principal_luid: u1"} {
+					if !strings.Contains(stdout.String(), want) {
+						t.Errorf("missing %q in %s", want, stdout.String())
+					}
+				}
+				if tt.wantStatus != "" && !strings.Contains(stdout.String(), "status: "+tt.wantStatus) {
+					t.Fatalf("missing write receipt in %s", stdout.String())
+				}
+				if tt.wantStatus == "" && strings.Contains(stdout.String(), "result:") {
+					t.Fatalf("unexpected write receipt in %s", stdout.String())
+				}
 			}
 			if tt.disabled && allCalls.Load() != 0 {
 				t.Fatalf("disabled mutation made %d network calls", allCalls.Load())

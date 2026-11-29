@@ -22,7 +22,7 @@ import (
 const projectMutationPathWarning = "Project mutation succeeded, but its canonical hierarchy path could not be confirmed; inspect the project by LUID."
 const literalSlashProjectPathUnavailable = "project name contains a literal slash; canonical hierarchy path is unavailable"
 
-func normalizeSuccessfulProjectMutation(ctx context.Context, projects *resourceproject.Adapter, resolved map[string]resourceproject.Project, item tableauproject.Project) resourceproject.Project {
+func normalizeProjectMutation(ctx context.Context, projects *resourceproject.Adapter, resolved map[string]resourceproject.Project, item tableauproject.Project) resourceproject.Project {
 	result := resourceproject.Project{LUID: item.LUID, Name: item.Name, ParentLUID: item.ParentLUID, Description: item.Description, ContentPermissions: item.ContentPermissions, ControllingPermissionsProjectID: item.ControllingPermissionsProjectID}
 	if item.Name == "" {
 		return result
@@ -129,7 +129,7 @@ func (c *remoteContentCommands) MoveProject(ctx context.Context, input projectop
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	adapter := projectMoveAdapter{projects: connection.projects, changes: connection.projectChanges, resolved: make(map[string]resourceproject.Project)}
+	adapter := projectMoveAdapter{projects: connection.projects, changes: connection.projectChanges}
 	out, err := projectops.NewMove(adapter, adapter).Execute(ctx, input, preview)
 	if err == nil && out.Result != nil && out.Result.Project.Path == "" {
 		out.Help = append(out.Help, projectMutationPathWarning)
@@ -197,14 +197,10 @@ func (a *flowUpdateAdapter) UpdateFlow(ctx context.Context, input flowops.Update
 type projectMoveAdapter struct {
 	projects *resourceproject.Adapter
 	changes  projectMutationClient
-	resolved map[string]resourceproject.Project
 }
 
 func (a projectMoveAdapter) ResolveProject(ctx context.Context, selector identity.Selector) (projectops.MoveProject, error) {
 	item, err := a.projects.ResolveProject(ctx, selector)
-	if err == nil && a.resolved != nil {
-		a.resolved[item.LUID] = item
-	}
 	return toProjectMove(item), err
 }
 
@@ -219,11 +215,8 @@ func (a projectMoveAdapter) FindProjectCollisions(ctx context.Context, name, par
 
 func (a projectMoveAdapter) MoveProject(ctx context.Context, luid string, parentLUID *string) (projectops.MoveResult, error) {
 	result, err := a.changes.Update(ctx, tableauproject.UpdateRequest{LUID: luid, ParentLUID: parentLUID})
-	if err != nil {
-		return projectops.MoveResult{}, err
-	}
-	item := normalizeSuccessfulProjectMutation(ctx, a.projects, a.resolved, result.Project)
-	return projectops.MoveResult{Status: result.Status, Project: toProjectMove(item), TableauRequestID: result.TableauRequestID}, nil
+	item := normalizeProjectMutation(ctx, a.projects, nil, result.Project)
+	return projectops.MoveResult{Status: result.Status, Project: toProjectMove(item), TableauRequestID: result.TableauRequestID}, err
 }
 
 func toProjectMove(item resourceproject.Project) projectops.MoveProject {

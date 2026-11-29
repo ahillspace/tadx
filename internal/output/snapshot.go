@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-
-	"github.com/ahillspace/tadx/internal/errs"
 )
 
 type boundedSnapshot struct {
@@ -37,19 +35,7 @@ func SnapshotWithConfig(value any, maxBytes int, configPath string) (json.RawMes
 // The serialized size bound includes the result and its shared diagnostics.
 func SnapshotWithOptions(value any, maxBytes int, options Options) (json.RawMessage, error) {
 	if err, ok := value.(error); ok {
-		var carrier interface{ OperationOutput() any }
-		if errors.As(err, &carrier) {
-			v := carrier.OperationOutput()
-			if p, ok := v.(FullProjector); ok {
-				v = p.FullOutput()
-			}
-			value = struct {
-				Output any          `json:"output"`
-				Error  errs.Payload `json:"error"`
-			}{v, errs.Structure(err).Error}
-		} else {
-			value = errs.Structure(err)
-		}
+		value = ProjectError(err, true)
 	} else if p, ok := value.(FullProjector); ok {
 		value = p.FullOutput()
 	}

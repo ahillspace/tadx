@@ -25,10 +25,16 @@ func (r *deleteResolver) ResolveProject(_ context.Context, selector identity.Sel
 	return result, nil
 }
 
-type deleter struct{ calls []string }
+type deleter struct {
+	calls        []string
+	responseLUID string
+}
 
 func (d *deleter) DeleteProject(_ context.Context, luid string) (projectops.DeleteResult, error) {
 	d.calls = append(d.calls, luid)
+	if d.responseLUID != "" {
+		luid = d.responseLUID
+	}
 	return projectops.DeleteResult{Status: "succeeded", ProjectLUID: luid, TableauRequestID: "request-1"}, nil
 }
 
@@ -93,5 +99,19 @@ func TestDeleteRejectsResolutionThatChangesRequestedLUID(t *testing.T) {
 	var structured *errs.Error
 	if !errors.As(err, &structured) || structured.ID != "project.delete.resolve" || len(d.calls) != 0 {
 		t.Fatalf("err=%v deletion=%v", err, d.calls)
+	}
+}
+
+func TestDeleteRetainsAttemptedTargetOnMismatchedReceipt(t *testing.T) {
+	target := projectops.DeleteProject{LUID: "target", Name: "Target"}
+	resolver := &deleteResolver{results: []projectops.DeleteProject{target, target}}
+	writer := &deleter{responseLUID: "other"}
+	output, err := projectops.NewDelete(resolver, writer).Execute(t.Context(), projectops.DeleteInput{Environment: "dev", Site: "sandbox", ProjectLUID: target.LUID}, false)
+	var failure *errs.Error
+	if !errors.As(err, &failure) || failure.ID != "project.delete.invalid_response" || failure.Outcome != errs.OutcomeUnknown || failure.Resource != target.LUID || failure.TableauRequestID != "request-1" {
+		t.Fatalf("error=%+v", err)
+	}
+	if output.Result == nil || output.Result.ProjectLUID != target.LUID || output.Result.Status != "unknown" || len(writer.calls) != 1 {
+		t.Fatalf("output=%+v writes=%v", output, writer.calls)
 	}
 }

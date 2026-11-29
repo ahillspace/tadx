@@ -588,7 +588,7 @@ func (a projectCreateAdapter) FindProjectCollisions(ctx context.Context, name, p
 
 func (a projectCreateAdapter) CreateProject(ctx context.Context, input projectops.CreateRequest) (projectops.CreateResult, error) {
 	result, err := a.changes.Create(ctx, tableauproject.CreateRequest{Name: input.Name, Description: input.Description, ParentLUID: input.ParentLUID, ContentPermissions: input.ContentPermissions})
-	item := normalizeSuccessfulProjectMutation(ctx, a.projects, a.resolved, result.Project)
+	item := normalizeProjectMutation(ctx, a.projects, a.resolved, result.Project)
 	return projectops.CreateResult{Status: result.Status, Project: toProjectCreate(item), TableauRequestID: result.TableauRequestID}, err
 }
 
@@ -612,11 +612,8 @@ func (a projectUpdateAdapter) ResolveProject(ctx context.Context, selector ident
 
 func (a projectUpdateAdapter) UpdateProject(ctx context.Context, input projectops.UpdateRequest) (projectops.UpdateResult, error) {
 	result, err := a.changes.Update(ctx, tableauproject.UpdateRequest{LUID: input.LUID, Name: input.Name, Description: input.Description, ContentPermissions: input.ContentPermissions})
-	if err != nil {
-		return projectops.UpdateResult{}, err
-	}
-	item := normalizeSuccessfulProjectMutation(ctx, a.projects, a.resolved, result.Project)
-	return projectops.UpdateResult{Status: result.Status, Project: toProjectUpdate(item), TableauRequestID: result.TableauRequestID}, nil
+	item := normalizeProjectMutation(ctx, a.projects, a.resolved, result.Project)
+	return projectops.UpdateResult{Status: result.Status, Project: toProjectUpdate(item), TableauRequestID: result.TableauRequestID}, err
 }
 
 func toProjectUpdate(item resourceproject.Project) projectops.UpdateProject {

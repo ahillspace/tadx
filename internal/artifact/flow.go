@@ -183,7 +183,11 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 		return FlowPullResult{}, err
 	}
 	warnings := []string{}
-	if existing != nil {
+	if existing == nil {
+		if err := requireVacantPullDestination(target); err != nil {
+			return FlowPullResult{}, err
+		}
+	} else {
 		canonical, err := canonicalFlowPath(target, existing.CanonicalPayload)
 		if err != nil {
 			return FlowPullResult{}, err

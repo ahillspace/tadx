@@ -92,16 +92,19 @@ func TestClientRejectsInvalidProjectMutationsBeforeSending(t *testing.T) {
 	if _, err := client.Create(context.Background(), tableauproject.CreateRequest{Name: "Operations/Reports"}); err == nil {
 		t.Fatal("Create() accepted an unaddressable name")
 	}
-	if _, err := client.Update(context.Background(), tableauproject.UpdateRequest{LUID: "project-1"}); err == nil {
+	if result, err := client.Update(context.Background(), tableauproject.UpdateRequest{LUID: "project-1"}); err == nil || result.Status != "not_attempted" || result.Project.LUID != "" || result.TableauRequestID != "" {
 		t.Fatal("Update() accepted no fields")
 	}
 	name := "Renamed"
-	if _, err := client.Update(context.Background(), tableauproject.UpdateRequest{Name: &name}); err == nil {
+	if result, err := client.Update(context.Background(), tableauproject.UpdateRequest{Name: &name}); err == nil || result.Status != "not_attempted" || result.Project.LUID != "" || result.TableauRequestID != "" {
 		t.Fatal("Update() accepted a missing LUID")
 	}
 	unaddressable := "Operations/Reports"
-	if _, err := client.Update(context.Background(), tableauproject.UpdateRequest{LUID: "project-1", Name: &unaddressable}); err == nil {
+	if result, err := client.Update(context.Background(), tableauproject.UpdateRequest{LUID: "project-1", Name: &unaddressable}); err == nil || result.Status != "not_attempted" || result.Project.LUID != "" || result.TableauRequestID != "" {
 		t.Fatal("Update() accepted an unaddressable name")
+	}
+	if result, err := client.Delete(t.Context(), ""); err == nil || result.Status != "not_attempted" || result.ProjectLUID != "" || result.TableauRequestID != "" {
+		t.Fatalf("invalid delete result=%+v error=%v", result, err)
 	}
 	if requests.Load() != 0 {
 		t.Fatalf("requests = %d", requests.Load())

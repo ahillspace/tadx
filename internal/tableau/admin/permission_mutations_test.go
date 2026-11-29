@@ -92,11 +92,11 @@ func TestPermissionMutationRejectsInvalidInputBeforeHTTP(t *testing.T) {
 	client := admin.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
 	for _, rule := range []admin.PermissionRule{{PrincipalType: "role", PrincipalLUID: "u1", Capability: "Read", Mode: "Allow"}, {PrincipalType: "user", PrincipalLUID: "", Capability: "Read", Mode: "Allow"}, {PrincipalType: "user", PrincipalLUID: "u1", Capability: "Read", Mode: "allow"}, {PrincipalType: "user", PrincipalLUID: "u1", Capability: "MadeUp", Mode: "Allow"}} {
 		in := admin.PermissionMutationRequest{PermissionRequest: admin.PermissionRequest{ResourceKind: "project", ResourceLUID: "p1"}, Rule: rule}
-		if _, err := client.CreatePermission(context.Background(), in); err == nil {
-			t.Fatal("invalid create accepted")
+		if result, err := client.CreatePermission(context.Background(), in); err == nil || result.Status != "not_attempted" || result.ResourceLUID != "" || result.RequestID != "" {
+			t.Fatalf("invalid create result=%+v error=%v", result, err)
 		}
-		if _, err := client.DeletePermission(context.Background(), in); err == nil {
-			t.Fatal("invalid delete accepted")
+		if result, err := client.DeletePermission(context.Background(), in); err == nil || result.Status != "not_attempted" || result.ResourceLUID != "" || result.RequestID != "" {
+			t.Fatalf("invalid delete result=%+v error=%v", result, err)
 		}
 	}
 	if calls != 0 {

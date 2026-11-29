@@ -35,7 +35,7 @@ func TestPublishPreviewDisplaysConsequentialWarningWithoutFull(t *testing.T) {
 
 func (p partialPublisher) Execute(_ context.Context, input workbookops.PublishInput, preview bool) (workbookops.PublishOutput, error) {
 	if preview {
-		return workbookops.PublishOutput{Plan: workbookops.PublishPlan{Operation: "workbook.publish", ArtifactPath: input.ArtifactPath, WorkbookName: path.Base(input.ArtifactPath), Target: workbookops.PublishTarget{Environment: input.Environment, Site: "site", ProjectLUID: input.ProjectLUID}}}, nil
+		return workbookops.PublishOutput{Plan: workbookops.PublishPlan{Operation: "workbook.publish", ArtifactPath: input.ArtifactPath, WorkbookName: path.Base(input.ArtifactPath), Target: workbookops.PublishTarget{Environment: input.Environment, Site: "site", ProjectLUID: string(input.ProjectSelector.LUID)}}}, nil
 	}
 	result := &workbookops.PublishResult{Status: "created", WorkbookLUID: "created-workbook", TableauRequestID: "readback-request"}
 	if p.unknown {

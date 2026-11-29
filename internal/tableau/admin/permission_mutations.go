@@ -67,7 +67,7 @@ func (c *Client) CreatePermission(ctx context.Context, in PermissionMutationRequ
 	const operation = "admin.permission.create"
 	parts, err := permissionMutationPath(in)
 	if err != nil {
-		return MutationResult{}, err
+		return MutationResult{Status: "not_attempted"}, err
 	}
 	payload := permissionWriteXML{}
 	if in.ResourceKind == "flow" && in.DefaultFor == "" {
@@ -111,7 +111,7 @@ func (c *Client) CreatePermission(ctx context.Context, in PermissionMutationRequ
 func (c *Client) DeletePermission(ctx context.Context, in PermissionMutationRequest) (MutationResult, error) {
 	parts, err := permissionMutationPath(in)
 	if err != nil {
-		return MutationResult{}, err
+		return MutationResult{Status: "not_attempted"}, err
 	}
 	parts = append(parts, in.Rule.PrincipalType+"s", in.Rule.PrincipalLUID, in.Rule.Capability, in.Rule.Mode)
 	result, err := c.delete(ctx, "admin.permission.delete", parts, in.ResourceLUID)
@@ -122,8 +122,9 @@ func (c *Client) DeletePermission(ctx context.Context, in PermissionMutationRequ
 }
 
 func permissionWriteFailure(in PermissionMutationRequest, err error) (MutationResult, error) {
-	if _, ok := errors.AsType[*tableau.UpstreamError](err); ok {
-		return MutationResult{}, err
+	status := tableau.MutationFailureStatus(err)
+	if status != "unknown" {
+		return MutationResult{Status: status}, err
 	}
 	return MutationResult{Status: "unknown", ResourceLUID: in.ResourceLUID, RequestID: tableau.RequestID(err)}, err
 }

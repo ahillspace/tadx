@@ -256,7 +256,10 @@ func newPublish(deps Dependencies) *cobra.Command {
 			if input.Environment != "" && projectID == "" && projectPath == "" {
 				return clierr.Usage("workbook.publish", errors.New("choose a destination with --project-id or --project"))
 			}
-			input.ProjectLUID, input.ProjectPath = projectID, projectPath
+			input.SetProjectSelector(projectID, projectPath)
+			if err := workbookops.ValidatePublishInput(input); err != nil {
+				return err
+			}
 			input.DatasourceBindings, err = datasourceBindings(bindings)
 			if err != nil {
 				return clierr.Usage("workbook.publish", err)

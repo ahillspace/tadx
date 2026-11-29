@@ -31,8 +31,13 @@ func (s *Store) beginStagedRefresh(ctx context.Context, metadata GenerationMetad
 	return writer, nil
 }
 
-func (s *Store) publishStaged(ctx context.Context, staged *GenerationWriter, count int, fingerprint string) (ReplaceResult, error) {
-	writer, err := s.beginGeneration(ctx, staged.metadata, true)
+func (staged *GenerationWriter) publishStaged(ctx context.Context, count int, fingerprint string) (ReplaceResult, error) {
+	if err := staged.commit(ctx); err != nil {
+		return ReplaceResult{}, err
+	}
+	defer os.RemoveAll(staged.stagingDirectory)
+
+	writer, err := staged.publicationTarget.beginGeneration(ctx, staged.metadata, true)
 	if err != nil {
 		return ReplaceResult{}, err
 	}
@@ -56,6 +61,5 @@ func (s *Store) publishStaged(ctx context.Context, staged *GenerationWriter, cou
 	if _, err := writer.tx.ExecContext(ctx, `INSERT INTO main.catalog_records(generation_key,luid,kind,name,project_path,owner,requested) SELECT ?,luid,kind,name,project_path,owner,requested FROM refresh_stage.catalog_records WHERE generation_key=?`, writer.key, staged.key); err != nil {
 		return ReplaceResult{}, err
 	}
-	writer.partialPermissions = staged.partialPermissions
 	return writer.publishReady(ctx, count, fingerprint)
 }

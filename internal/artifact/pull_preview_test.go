@@ -3,6 +3,7 @@ package artifact
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -71,6 +72,53 @@ func TestAcquisitionPreviewRejectsUnmanagedCollision(t *testing.T) {
 	}
 	if after := previewTree(t, root); !reflect.DeepEqual(before, after) {
 		t.Fatal("collision preview wrote files")
+	}
+}
+
+func TestPullRejectsOccupiedPathForDifferentSource(t *testing.T) {
+	for _, kind := range []string{"flow", "pulse-definition"} {
+		for _, overwrite := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/overwrite=%t", kind, overwrite), func(t *testing.T) {
+				root := newLineageWorkspace(t)
+				input := PullPreview{Workspace: root, Kind: kind, Name: "Example", LUID: "item-1", ServerOrigin: "https://tableau.example.test", SiteLUID: "site-1", Overwrite: overwrite}
+				occupant := filepath.Dir(createPreviewArtifact(t, input))
+				input.LUID = "incoming"
+				plan, err := PreviewPull(t.Context(), input)
+				if err != nil || plan.Exists {
+					t.Fatalf("plan=%+v err=%v", plan, err)
+				}
+				// Another managed identity moves into the selected path after preview.
+				target := filepath.Join(root, filepath.FromSlash(plan.Path))
+				if err := os.Rename(occupant, target); err != nil {
+					t.Fatal(err)
+				}
+				before := previewTree(t, target)
+				const collision = "prospective artifact path is occupied"
+				if _, err := PreviewPull(t.Context(), input); err == nil || !strings.Contains(err.Error(), collision) {
+					t.Fatalf("preview error=%v, want occupied path", err)
+				}
+				switch kind {
+				case "flow":
+					_, err = NewFlowManager(nil).Pull(t.Context(), FlowPull{
+						Workspace: root, Filename: "Example.tfl", PayloadPath: PayloadFile(t, []byte("incoming flow")), Overwrite: overwrite,
+						Metadata: FlowMetadata{Name: input.Name, TableauID: input.LUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test", SourceProjectName: "Shared", SourceProjectID: "project-1"},
+						Lineage:  LineageDocument{Direction: "both", Depth: 1},
+					})
+				case "pulse-definition":
+					_, err = NewPulseDefinitionManager(nil).Pull(t.Context(), PulseDefinitionPull{
+						Workspace: root, ExpectedPath: plan.Path, Overwrite: overwrite,
+						Configuration: []byte(`{"metadata":{"id":"incoming","name":"Example"},"specification":{"datasource":{"id":"datasource-1"}}}`),
+						Metadata:      PulseDefinitionMetadata{Name: input.Name, TableauID: input.LUID, DatasourceLUID: "datasource-1", SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test"},
+					})
+				}
+				if err == nil || !strings.Contains(err.Error(), collision) {
+					t.Errorf("pull error=%v, want occupied path", err)
+				}
+				if after := previewTree(t, target); !reflect.DeepEqual(before, after) {
+					t.Fatal("pull changed the occupying artifact")
+				}
+			})
+		}
 	}
 }
 

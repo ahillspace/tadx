@@ -94,9 +94,6 @@ func (a *Publisher) Plan(ctx context.Context, input PublishInput) (PublishPlan, 
 	name := input.Name
 	overwrite := input.Overwrite
 	projectSelector := input.ProjectSelector
-	if projectSelector.LUID == "" && projectSelector.ProjectPath == "" {
-		projectSelector = identity.Selector{LUID: identity.LUID(input.ProjectLUID), ProjectPath: input.ProjectPath}
-	}
 	if input.SourceDefaulted {
 		origin = "artifact-source"
 		name = artifact.Name

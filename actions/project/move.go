@@ -85,11 +85,14 @@ func (a *MoveAction) Execute(ctx context.Context, in MoveInput, preview bool) (M
 		return out, nil
 	}
 	result, err := a.mover.MoveProject(ctx, current.LUID, parentLUID)
+	out.Help = []string{commandhint.Environment(in.Environment, "content", "project", "inspect", "--project-id", current.LUID)}
 	if err != nil {
-		return MoveOutput{}, moveOperationError("project.move.failed", in, current.LUID, "Project move failed.", "Inspect the exact project before retrying: "+commandhint.Environment(in.Environment, "content", "project", "inspect", "--project-id", current.LUID), err)
+		if result.Project.LUID != "" || result.TableauRequestID != "" {
+			out.Result = &result
+		}
+		return out, errs.MutationFailure(errs.Error{ID: "project.move.failed", Kind: errs.KindOperation, Operation: "project.move", Resource: current.LUID, Environment: in.Environment, Site: in.Site, Summary: "Project move failed.", Cause: err, CorrectiveAction: "Inspect the project and its current parent before another move. Run " + out.Help[0], TableauRequestID: result.TableauRequestID}, result.Status)
 	}
 	out.Result = &result
-	out.Help = []string{commandhint.Environment(in.Environment, "content", "project", "inspect", "--project-id", current.LUID)}
 	return out, nil
 }
 func (a *MoveAction) destination(ctx context.Context, in MoveInput, source MoveProject) (*MoveProject, *string, error) {

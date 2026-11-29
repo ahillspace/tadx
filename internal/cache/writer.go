@@ -143,11 +143,14 @@ func (w *GenerationWriter) Publish(ctx context.Context) (ReplaceResult, error) {
 	if err != nil {
 		return ReplaceResult{}, err
 	}
+	if w.publicationTarget != nil {
+		return w.publishStaged(ctx, count, fingerprint)
+	}
 	return w.publishReady(ctx, count, fingerprint)
 }
 
 // publishReady promotes already normalized and fingerprinted local rows.
-// Refresh runs this work in staging before acquiring the active write lock.
+// Only the destination store serves the resulting generation and resource entries.
 func (w *GenerationWriter) publishReady(ctx context.Context, count int, fingerprint string) (ReplaceResult, error) {
 	id := w.metadata.ID
 	if id == "" {
@@ -201,23 +204,21 @@ func (w *GenerationWriter) publishReady(ctx context.Context, count int, fingerpr
 	if err := validateSchema(ctx, w.tx); err != nil {
 		return ReplaceResult{}, fmt.Errorf("verify refreshed cache reader compatibility: %w", err)
 	}
-	if err := checkIntegrity(ctx, w.tx); err != nil {
+	if err := w.commit(ctx); err != nil {
 		return ReplaceResult{}, err
-	}
-	if err := w.tx.Commit(); err != nil {
-		return ReplaceResult{}, err
-	}
-	if w.publicationTarget != nil {
-		defer os.RemoveAll(w.stagingDirectory)
-	}
-	if err := w.db.Close(); err != nil {
-		return ReplaceResult{}, err
-	}
-	w.closed = true
-	if w.publicationTarget != nil {
-		return w.publicationTarget.publishStaged(ctx, w, count, fingerprint)
 	}
 	return ReplaceResult{id, w.store.RelativePath(), count}, nil
+}
+
+func (w *GenerationWriter) commit(ctx context.Context) error {
+	if err := checkIntegrity(ctx, w.tx); err != nil {
+		return err
+	}
+	if err := w.tx.Commit(); err != nil {
+		return err
+	}
+	w.closed = true
+	return w.db.Close()
 }
 
 func (w *GenerationWriter) replaceResourceEntries(ctx context.Context, generationID string) error {
