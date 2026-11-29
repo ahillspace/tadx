@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -63,11 +64,18 @@ func (a *DeleteAction) Execute(ctx context.Context, input DeleteInput, preview b
 		return DeleteOutput{}, deleteOperationError("project.delete.target_changed", input, target.LUID, "The project identity changed during revalidation.", "Review a new preview before deleting.", errors.New("project LUID changed during revalidation"))
 	}
 	result, err := a.deleter.DeleteProject(ctx, target.LUID)
-	if err != nil {
-		return DeleteOutput{}, deleteOperationError("project.delete.failed", input, target.LUID, "Project delete failed.", "Inspect the remote project delete outcome before retrying: "+commandhint.Environment(input.Environment, "content", "project", "inspect", "--project-id", target.LUID), err)
+	id := "project.delete.failed"
+	if err == nil && result.ProjectLUID != target.LUID {
+		id = "project.delete.invalid_response"
+		err = fmt.Errorf("project delete returned LUID %q, expected %q", result.ProjectLUID, target.LUID)
+		result.Status, result.ProjectLUID = "unknown", target.LUID
 	}
-	if result.ProjectLUID != target.LUID {
-		return DeleteOutput{}, deleteOperationError("project.delete.invalid_response", input, target.LUID, "Project delete returned a different authoritative identity.", "Review the remote project state before retrying.", errors.New("project delete result LUID did not match the requested LUID"))
+	output.Help = []string{commandhint.Environment(input.Environment, "content", "project", "inspect", "--project-id", target.LUID)}
+	if err != nil {
+		if result.ProjectLUID != "" || result.TableauRequestID != "" {
+			output.Result = &result
+		}
+		return output, errs.MutationFailure(errs.Error{ID: id, Kind: errs.KindOperation, Operation: "project.delete", Resource: target.LUID, Environment: input.Environment, Site: input.Site, Summary: "Project delete failed.", Cause: err, CorrectiveAction: "Inspect the exact project and Tableau request before another deletion. Run " + output.Help[0], TableauRequestID: result.TableauRequestID}, result.Status)
 	}
 	output.Result = &result
 	output.Help = []string{commandhint.Environment(input.Environment, "content", "project", "list")}

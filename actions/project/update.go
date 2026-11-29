@@ -66,12 +66,14 @@ func (a *UpdateAction) Execute(ctx context.Context, input UpdateInput, preview b
 		return output, nil
 	}
 	result, err := a.updater.UpdateProject(ctx, request)
+	output.Help = []string{commandhint.Environment(input.Environment, "content", "project", "inspect", "--project-id", current.LUID)}
 	if err != nil {
-		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Inspect the remote project update outcome before retrying: "+commandhint.Environment(input.Environment, "content", "project", "inspect", "--project-id", current.LUID))
-		return UpdateOutput{}, &errs.Error{ID: "project.update.failed", Kind: errs.KindOperation, Operation: "project.update", Resource: current.LUID, Environment: input.Environment, Site: input.Site, Summary: "Project update failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(err)}
+		if result.Project.LUID != "" || result.TableauRequestID != "" {
+			output.Result = &result
+		}
+		return output, errs.MutationFailure(errs.Error{ID: "project.update.failed", Kind: errs.KindOperation, Operation: "project.update", Resource: current.LUID, Environment: input.Environment, Site: input.Site, Summary: "Project update failed.", Cause: err, CorrectiveAction: "Inspect the project and its saved settings before another update. Run " + output.Help[0], TableauRequestID: result.TableauRequestID}, result.Status)
 	}
 	output.Result = &result
-	output.Help = []string{commandhint.Environment(input.Environment, "content", "project", "inspect", "--project-id", current.LUID)}
 	return output, nil
 }
 

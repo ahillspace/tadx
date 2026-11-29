@@ -80,7 +80,10 @@ Project pull and publish remain deferred and non-executable.
 The captured read operation documents invalid page number, invalid page size, page-size limit, missing site, and invalid method responses.
 Create documents malformed input, unsupported content permissions on older API versions, missing sites, invalid methods, and case-insensitive project-name conflicts.
 Update also documents default-project rename rejection, permission failure, project-ID mismatch, missing projects, and name conflicts.
-The shared Tableau transport preserves HTTP status, Tableau error code, request ID, retryability, and corrective action.
+The shared Tableau transport preserves HTTP status, Tableau error code, and request ID.
+Update, move, and delete retain the execution plan and require inspection after an ambiguous write response.
+A mismatched project LUID leaves the outcome unknown.
+When an update or move response identifies the exact target but returns different requested settings, the failure includes the observed project and reports an acknowledged write with failed verification.
 
 ## Verification status
 

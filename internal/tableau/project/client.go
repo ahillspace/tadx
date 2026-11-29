@@ -146,75 +146,86 @@ func (c *Client) Create(ctx context.Context, input CreateRequest) (MutationResul
 // Update updates only explicit bounded project metadata fields.
 func (c *Client) Update(ctx context.Context, input UpdateRequest) (MutationResult, error) {
 	if err := c.validateMutationClient(); err != nil {
-		return MutationResult{}, err
+		return MutationResult{Status: "not_attempted"}, err
 	}
 	if strings.TrimSpace(input.LUID) == "" {
-		return MutationResult{}, errors.New("project update requires an exact project LUID")
+		return MutationResult{Status: "not_attempted"}, errors.New("project update requires an exact project LUID")
 	}
 	if input.Name == nil && input.Description == nil && input.ContentPermissions == nil && input.ParentLUID == nil {
-		return MutationResult{}, errors.New("project update requires at least one explicit metadata field")
+		return MutationResult{Status: "not_attempted"}, errors.New("project update requires at least one explicit metadata field")
 	}
 	if input.Name != nil && strings.TrimSpace(*input.Name) == "" {
-		return MutationResult{}, errors.New("project update name cannot be empty")
+		return MutationResult{Status: "not_attempted"}, errors.New("project update name cannot be empty")
 	}
 	if input.Name != nil && strings.Contains(*input.Name, "/") {
-		return MutationResult{}, errors.New("project update name cannot contain a slash")
+		return MutationResult{Status: "not_attempted"}, errors.New("project update name cannot contain a slash")
 	}
 	if input.ContentPermissions != nil {
 		if err := validateContentPermissions(*input.ContentPermissions); err != nil {
-			return MutationResult{}, err
+			return MutationResult{Status: "not_attempted"}, err
 		}
 	}
 	body, err := xml.Marshal(updateEnvelopeXML{Project: updateProjectXML{Name: input.Name, Description: input.Description, ContentPermissions: input.ContentPermissions, ParentLUID: input.ParentLUID}})
 	if err != nil {
-		return MutationResult{}, fmt.Errorf("encode project update request: %w", err)
+		return MutationResult{Status: "not_attempted"}, fmt.Errorf("encode project update request: %w", err)
 	}
 	response, err := c.transport.Do(ctx, c.session, tableau.Request{
 		Method: http.MethodPut, ServerURL: c.serverURL, Path: c.sitePath("projects", input.LUID), Body: body,
 		Accept: "application/xml", ContentType: "application/xml", Operation: updateOperation, MaxResponseBytes: maxResponseBytes,
 	})
 	if err != nil {
+		status := tableau.MutationFailureStatus(err)
+		if status != "unknown" {
+			return MutationResult{Status: status}, err
+		}
 		return MutationResult{Status: "unknown", Project: Project{LUID: input.LUID}, TableauRequestID: tableau.RequestID(err)}, err
 	}
+	result := MutationResult{Status: "unknown", Project: Project{LUID: input.LUID}, TableauRequestID: response.TableauRequestID}
 	if response.StatusCode != http.StatusOK {
-		return MutationResult{}, tableau.NewProtocolError(updateOperation, response, fmt.Errorf("project update returned HTTP %d, expected 200", response.StatusCode), false)
+		return result, tableau.NewProtocolError(updateOperation, response, fmt.Errorf("project update returned HTTP %d, expected 200", response.StatusCode), false)
 	}
 	project, err := decodeMutationProject(response, updateOperation)
 	if err != nil {
-		return MutationResult{}, err
+		return result, err
 	}
 	if project.LUID != input.LUID {
-		return MutationResult{}, tableau.NewProtocolError(updateOperation, response, fmt.Errorf("project update response returned LUID %q, expected %q", project.LUID, input.LUID), false)
+		return result, tableau.NewProtocolError(updateOperation, response, fmt.Errorf("project update response returned LUID %q, expected %q", project.LUID, input.LUID), false)
 	}
+	result.Status, result.Project = "partial", project
 	if input.Name != nil && project.Name != *input.Name {
-		return MutationResult{}, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested name"), false)
+		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested name"), false)
 	}
 	if input.Description != nil && project.Description != *input.Description {
-		return MutationResult{}, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested description"), false)
+		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested description"), false)
 	}
 	if input.ContentPermissions != nil && project.ContentPermissions != *input.ContentPermissions {
-		return MutationResult{}, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested content permissions"), false)
+		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested content permissions"), false)
 	}
 	if input.ParentLUID != nil && project.ParentLUID != *input.ParentLUID {
-		return MutationResult{}, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested parent identity"), false)
+		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested parent identity"), false)
 	}
-	return MutationResult{Status: "succeeded", Project: project, TableauRequestID: response.TableauRequestID}, nil
+	result.Status = "succeeded"
+	return result, nil
 }
 
 // Delete deletes one project by its authoritative LUID.
 func (c *Client) Delete(ctx context.Context, luid string) (DeleteResult, error) {
 	if err := c.validateMutationClient(); err != nil {
-		return DeleteResult{}, err
+		return DeleteResult{Status: "not_attempted"}, err
 	}
 	luid = strings.TrimSpace(luid)
 	if luid == "" {
-		return DeleteResult{}, errors.New("project delete requires an exact project LUID")
+		return DeleteResult{Status: "not_attempted"}, errors.New("project delete requires an exact project LUID")
 	}
 	response, err := c.transport.Do(ctx, c.session, tableau.Request{
 		Method: http.MethodDelete, ServerURL: c.serverURL, Path: c.sitePath("projects", luid),
 		Operation: deleteOperation, MaxResponseBytes: maxResponseBytes,
 	})
 	if err != nil {
+		status := tableau.MutationFailureStatus(err)
+		if status != "unknown" {
+			return DeleteResult{Status: status}, err
+		}
 		return DeleteResult{Status: "unknown", ProjectLUID: luid, TableauRequestID: tableau.RequestID(err)}, err
 	}
 	if response.StatusCode != http.StatusNoContent || len(response.Body) != 0 {

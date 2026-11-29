@@ -22,7 +22,7 @@ import (
 const projectMutationPathWarning = "Project mutation succeeded, but its canonical hierarchy path could not be confirmed; inspect the project by LUID."
 const literalSlashProjectPathUnavailable = "project name contains a literal slash; canonical hierarchy path is unavailable"
 
-func normalizeSuccessfulProjectMutation(ctx context.Context, projects *resourceproject.Adapter, resolved map[string]resourceproject.Project, item tableauproject.Project) resourceproject.Project {
+func normalizeProjectMutation(ctx context.Context, projects *resourceproject.Adapter, resolved map[string]resourceproject.Project, item tableauproject.Project) resourceproject.Project {
 	result := resourceproject.Project{LUID: item.LUID, Name: item.Name, ParentLUID: item.ParentLUID, Description: item.Description, ContentPermissions: item.ContentPermissions, ControllingPermissionsProjectID: item.ControllingPermissionsProjectID}
 	if item.Name == "" {
 		return result
@@ -219,11 +219,8 @@ func (a projectMoveAdapter) FindProjectCollisions(ctx context.Context, name, par
 
 func (a projectMoveAdapter) MoveProject(ctx context.Context, luid string, parentLUID *string) (projectops.MoveResult, error) {
 	result, err := a.changes.Update(ctx, tableauproject.UpdateRequest{LUID: luid, ParentLUID: parentLUID})
-	if err != nil {
-		return projectops.MoveResult{}, err
-	}
-	item := normalizeSuccessfulProjectMutation(ctx, a.projects, a.resolved, result.Project)
-	return projectops.MoveResult{Status: result.Status, Project: toProjectMove(item), TableauRequestID: result.TableauRequestID}, nil
+	item := normalizeProjectMutation(ctx, a.projects, a.resolved, result.Project)
+	return projectops.MoveResult{Status: result.Status, Project: toProjectMove(item), TableauRequestID: result.TableauRequestID}, err
 }
 
 func toProjectMove(item resourceproject.Project) projectops.MoveProject {
