@@ -24,13 +24,13 @@ func TestProjectMutationFailureReceiptThroughCLI(t *testing.T) {
 			{"refused", http.StatusForbidden, "", "submission", "not_applied", ""},
 			{"gateway", http.StatusBadGateway, "", "submission", "unknown", "unknown"},
 			{"wrong identity", http.StatusOK, `<tsResponse><project id="other" name="Elsewhere"/></tsResponse>`, "submission", "unknown", "unknown"},
-			{"mismatched settings", http.StatusOK, `<tsResponse><project id="source" name="Observed"/></tsResponse>`, "verification", "confirmed", "partial"},
+			{"mismatched settings", http.StatusOK, `<tsResponse><project id="source" name="Observed" parentProjectId="observed-parent"/></tsResponse>`, "verification", "confirmed", "partial"},
 		} {
 			if operation == "delete" && tc.name == "mismatched settings" {
 				continue
 			}
 			t.Run(operation+"/"+tc.name, func(t *testing.T) {
-				writes := 0
+				reads, writes := 0, 0
 				method := http.MethodPut
 				args := []string{"content", "project", operation, "--environment", "test", "--project-id", "source", "--json", "--full"}
 				switch operation {
@@ -47,7 +47,13 @@ func TestProjectMutationFailureReceiptThroughCLI(t *testing.T) {
 					}
 					switch {
 					case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/projects"):
-						fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="2"/><projects><project id="source" name="Source"/><project id="destination" name="Destination"/></projects></tsResponse>`, r.URL.Query().Get("pageSize"))
+						reads++
+						// Between planning and revalidation, Reports moves from above Destination to below it.
+						destinationParent, observedParent := `parentProjectId="observed-parent"`, ""
+						if reads > 1 {
+							destinationParent, observedParent = "", `parentProjectId="destination"`
+						}
+						fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="3"/><projects><project id="source" name="Source"/><project id="destination" name="Destination" %s/><project id="observed-parent" name="Reports" %s/></projects></tsResponse>`, r.URL.Query().Get("pageSize"), destinationParent, observedParent)
 					case r.Method == method && strings.HasSuffix(r.URL.Path, "/projects/source"):
 						writes++
 						w.Header().Set("X-Tableau-Request-Id", "project-write")
@@ -70,7 +76,7 @@ func TestProjectMutationFailureReceiptThroughCLI(t *testing.T) {
 						Plan   struct{ Mode, Operation string }
 						Result *struct {
 							Status      string
-							Project     struct{ LUID, Name string }
+							Project     struct{ LUID, Name, Path string }
 							ProjectLUID string `json:"project_luid"`
 							RequestID   string `json:"tableau_request_id"`
 						}
@@ -100,6 +106,9 @@ func TestProjectMutationFailureReceiptThroughCLI(t *testing.T) {
 				luid := receipt.Project.LUID
 				if operation == "delete" {
 					luid = receipt.ProjectLUID
+				}
+				if operation == "move" && tc.status == "partial" && (receipt.Project.Path != "Destination/Reports/Observed" || reads != 2) {
+					t.Errorf("partial move path=%q hierarchy reads=%d", receipt.Project.Path, reads)
 				}
 				if luid != "source" || (tc.status == "partial" && receipt.Project.Name != "Observed") {
 					t.Errorf("incorrect receipt identity or settings: %s", doc)
