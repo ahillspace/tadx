@@ -150,6 +150,9 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 	}
 	if target == "" {
 		target = filepath.Join(root, pulseDefinitionIdentityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID))
+		if err := requireVacantPullDestination(target); err != nil {
+			return PulseDefinitionPullResult{}, err
+		}
 	}
 	if err := validateArtifactDirectory(workspace, "pulse-definition", target); err != nil {
 		return PulseDefinitionPullResult{}, err

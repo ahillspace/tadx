@@ -178,6 +178,9 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 	}
 	if target == "" {
 		target = filepath.Join(root, flowIdentityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID))
+		if err := requireVacantPullDestination(target); err != nil {
+			return FlowPullResult{}, err
+		}
 	}
 	if err := validateArtifactDirectory(workspace, "flow", target); err != nil {
 		return FlowPullResult{}, err

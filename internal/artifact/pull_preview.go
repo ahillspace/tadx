@@ -119,10 +119,8 @@ func PreviewPull(ctx context.Context, input PullPreview) (_ PullPreviewResult, e
 		return PullPreviewResult{}, statErr
 	}
 	if !exists {
-		if _, statErr := os.Lstat(target); statErr == nil {
-			return PullPreviewResult{}, errors.New("prospective artifact path is occupied by an unmanaged or different source artifact")
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return PullPreviewResult{}, statErr
+		if err := requireVacantPullDestination(target); err != nil {
+			return PullPreviewResult{}, err
 		}
 	}
 	if canonical != "" {

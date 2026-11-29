@@ -1,6 +1,8 @@
 package artifact
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 
 	"github.com/ahillspace/tadx/internal/errs"
@@ -22,4 +24,15 @@ func requirePullDestination(workspace, target, expected string) error {
 			Retryable: new(false), CorrectiveAction: "Review a new batch plan before pulling."}
 	}
 	return nil
+}
+
+func requireVacantPullDestination(target string) error {
+	_, err := os.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.New("prospective artifact path is occupied by an unmanaged or different source artifact")
 }
