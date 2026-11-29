@@ -253,22 +253,29 @@ func bindHintReflect(value reflect.Value, configPath, detailCommand string, seen
 
 // RenderError writes a structured error document through the same renderer.
 func RenderError(writer io.Writer, err error, options Options) error {
+	return RenderWithOptions(writer, ProjectError(err, options.Full), options)
+}
+
+// ProjectError preserves structured recovery and any known operation output
+// for both displayed and saved results.
+func ProjectError(err error, full bool) any {
+	envelope := errs.Structure(err)
 	var carrier interface{ OperationOutput() any }
-	if errors.As(err, &carrier) {
-		value := carrier.OperationOutput()
-		if options.Full {
-			if projector, ok := value.(FullProjector); ok {
-				value = projector.FullOutput()
-			}
-		} else if projector, ok := value.(CompactProjector); ok {
-			value = projector.CompactOutput()
-		}
-		return RenderWithOptions(writer, struct {
-			Output any          `json:"output"`
-			Error  errs.Payload `json:"error"`
-		}{value, errs.Structure(err).Error}, options)
+	if !errors.As(err, &carrier) {
+		return envelope
 	}
-	return RenderWithOptions(writer, errs.Structure(err), options)
+	value := carrier.OperationOutput()
+	if full {
+		if projector, ok := value.(FullProjector); ok {
+			value = projector.FullOutput()
+		}
+	} else if projector, ok := value.(CompactProjector); ok {
+		value = projector.CompactOutput()
+	}
+	return struct {
+		Output any          `json:"output"`
+		Error  errs.Payload `json:"error"`
+	}{value, envelope.Error}
 }
 
 func renderRaw(writer io.Writer, value any, options Options) error {

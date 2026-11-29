@@ -449,20 +449,10 @@ func publicationSnapshots(value any, configPath string) (json.RawMessage, json.R
 	if err != nil {
 		return nil, nil, err
 	}
-	if projector, ok := value.(output.CompactProjector); ok {
+	if failure, ok := value.(error); ok {
+		value = output.ProjectError(failure, false)
+	} else if projector, ok := value.(output.CompactProjector); ok {
 		value = projector.CompactOutput()
-	}
-	if carried, ok := value.(error); ok {
-		if partial, ok := errors.AsType[interface {
-			error
-			OperationOutput() any
-		}](carried); ok {
-			v := partial.OperationOutput()
-			if p, ok := v.(output.CompactProjector); ok {
-				v = p.CompactOutput()
-			}
-			value = map[string]any{"output": v, "error": errs.Structure(carried).Error}
-		}
 	}
 	compact, err := output.SnapshotWithConfig(value, int(operationrun.MaxRecordBytes)/3, configPath)
 	return compact, full, err

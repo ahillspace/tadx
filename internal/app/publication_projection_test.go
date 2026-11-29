@@ -6,8 +6,47 @@ import (
 	"testing"
 
 	jobactions "github.com/ahillspace/tadx/actions/job"
+	"github.com/ahillspace/tadx/actions/workbook"
+	"github.com/ahillspace/tadx/internal/cli/clierr"
+	"github.com/ahillspace/tadx/internal/commandhint"
+	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/operationrun"
 )
+
+func TestPublicationPartialSnapshotsPreserveSelectedConfig(t *testing.T) {
+	const configPath = "selected config/tadx.yaml"
+	cause := &config.InvalidEnvironmentError{Alias: "-broken alias"}
+	failure := clierr.WithOutput(workbook.PublishOutput{Result: &workbook.PublishResult{
+		WorkbookLUID: "accepted", TableauRequestID: "request-1",
+	}}, &errs.Error{Kind: errs.KindOperation, Summary: "Verification failed.", Cause: cause})
+	compact, full, err := publicationSnapshots(failure, configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRecovery := commandhint.Recovery(cause.CorrectiveCommands(), cause.CorrectiveExplanation(), configPath)
+	for _, snapshot := range []struct {
+		name      string
+		data      json.RawMessage
+		requestID string
+	}{{"compact", compact, ""}, {"full", full, "request-1"}} {
+		var saved struct {
+			Output struct {
+				Result workbook.PublishResult `json:"result"`
+			} `json:"output"`
+			Error errs.Payload `json:"error"`
+		}
+		if err := json.Unmarshal(snapshot.data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if got := saved.Error.CorrectiveAction; got != wantRecovery {
+			t.Errorf("%s corrective action = %q, want %q", snapshot.name, got, wantRecovery)
+		}
+		if result := saved.Output.Result; result.WorkbookLUID != "accepted" || result.TableauRequestID != snapshot.requestID {
+			t.Errorf("%s partial result = %#v", snapshot.name, result)
+		}
+	}
+}
 
 func TestFullPublicationBatchReconciliationCrossesResultWrappers(t *testing.T) {
 	data := []byte(`{"status":"running","operation":"workbook.publish","items":[{"status":"pending","result":{"plan":{"operation":"workbook.publish"},"result":{"status":"pending","receipt_path":"jobs/a.json","tableau_job_id":"a"}}}]}`)
