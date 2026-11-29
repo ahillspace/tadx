@@ -433,12 +433,12 @@ func TestFieldRelationSingletonFilterKeepsExactIdentityGuards(t *testing.T) {
 					requests := 0
 					rows, err := c.fieldRelation(t.Context(), parentID, "field-meta", relation, initial, &requests, embedded, nil)
 					if wrongField {
-						if err == nil || requests != 1 || len(rows) != 1 || rows[0].ID != "first" {
+						if err == nil || requests != 1 || len(rows) != 1 || rows[0].MetadataID != "first" {
 							t.Fatalf("wrong field accepted: rows %+v, requests %d, error %v", rows, requests, err)
 						}
 						return
 					}
-					if err != nil || requests != 1 || len(rows) != 2 || rows[0].ID != "first" || rows[1].ID != "second" {
+					if err != nil || requests != 1 || len(rows) != 2 || rows[0].MetadataID != "first" || rows[1].MetadataID != "second" {
 						t.Fatalf("rows %+v, requests %d, error %v", rows, requests, err)
 					}
 				})
