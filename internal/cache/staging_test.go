@@ -38,6 +38,13 @@ func TestRefreshStageCleanupAndAtomicFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if outcome == "success" {
+				// Only the target serves reader projections. Staging must fit the
+				// collected inputs and catalog rows within its private page cap.
+				if _, err := writer.tx.ExecContext(ctx, `CREATE TRIGGER reject_stage_projection BEFORE INSERT ON resource_entries BEGIN SELECT RAISE(ABORT,'unexpected staging projection'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if outcome == "publication_failure" {
 				db, err := store.open(ctx)
 				if err != nil {

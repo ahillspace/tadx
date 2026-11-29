@@ -15,7 +15,7 @@ func TestPartialPermissionCoverageCannotBeConfusedWithEmptyPermissions(t *testin
 	metadata := cache.GenerationMetadata{Environment: "test", Source: "tableau-rest", GeneratedAt: now, RequestedScopes: []string{"permissions"}, ImplicitScopes: []string{"projects", "workbooks"}}
 	var completeID string
 	for _, partial := range []bool{false, true} {
-		writer, err := store.BeginGeneration(ctx, metadata)
+		writer, err := store.BeginRefreshGeneration(ctx, metadata)
 		if err != nil {
 			t.Fatal(err)
 		}
