@@ -48,13 +48,7 @@ func Create(ctx context.Context, reader Reader, writer CreateWriter, in Input, p
 	}
 	result, err := writer.CreatePermission(ctx, in)
 	if err != nil {
-		if result.Status == "unknown" {
-			e := failure(createOperation, in, "outcome_unknown", errs.KindOperation, "The permission mutation outcome could not be determined safely.", "Inspect the exact rule and Tableau request before retrying.")
-			e.Cause = err
-			e.TableauRequestID = result.TableauRequestID
-			return Output{}, e
-		}
-		return Output{}, err
+		return writeFailure(createOperation, in, out, result, err)
 	}
 	out.Result = &result
 	observed, err := reader.GetPermission(ctx, in)

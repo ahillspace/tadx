@@ -48,13 +48,7 @@ func Delete(ctx context.Context, reader Reader, writer DeleteWriter, in Input, p
 	}
 	result, err := writer.DeletePermission(ctx, in)
 	if err != nil {
-		if result.Status == "unknown" {
-			e := failure(deleteOperation, in, "outcome_unknown", errs.KindOperation, "The permission mutation outcome could not be determined safely.", "Inspect the exact rule and Tableau request before retrying.")
-			e.Cause = err
-			e.TableauRequestID = result.TableauRequestID
-			return Output{}, e
-		}
-		return Output{}, err
+		return writeFailure(deleteOperation, in, out, result, err)
 	}
 	out.Result = &result
 	observed, err := reader.GetPermission(ctx, in)

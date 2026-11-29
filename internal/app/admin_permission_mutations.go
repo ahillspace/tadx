@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 
 	permission "github.com/ahillspace/tadx/actions/admin/permission"
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -69,7 +68,9 @@ func permissionMutationError(operation, environment, site string, err error) err
 	if err == nil {
 		return nil
 	}
-	resolution, ok := errors.AsType[*resourceadmin.PrincipalResolutionError](err)
+	// Only a lookup returned directly by the action preceded the write.
+	// A verification failure owns the acknowledgement even if its cause is a missing principal.
+	resolution, ok := err.(*resourceadmin.PrincipalResolutionError)
 	if !ok {
 		return adminActionError(operation, environment, site, err)
 	}

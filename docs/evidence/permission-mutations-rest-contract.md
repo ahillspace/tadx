@@ -33,5 +33,6 @@ Revalidation cannot eliminate changes between the final read and the upstream wr
 The commands do not calculate effective access or follow a controlling project automatically.
 
 The shared mutation policy gates both commands.
-Uncertain successful responses preserve request IDs and prohibit automatic retry.
+A submitted write with an ambiguous response retains the target and available request ID and requires inspection before another write.
+If the principal disappears during post-write readback, the command reports the acknowledged write and a verification failure for the original resource.
 Hermetic tests cover escaped paths, supported resource/default combinations, principal validation, malformed responses, unknown outcomes, preview, and revalidation.
