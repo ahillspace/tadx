@@ -70,9 +70,7 @@ func (c *remoteContentCommands) ListWorkbooks(ctx context.Context, input workboo
 		if err != nil {
 			return workbookops.ListOutput{}, inventoryRefreshError("workbook.list", input.Environment, input.Site, err)
 		}
-		reader := inventory.memoryReader()
-		reader.allowContinuation = true
-		output, err := workbookops.List(ctx, reader, input)
+		output, err := workbookops.List(ctx, inventory.memoryReader(), input)
 		if err != nil {
 			return output, err
 		}
@@ -84,7 +82,6 @@ func (c *remoteContentCommands) ListWorkbooks(ctx context.Context, input workboo
 		} else {
 			output.Source = liveInventorySource(observedAt, inventory.published.GenerationID)
 		}
-		output.RequestID = finalRequestID(inventory.requestIDs)
 		return output, nil
 	}
 	output, err := workbookops.List(ctx, workbookListReader{adapter: connection.workbooks}, input)

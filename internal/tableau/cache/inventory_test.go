@@ -64,6 +64,23 @@ func TestCollectInventoryReturnsCompleteDeterministicSnapshot(t *testing.T) {
 	}
 }
 
+func TestCollectInventoryReturnsEmptyRows(t *testing.T) {
+	engine, err := NewEngine(executorFunc(func(_ context.Context, request Request) (Response, error) {
+		scope := string(request.Scope)
+		return Response{StatusCode: 200, Body: []byte(listXML(scope, "", 1, 1, 0, ""))}, nil
+	}), Config{PageSize: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.CollectInventory(t.Context(), ScopeWorkbooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Rows == nil || len(got.Rows) != 0 || len(got.Dependencies) != 1 || got.Dependencies[0].Rows == nil || len(got.Dependencies[0].Rows) != 0 {
+		t.Fatalf("empty inventory = %#v", got)
+	}
+}
+
 func TestCollectInventoryFailsClosedAndCancelsRemainingPages(t *testing.T) {
 	pageThreeStarted := make(chan struct{})
 	pageThreeCanceled := make(chan struct{})
