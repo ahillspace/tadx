@@ -70,7 +70,7 @@ func TestBatchPublicationRejectsEquivalentDestinationNamesBeforeWriting(t *testi
 				backend := &publicationBatchBackend{}
 				service := publicationIdentityService{backend: backend, resolver: publicationIdentityResolver{publicationBatchBackend: backend, adapter: resourceworkbook.NewAdapter(publicationIdentityInventory{items: items})}}
 				for _, name := range names {
-					input := workbookops.PublishInput{Environment: "fixture", File: first, Name: name, ProjectLUID: "project", Overwrite: true}
+					input := workbookops.PublishInput{Environment: "fixture", File: first, Name: name, ProjectSelector: identity.Selector{LUID: "project"}, Overwrite: true}
 					out, err := service.Execute(t.Context(), input, true)
 					prepared := out.Plan.PrepareInput(input)
 					if err != nil || out.Plan.Destination().Name != name || prepared.Name != name || prepared.ExpectedDestination.Name != name {

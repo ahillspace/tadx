@@ -1,9 +1,6 @@
 package workbook
 
-import (
-	"github.com/ahillspace/tadx/internal/identity"
-	"github.com/ahillspace/tadx/internal/value"
-)
+import "github.com/ahillspace/tadx/internal/value"
 
 // Destination is the exact mutation state selected by this publication plan.
 func (p PublishPlan) Destination() value.PublishDestination {
@@ -16,8 +13,7 @@ func (input PublishInput) ExpectDestination(expected *value.PublishDestination) 
 		return input
 	}
 	input.Environment, input.Site, input.Name = expected.Environment, expected.Site, expected.Name
-	input.ProjectLUID, input.ProjectPath = expected.ProjectLUID, ""
-	input.ProjectSelector = identity.Selector{LUID: identity.LUID(expected.ProjectLUID)}
+	input.SetProjectSelector(expected.ProjectLUID, "")
 	input.ExpectedDestination = new(*expected)
 	return input
 }

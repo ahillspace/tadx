@@ -31,14 +31,17 @@ type PublishInput struct {
 	SourceDefaulted bool
 	Name            string
 	ProjectSelector identity.Selector
-	ProjectLUID     string
-	ProjectPath     string
 	Overwrite       bool
 	// DatasourceBindings map workbook published datasource references to exact
 	// destination datasources. Unmapped references are left to Tableau.
 	DatasourceBindings []DatasourceBinding
 	// ExpectedDestination retains an earlier read-only plan through dispatch.
 	ExpectedDestination *value.PublishDestination
+}
+
+// SetProjectSelector selects the destination project by LUID or exact path.
+func (i *PublishInput) SetProjectSelector(luid, projectPath string) {
+	i.ProjectSelector = identity.Selector{LUID: identity.LUID(luid), ProjectPath: projectPath}
 }
 
 // DatasourceBinding maps one workbook published datasource reference, selected

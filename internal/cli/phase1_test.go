@@ -105,7 +105,7 @@ func TestWorkbookPublishPerformsByDefaultAndSupportsPreviewFlag(t *testing.T) {
 			if err := root.Execute(); err != nil {
 				t.Fatal(err)
 			}
-			if p.preview != test.wantPreview || p.input.Environment != "production" || p.input.ProjectLUID != "project-1" {
+			if p.preview != test.wantPreview || p.input.Environment != "production" || p.input.ProjectSelector.LUID != "project-1" {
 				t.Fatalf("input = %#v, preview = %v", p.input, p.preview)
 			}
 		})
