@@ -150,9 +150,6 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 	}
 	if target == "" {
 		target = filepath.Join(root, pulseDefinitionIdentityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID))
-		if err := requireVacantPullDestination(target); err != nil {
-			return PulseDefinitionPullResult{}, err
-		}
 	}
 	if err := validateArtifactDirectory(workspace, "pulse-definition", target); err != nil {
 		return PulseDefinitionPullResult{}, err
@@ -161,7 +158,11 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 		return PulseDefinitionPullResult{}, err
 	}
 	warnings := []string{}
-	if existing != nil {
+	if existing == nil {
+		if err := requireVacantPullDestination(target); err != nil {
+			return PulseDefinitionPullResult{}, err
+		}
+	} else {
 		canonical, err := canonicalPulseDefinitionPath(target, existing.CanonicalPayload)
 		if err != nil {
 			return PulseDefinitionPullResult{}, err
