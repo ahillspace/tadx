@@ -2,6 +2,7 @@ package metadataassets
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -169,19 +170,39 @@ func TestWorkbookParentConnectionPagesIndependently(t *testing.T) {
 		if q.Variables["after"] != "next" {
 			t.Fatalf("cursor %+v", q.Variables)
 		}
-		fmt.Fprint(w, `{"data":{"embedded":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"embedded-meta","name":"Local","items":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"parent-2","luid":"ds-2","name":"Second"}]}}]}}}`)
+		fmt.Fprint(w, `{"data":{"embedded":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"embedded-meta","name":"Local","items":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"parent-1","luid":"ds-1","name":"First"},{"id":"parent-2","luid":"ds-2","name":"Second"}]}}]}}}`)
 	})
 	requests := 0
 	requestID := ""
 	var ids []string
-	rows, err := c.workbookRelation(t.Context(), "embedded-meta", "parentPublishedDatasourcesConnection", "id luid name", &requests, &requestID, func(nodes []graphNode, _ tableau.Response) error {
+	err := c.workbookRelation(t.Context(), "embedded-meta", "parentPublishedDatasourcesConnection", "id luid name", &requests, &requestID, func(nodes []graphNode, _ tableau.Response) error {
 		for _, n := range nodes {
 			ids = append(ids, n.ID)
 		}
 		return nil
 	})
-	if err != nil || requests != 2 || len(rows) != 2 || len(ids) != 2 || ids[0] != "parent-1" || ids[1] != "parent-2" {
-		t.Fatalf("rows %+v, ids %v, requests %d, error %v", rows, ids, requests, err)
+	if err != nil || requests != 2 || len(ids) != 2 || ids[0] != "parent-1" || ids[1] != "parent-2" {
+		t.Fatalf("ids %v, requests %d, error %v", ids, requests, err)
+	}
+}
+
+func TestWorkbookRelationConsumesPrefixOnConflictingRow(t *testing.T) {
+	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"embedded":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"embedded-meta","items":{"totalCount":4,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"a","name":"First"},{"id":"a","name":"First"},{"id":"b","name":"Second"},{"id":"a","name":"Changed"}]}}]}}}`)
+	})
+	requests := 0
+	requestID := ""
+	calls := 0
+	callbackErr := errors.New("consumer failed")
+	err := c.workbookRelation(t.Context(), "embedded-meta", "upstreamFlowsConnection", "id name", &requests, &requestID, func(nodes []graphNode, _ tableau.Response) error {
+		calls++
+		if len(nodes) != 2 || nodes[0].ID != "a" || nodes[1].ID != "b" {
+			t.Fatalf("accepted prefix %+v", nodes)
+		}
+		return callbackErr
+	})
+	if calls != 1 || !errors.Is(err, callbackErr) || !strings.Contains(err.Error(), "conflicting related identity") {
+		t.Fatalf("calls %d, error %v", calls, err)
 	}
 }
 
@@ -255,7 +276,11 @@ func TestWorkbookFieldRelationsPageIndependently(t *testing.T) {
 			initial := &graphPage{Nodes: []graphNode{{ID: "first", Name: "First", LUID: "sheet-1"}}, Total: new(2), Info: &graphInfo{More: new(true), Cursor: new("next")}}
 			budget := 0
 			rows, err := c.fieldRelation(t.Context(), "embedded-meta", "field-meta", relation, initial, &budget, true, nil)
-			if err != nil || budget != 1 || len(rows) != 2 || rows[0].ID != "first" || rows[1].ID != "second" {
+			kind := "field"
+			if relation == "relatedSheets" {
+				kind = "sheet"
+			}
+			if err != nil || budget != 1 || len(rows) != 2 || rows[0].MetadataID != "first" || rows[1].MetadataID != "second" || rows[1].Type != kind {
 				t.Fatalf("rows %+v, requests %d, error %v", rows, budget, err)
 			}
 		})

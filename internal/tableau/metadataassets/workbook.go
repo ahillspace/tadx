@@ -254,7 +254,7 @@ func (c *Client) workbookEmbeddedDetails(ctx context.Context, id string, g *valu
 		{"upstreamFlowsConnection", `__typename id luid name`},
 		{"downstreamSheetsConnection", `__typename id luid name`},
 	} {
-		rows, err := c.workbookRelation(ctx, id, rel.name, rel.fields, requests, requestID, func(nodes []graphNode, r tableau.Response) error {
+		err := c.workbookRelation(ctx, id, rel.name, rel.fields, requests, requestID, func(nodes []graphNode, r tableau.Response) error {
 			for _, n := range nodes {
 				switch rel.name {
 				case "upstreamTablesConnection":
@@ -269,7 +269,6 @@ func (c *Client) workbookEmbeddedDetails(ctx context.Context, id string, g *valu
 			}
 			return nil
 		})
-		_ = rows
 		if err != nil {
 			return err
 		}
@@ -278,7 +277,7 @@ func (c *Client) workbookEmbeddedDetails(ctx context.Context, id string, g *valu
 }
 
 func (c *Client) workbookEmbeddedDescriptions(ctx context.Context, id string, g *value.MetadataWorkbookDatasource, requests *int, requestID *string, extended bool) error {
-	_, err := c.workbookRelation(ctx, id, "parentPublishedDatasourcesConnection", `__typename id luid name`, requests, requestID, func(nodes []graphNode, r tableau.Response) error {
+	err := c.workbookRelation(ctx, id, "parentPublishedDatasourcesConnection", `__typename id luid name`, requests, requestID, func(nodes []graphNode, r tableau.Response) error {
 		for _, n := range nodes {
 			if n.LUID == "" {
 				return protocol("catalog.metadata.read", r, errors.New("published parent LUID missing"))
@@ -295,7 +294,7 @@ func (c *Client) workbookEmbeddedDescriptions(ctx context.Context, id string, g 
 		fields = fieldDescriptionFields
 	}
 	totalColumns := 0
-	_, err = c.workbookRelation(ctx, id, "fieldsConnection", fields, requests, requestID, func(nodes []graphNode, r tableau.Response) error {
+	err = c.workbookRelation(ctx, id, "fieldsConnection", fields, requests, requestID, func(nodes []graphNode, r tableau.Response) error {
 		start := len(g.Fields)
 		if err := observeFieldPage(nodes, &g.Fields, &totalColumns, extended); err != nil {
 			if _, ok := errors.AsType[*ConstraintError](err); ok {
@@ -308,15 +307,14 @@ func (c *Client) workbookEmbeddedDescriptions(ctx context.Context, id string, g 
 	return err
 }
 
-func (c *Client) workbookRelation(ctx context.Context, id, connection, fields string, requests *int, requestID *string, consume func([]graphNode, tableau.Response) error) ([]graphNode, error) {
+func (c *Client) workbookRelation(ctx context.Context, id, connection, fields string, requests *int, requestID *string, consume func([]graphNode, tableau.Response) error) error {
 	cursor := ""
 	cursors := map[string]bool{}
 	seen := map[string]graphNode{}
-	rows := []graphNode{}
 	var coverage graphCoverage
 	for page := range 100 {
 		if *requests >= 400 {
-			return rows, &ConstraintError{"workbook metadata exceeds 400 request bound"}
+			return &ConstraintError{"workbook metadata exceeds 400 request bound"}
 		}
 		var after any
 		if cursor != "" {
@@ -327,19 +325,19 @@ func (c *Client) workbookRelation(ctx context.Context, id, connection, fields st
 		*requests++
 		*requestID = r.TableauRequestID
 		if err != nil {
-			return rows, err
+			return err
 		}
 		if err = validatePage(env.Data.Embedded, 2, ""); err != nil {
-			return rows, protocol("catalog.metadata.read", r, err)
+			return protocol("catalog.metadata.read", r, err)
 		}
 		if len(env.Data.Embedded.Nodes) != 1 || *env.Data.Embedded.Total != 1 || *env.Data.Embedded.Info.More || env.Data.Embedded.Nodes[0].ID != id {
-			return rows, protocol("catalog.metadata.read", r, errors.New("embedded datasource identity changed"))
+			return protocol("catalog.metadata.read", r, errors.New("embedded datasource identity changed"))
 		}
 		p := env.Data.Embedded.Nodes[0].Items
 		if err = validatePage(p, 100, cursor); err != nil {
-			return rows, protocol("catalog.metadata.read", r, err)
+			return protocol("catalog.metadata.read", r, err)
 		}
-		start := len(rows)
+		accepted := p.Nodes[:0]
 		var pageErr error
 		for _, n := range p.Nodes {
 			if n.ID == "" || n.Name == "" {
@@ -353,30 +351,30 @@ func (c *Client) workbookRelation(ctx context.Context, id, connection, fields st
 				}
 				continue
 			}
-			if len(rows) >= maxItems {
+			if len(seen) >= maxItems {
 				pageErr = &ConstraintError{fmt.Sprintf("%s exceeds item bound", connection)}
 				break
 			}
 			seen[n.ID] = n
-			rows = append(rows, n)
+			accepted = append(accepted, n)
 		}
-		if err = errors.Join(pageErr, consume(rows[start:], r)); err != nil {
-			return rows, err
+		if err = errors.Join(pageErr, consume(accepted, r)); err != nil {
+			return err
 		}
 		if err = coverage.Page(*p.Total, len(seen), !*p.Info.More); err != nil {
-			return rows, protocol("catalog.metadata.read", r, err)
+			return protocol("catalog.metadata.read", r, err)
 		}
 		if !*p.Info.More {
-			return rows, nil
+			return nil
 		}
 		cursor = *p.Info.Cursor
 		if cursors[cursor] {
-			return rows, protocol("catalog.metadata.read", r, errors.New("related cursor cycle"))
+			return protocol("catalog.metadata.read", r, errors.New("related cursor cycle"))
 		}
 		cursors[cursor] = true
 		if page == 99 {
-			return rows, &ConstraintError{"related inventory exceeds page bound"}
+			return &ConstraintError{"related inventory exceeds page bound"}
 		}
 	}
-	return rows, &ConstraintError{"related inventory exceeds page bound"}
+	return &ConstraintError{"related inventory exceeds page bound"}
 }

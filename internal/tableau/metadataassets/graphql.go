@@ -717,18 +717,7 @@ func (c *Client) fieldRelations(ctx context.Context, datasource string, n graphN
 			return err
 		}
 		rows, err := c.fieldRelation(ctx, datasource, n.ID, relation.name, relation.first, requests, embedded, budget)
-		observed := make([]value.MetadataIdentity, 0, len(rows))
-		for _, row := range rows {
-			if row.ID == "" || row.Name == "" {
-				return errors.New("field relation identity incomplete")
-			}
-			kind := "field"
-			if relation.name == "relatedSheets" {
-				kind = "sheet"
-			}
-			observed = append(observed, identity(row, kind))
-		}
-		*relation.out = observed
+		*relation.out = rows
 		if err != nil {
 			return err
 		}
@@ -736,8 +725,12 @@ func (c *Client) fieldRelations(ctx context.Context, datasource string, n graphN
 	return nil
 }
 
-func (c *Client) fieldRelation(ctx context.Context, datasource, field, relation string, first *graphPage, requests *int, embedded bool, budget *int) ([]graphNode, error) {
-	rows := []graphNode{}
+func (c *Client) fieldRelation(ctx context.Context, datasource, field, relation string, first *graphPage, requests *int, embedded bool, budget *int) ([]value.MetadataIdentity, error) {
+	kind := "field"
+	if relation == "relatedSheets" {
+		kind = "sheet"
+	}
+	rows := []value.MetadataIdentity{}
 	seen := map[string]graphNode{}
 	cursors := map[string]bool{}
 	p := first
@@ -754,7 +747,7 @@ func (c *Client) fieldRelation(ctx context.Context, datasource, field, relation 
 				continue
 			}
 			seen[n.ID] = n
-			rows = append(rows, n)
+			rows = append(rows, identity(n, kind))
 			if len(rows) > maxItems {
 				return rows, &ConstraintError{"field relation exceeds item bound"}
 			}
