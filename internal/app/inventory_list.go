@@ -115,9 +115,8 @@ func (i collectedResourceInventory) incompleteWarning() string {
 }
 
 type inventoryMemoryReader struct {
-	allowContinuation bool
-	entries           []corecache.ResourceEntry
-	requestID         string
+	entries   []corecache.ResourceEntry
+	requestID string
 }
 
 func (i collectedResourceInventory) memoryReader() inventoryMemoryReader {
@@ -142,32 +141,32 @@ func decodeInventoryPage[T any](entries []corecache.ResourceEntry) ([]T, error) 
 
 func (r inventoryMemoryReader) ListWorkbooks(_ context.Context, input workbookops.ListPageRequest) (workbookops.ListPage, error) {
 	items, err := decodeInventoryPage[workbookops.Record](r.page(input.PageNumber, input.PageSize))
-	return workbookops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Workbooks: items, RequestID: r.requestID, SuppressContinuation: !r.allowContinuation}, err
+	return workbookops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Workbooks: items, RequestID: r.requestID}, err
 }
 
 func (r inventoryMemoryReader) ListDatasources(_ context.Context, input datasourceops.ListPageRequest) (datasourceops.ListPage, error) {
 	items, err := decodeInventoryPage[datasourceops.Record](r.page(input.PageNumber, input.PageSize))
-	return datasourceops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Datasources: items, RequestID: r.requestID, SuppressContinuation: !r.allowContinuation}, err
+	return datasourceops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Datasources: items, RequestID: r.requestID}, err
 }
 
 func (r inventoryMemoryReader) ListFlows(_ context.Context, input flowops.ListPageRequest) (flowops.ListPage, error) {
 	items, err := decodeInventoryPage[flowops.Record](r.page(input.PageNumber, input.PageSize))
-	return flowops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Flows: items, RequestID: r.requestID, SuppressContinuation: !r.allowContinuation}, err
+	return flowops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Flows: items, RequestID: r.requestID}, err
 }
 
 func (r inventoryMemoryReader) ListProjects(_ context.Context, input projectops.PageRequest) (projectops.Page, error) {
 	items, err := decodeInventoryPage[projectops.ListProject](r.page(input.PageNumber, input.PageSize))
-	return projectops.Page{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Projects: items, RequestID: r.requestID, SuppressContinuation: !r.allowContinuation}, err
+	return projectops.Page{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Projects: items, RequestID: r.requestID}, err
 }
 
 func (r inventoryMemoryReader) ListUsers(_ context.Context, input userops.ListPageRequest) (userops.ListPage, error) {
 	items, err := decodeInventoryPage[userops.Record](r.page(input.PageNumber, input.PageSize))
-	return userops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Users: items, RequestID: r.requestID, SuppressContinuation: !r.allowContinuation}, err
+	return userops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Users: items, RequestID: r.requestID}, err
 }
 
 func (r inventoryMemoryReader) ListGroups(_ context.Context, input groupops.ListPageRequest) (groupops.ListPage, error) {
 	items, err := decodeInventoryPage[groupops.Record](r.page(input.PageNumber, input.PageSize))
-	return groupops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Groups: items, RequestID: r.requestID, SuppressContinuation: !r.allowContinuation}, err
+	return groupops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Groups: items, RequestID: r.requestID}, err
 }
 
 func inventoryResourceEntries(snapshot tableaucache.InventorySnapshot, environment, site string, observedAt time.Time) ([]corecache.ResourceEntry, int, error) {

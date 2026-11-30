@@ -86,9 +86,7 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 		if err != nil {
 			return datasourceops.ListOutput{}, inventoryRefreshError("datasource.list", input.Environment, input.Site, err)
 		}
-		reader := inventory.memoryReader()
-		reader.allowContinuation = true
-		output, err := datasourceops.List(ctx, reader, input)
+		output, err := datasourceops.List(ctx, inventory.memoryReader(), input)
 		if err != nil {
 			return output, err
 		}
@@ -100,7 +98,6 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 		} else {
 			output.Source = liveInventorySource(observedAt, inventory.published.GenerationID)
 		}
-		output.RequestID = finalRequestID(inventory.requestIDs)
 		return output, nil
 	}
 	if discovery.projects == nil {

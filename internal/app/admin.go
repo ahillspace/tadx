@@ -100,9 +100,7 @@ func (c *remoteAdminCommands) ListAdminUsers(ctx context.Context, input userops.
 		if err != nil {
 			return userops.ListOutput{}, inventoryRefreshError("user.list", input.Environment, input.Site, err)
 		}
-		reader := inventory.memoryReader()
-		reader.allowContinuation = true
-		output, err := userops.List(ctx, reader, input)
+		output, err := userops.List(ctx, inventory.memoryReader(), input)
 		if err != nil {
 			return output, err
 		}
@@ -114,7 +112,6 @@ func (c *remoteAdminCommands) ListAdminUsers(ctx context.Context, input userops.
 		} else {
 			output.Source = liveInventorySource(observedAt, inventory.published.GenerationID)
 		}
-		output.RequestID = finalRequestID(inventory.requestIDs)
 		return output, nil
 	}
 	output, err := userops.List(ctx, adminUserAdapter{Adapter: connection.adapter}, input)
@@ -264,9 +261,7 @@ func (c *remoteAdminCommands) ListAdminGroups(ctx context.Context, input groupop
 		if err != nil {
 			return groupops.ListOutput{}, inventoryRefreshError("group.list", input.Environment, input.Site, err)
 		}
-		reader := inventory.memoryReader()
-		reader.allowContinuation = true
-		output, err := groupops.List(ctx, reader, input)
+		output, err := groupops.List(ctx, inventory.memoryReader(), input)
 		if err != nil {
 			return output, err
 		}
@@ -278,7 +273,6 @@ func (c *remoteAdminCommands) ListAdminGroups(ctx context.Context, input groupop
 		} else {
 			output.Source = liveInventorySource(observedAt, inventory.published.GenerationID)
 		}
-		output.RequestID = finalRequestID(inventory.requestIDs)
 		return output, nil
 	}
 	output, err := groupops.List(ctx, adminGroupAdapter{connection.adapter}, input)

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 )
 
 // InventorySnapshot is one deterministic Tableau resource inventory.
@@ -144,8 +143,9 @@ func isInventoryScope(scope Scope) bool {
 	}
 }
 
+// Collectors hand off fresh rows to the single batch pump. CollectInventory
+// reads and sorts them after the engine joins the pump.
 type inventoryWriter struct {
-	mu   sync.Mutex
 	rows map[Scope][][]any
 }
 
@@ -156,8 +156,6 @@ func (w *inventoryWriter) WriteBatch(_ context.Context, batch Batch) error {
 	if len(batch.Columns) == 0 || batch.Columns[0].Name != "id" {
 		return fmt.Errorf("cache scope %q omitted its authoritative identity column", batch.Scope)
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	for _, row := range batch.Rows {
 		if len(row) != len(batch.Columns) {
 			return fmt.Errorf("cache scope %q returned a row with %d values for %d columns", batch.Scope, len(row), len(batch.Columns))
@@ -166,19 +164,16 @@ func (w *inventoryWriter) WriteBatch(_ context.Context, batch Batch) error {
 		if !ok || strings.TrimSpace(identity) == "" {
 			return fmt.Errorf("cache scope %q returned an invalid authoritative identity", batch.Scope)
 		}
-		w.rows[batch.Scope] = append(w.rows[batch.Scope], append([]any(nil), row...))
+		w.rows[batch.Scope] = append(w.rows[batch.Scope], row)
 	}
 	return nil
 }
 
 func (w *inventoryWriter) snapshot(scope Scope) [][]any {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	rows := make([][]any, len(w.rows[scope]))
-	for index, row := range w.rows[scope] {
-		rows[index] = append([]any(nil), row...)
+	if rows := w.rows[scope]; rows != nil {
+		return rows
 	}
-	return rows
+	return [][]any{}
 }
 
 func sortInventoryRows(rows [][]any) {

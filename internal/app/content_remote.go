@@ -142,9 +142,7 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 		if err != nil {
 			return projectops.ListOutput{}, inventoryRefreshError("project.list", input.Environment, input.Site, err)
 		}
-		reader := inventory.memoryReader()
-		reader.allowContinuation = true
-		output, err := projectops.NewList(reader).Execute(ctx, input)
+		output, err := projectops.NewList(inventory.memoryReader()).Execute(ctx, input)
 		if err != nil {
 			return output, err
 		}
@@ -156,7 +154,6 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 		} else {
 			output.Source = liveInventorySource(observedAt, inventory.published.GenerationID)
 		}
-		output.RequestID = finalRequestID(inventory.requestIDs)
 		return output, nil
 	}
 	output, err := projectops.NewList(projectListReader{connection.projects}).Execute(ctx, input)
@@ -297,9 +294,7 @@ func (c *remoteContentCommands) ListFlows(ctx context.Context, input flowops.Lis
 		if err != nil {
 			return flowops.ListOutput{}, inventoryRefreshError("flow.list", input.Environment, input.Site, err)
 		}
-		reader := inventory.memoryReader()
-		reader.allowContinuation = true
-		output, err := flowops.List(ctx, reader, input)
+		output, err := flowops.List(ctx, inventory.memoryReader(), input)
 		if err != nil {
 			return output, err
 		}
@@ -311,7 +306,6 @@ func (c *remoteContentCommands) ListFlows(ctx context.Context, input flowops.Lis
 		} else {
 			output.Source = liveInventorySource(observedAt, inventory.published.GenerationID)
 		}
-		output.RequestID = finalRequestID(inventory.requestIDs)
 		return output, nil
 	}
 	output, err := flowops.List(ctx, flowListReader{connection.flows}, input)

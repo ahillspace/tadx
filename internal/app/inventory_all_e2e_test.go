@@ -13,18 +13,28 @@ import (
 )
 
 func TestInventoryAllThroughCLI(t *testing.T) {
-	for _, kind := range []string{"workbook", "datasource", "flow", "project", "user", "group"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, test := range []struct {
+		kind  string
+		total int
+	}{
+		{"workbook", 205}, {"datasource", 205}, {"flow", 205},
+		{"project", 205}, {"user", 205}, {"group", 205}, {"group", 0},
+	} {
+		kind := test.kind
+		t.Run(fmt.Sprintf("%s-%d", kind, test.total), func(t *testing.T) {
 			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/auth/signin") {
 					_, _ = io.WriteString(w, `{"credentials":{"token":"test-session-token","site":{"id":"site-1"},"user":{"id":"user-1"}}}`)
 					return
 				}
 				resource := kind
-				total := 205
+				total := test.total
 				if strings.HasSuffix(r.URL.Path, "/projects") && kind != "project" {
 					resource = "project"
 					total = 1
+				}
+				if resource == kind {
+					w.Header().Set("X-Tableau-Request-Id", kind+"-request")
 				}
 				size, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
 				if size == 0 {
@@ -53,8 +63,11 @@ func TestInventoryAllThroughCLI(t *testing.T) {
 				}
 				var out strings.Builder
 				exit := app.Run(context.Background(), args, &out, options)
-				if exit != 0 || !strings.Contains(out.String(), "returned: 205") || !strings.Contains(out.String(), "more_available: false") || strings.Contains(out.String(), "next_cursor") {
+				if exit != 0 || !strings.Contains(out.String(), fmt.Sprintf("returned: %d", test.total)) || !strings.Contains(out.String(), "more_available: false") || strings.Contains(out.String(), "next_cursor") {
 					t.Fatalf("args=%v exit=%d output=%s", args, exit, out.String())
+				}
+				if !cached && !strings.Contains(out.String(), "tableau_request_id: "+kind+"-request") {
+					t.Fatalf("args=%v missing inventory request ID", args)
 				}
 			}
 		})
