@@ -70,6 +70,9 @@ The following aliases are supported by the CLI command tree.
 | `remove` | `rm` | Remove action. |
 | `schema` | `sch` | Schema action. |
 | `search` | `sea` | Search action. |
+| `set-column-caption` | `scc` | Set a work-copy column caption. |
+| `set-column-role` | `scr` | Set a work-copy column role. |
+| `set-column-type` | `sct` | Set a work-copy column type. |
 | `set-default` | `sdf` | Set-default action. |
 | `status` | `st` | Status action. |
 | `uninstall` | `uni` | Uninstall action. |

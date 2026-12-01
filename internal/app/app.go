@@ -17,6 +17,7 @@ import (
 	authops "github.com/ahillspace/tadx/actions/auth"
 	capabilityget "github.com/ahillspace/tadx/actions/capability/get"
 	capabilitylist "github.com/ahillspace/tadx/actions/capability/list"
+	ds "github.com/ahillspace/tadx/actions/datasource"
 	lastaction "github.com/ahillspace/tadx/actions/last"
 	sessionoverview "github.com/ahillspace/tadx/actions/session/overview"
 	workbookops "github.com/ahillspace/tadx/actions/workbook"
@@ -48,6 +49,7 @@ import (
 // Options contains process-level discovery settings.
 type Options struct {
 	managedPolicy managedPolicySource
+	tdsSave       ds.TDSSaveProvider
 	ConfigPath    string
 	HTTPClient    *http.Client
 	PATStore      coreauth.PATStore
@@ -57,6 +59,8 @@ type Options struct {
 	UserHomeDir   func() (string, error)
 	Stderr        io.Writer
 	JobDirectory  string
+	// TDSQualification exposes documented TDS operations for live verification in a qualification build.
+	TDSQualification bool
 	// PublicationWorkers enables detached workers for native publish and pull.
 	// The executable enables it; embedders may run actions inline.
 	PublicationWorkers   bool
@@ -68,6 +72,14 @@ type Options struct {
 
 // Run wires and runs the CLI, renders structured output, and returns an AXI exit code.
 func Run(ctx context.Context, args []string, stdout io.Writer, options Options) (exitCode int) {
+	definitions := capability.All()
+	if options.TDSQualification {
+		enableTDSQualificationCommands(definitions)
+	}
+	return run(ctx, args, stdout, options, definitions)
+}
+
+func run(ctx context.Context, args []string, stdout io.Writer, options Options, definitions []capability.Definition) (exitCode int) {
 	if len(args) > 0 && args[0] == "__publication-worker" {
 		if len(args) != 3 {
 			return 2
@@ -75,7 +87,6 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		return runPublicationWorker(context.Background(), args[1], args[2], options)
 	}
 	ctx = ensurePublicationScopes(ctx)
-	definitions := capability.All()
 	renderOptions := &cli.RenderOptions{HintConfig: func() string { return options.ConfigPath }}
 	renderOptions.JSON = hasJSONFlag(args)
 	runtime, err := newRuntime(options)
@@ -83,7 +94,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		return renderError(stdout, err, renderOptions)
 	}
 	defer runtime.Close()
-	source := registrySource{runtime: runtime}
+	source := registrySource{runtime: runtime, definitions: definitions}
 	capture := newLastCapture(runtime)
 	capture.hintConfig = func() string { return hintConfigPath(renderOptions) }
 	defer func() {
@@ -127,6 +138,8 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	}
 	workspaceCommands := newWorkspaceCommands(runtime)
 	remoteContent := newRemoteContentCommands(runtime)
+	remoteContent.tdsDefinitions = definitions
+	remoteContent.saveProvider = options.tdsSave
 	remoteAdmin := newRemoteAdminCommands(runtime)
 	pulseActions := newPulseCommands(runtime)
 	credentialStore := authCredentialStore{runtime: runtime}
@@ -904,11 +917,15 @@ func (a preparedPublishAdapter) Commit(ctx context.Context) (workbookops.Publish
 
 func (a preparedPublishAdapter) Close() error { return a.prepared.Close() }
 
-type registrySource struct{ runtime *runtimeDependencies }
+type registrySource struct {
+	runtime     *runtimeDependencies
+	definitions []capability.Definition
+}
 
 func (s registrySource) List(_ context.Context) ([]capabilitylist.Capability, error) {
-	items := capability.AllDiscoveries()
-	for index := range items {
+	items := make([]capabilitylist.Capability, len(s.definitions))
+	for index, definition := range s.definitions {
+		items[index] = capability.FromDefinition(definition)
 		s.applyManagedDiscovery(&items[index])
 	}
 	return items, nil
@@ -922,11 +939,14 @@ func (registryMutationPolicy) IsRemoteMutation(id string) bool {
 }
 
 func (s registrySource) Get(_ context.Context, id string) (capabilityget.Capability, bool) {
-	item, ok := capability.LookupDiscovery(id)
-	if ok {
-		s.applyManagedDiscovery(&item)
+	for _, definition := range s.definitions {
+		if definition.ID == id {
+			item := capability.FromDefinition(definition)
+			s.applyManagedDiscovery(&item)
+			return item, true
+		}
 	}
-	return item, ok
+	return capabilityget.Capability{}, false
 }
 
 func registryUse(id string) string {
