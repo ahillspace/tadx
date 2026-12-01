@@ -57,7 +57,7 @@ func UpdateValidateInput(input UpdateInput) error {
 	emptyMeasure := input.MeasureField != nil && strings.TrimSpace(*input.MeasureField) == ""
 	if strings.TrimSpace(input.LUID) == "" || !hasChange || emptyName || emptyMeasure {
 		return &errs.Error{
-			ID: updateOperation + ".usage", Kind: errs.KindUsage, Operation: updateOperation, Resource: input.LUID,
+			ID: updateOperation + ".usage", Kind: errs.KindUsage, Operation: updateOperation,
 			Summary: "An exact definition ID and at least one change are required. Name and measure must be nonempty.",
 			Phase:   errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false),
 			CorrectiveAction: "Supply --id with --name, --description or --measure-field.",

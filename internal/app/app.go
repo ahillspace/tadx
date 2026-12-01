@@ -95,6 +95,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, options Options, 
 	}
 	defer runtime.Close()
 	source := registrySource{runtime: runtime, definitions: definitions}
+	pulseActions := newPulseCommands(runtime)
 	capture := newLastCapture(runtime)
 	capture.hintConfig = func() string { return hintConfigPath(renderOptions) }
 	defer func() {
@@ -102,6 +103,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, options Options, 
 		if capture.value != nil && !capture.renderError && capture.operation != "last" {
 			if configuration, err := config.Load(runtime.configPath); err == nil {
 				warnings := configuration.ConfigurationWarnings()
+				if a := pulseActions.updateAdmission; a != nil {
+					a.protectWarnings(warnings)
+				}
 				metadata = configurationMetadata(warnings, renderOptions.Full, hintConfigPath(renderOptions))
 				capture.metadata = configurationMetadata(warnings, true, hintConfigPath(renderOptions))
 			}
@@ -132,6 +136,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, options Options, 
 		}
 	}()
 	fail := func(err error, opts *cli.RenderOptions) int {
+		if capture.operation == pulseUpdateOperation && pulseActions.updateAdmission == nil {
+			err = pulseUpdateBeforeAuthentication(err)
+		}
 		capture.value = err
 		capture.renderError = true
 		return errs.ExitCode(err)
@@ -141,7 +148,6 @@ func run(ctx context.Context, args []string, stdout io.Writer, options Options, 
 	remoteContent.tdsDefinitions = definitions
 	remoteContent.saveProvider = options.tdsSave
 	remoteAdmin := newRemoteAdminCommands(runtime)
-	pulseActions := newPulseCommands(runtime)
 	credentialStore := authCredentialStore{runtime: runtime}
 	root := cli.NewRoot(cli.Dependencies{
 		SessionOverview:       sessionoverview.New(sessionOverviewReader{runtime: runtime}),
@@ -218,11 +224,16 @@ func run(ctx context.Context, args []string, stdout io.Writer, options Options, 
 	}
 	root.SetOut(stdout)
 	root.SetArgs(args)
+	selected, _, findErr := root.Find(args)
+	if selected != nil && selected.Annotations[cli.CapabilityAnnotation] == pulseUpdateOperation {
+		capture.operation = pulseUpdateOperation
+		hint := renderOptions.HintConfig
+		renderOptions.HintConfig = func() string { return pulseActions.safeUpdateHint(hint) }
+	}
 	if err := cli.ValidateHelpArgs(root, args); err != nil {
 		capture.enabled = false
 		return fail(err, renderOptions)
 	}
-	selected, _, findErr := root.Find(args)
 	if selected != nil {
 		capture.operation = selected.Annotations[cli.CapabilityAnnotation]
 		if options.publicationExecution != nil && options.publicationExecution.operation != "" && capture.operation != options.publicationExecution.operation {
@@ -234,6 +245,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, options Options, 
 			capture.enabled = false
 		}
 	}
+
 	if cli.RootVersionRequested(args) {
 		capture.operation = "version.get"
 		capture.enabled = true

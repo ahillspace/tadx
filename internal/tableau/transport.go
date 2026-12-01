@@ -372,6 +372,7 @@ func (t *Transport) Do(ctx context.Context, session auth.Session, input Request)
 	if renewErr := session.Renew(ctx, sent); renewErr != nil {
 		return Response{}, fmt.Errorf("%w; signing in again failed: %w", err, renewErr)
 	}
+
 	// A response to the resend may refer to the token used on the first attempt.
 	input.Secrets = append(slices.Clone(input.Secrets), sent.Values(auth.TableauAuthHeader)...)
 	response, _, err = t.send(ctx, session, input)
@@ -384,6 +385,14 @@ func (t *Transport) Do(ctx context.Context, session auth.Session, input Request)
 func sessionRejected(status int, code string, requireCode bool) bool {
 	code = strings.TrimSpace(code)
 	return status == http.StatusUnauthorized && (code == "401002" || (!requireCode && code == ""))
+}
+
+type credentialCheckKey struct{}
+
+// WithCredentialCheck revalidates operation data at each authenticated dispatch,
+// including a resend after session renewal and a fallback read.
+func WithCredentialCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, credentialCheckKey{}, check)
 }
 
 type submissionCheckKey struct{}
@@ -484,6 +493,11 @@ func (t *Transport) send(ctx context.Context, session auth.Session, input Reques
 		once := *client
 		once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client = &once
+	}
+	if check, ok := ctx.Value(credentialCheckKey{}).(func() error); ok && session != nil {
+		if err := check(); err != nil {
+			return Response{}, nil, err
+		}
 	}
 	if check, ok := ctx.Value(submissionCheckKey{}).(func(context.Context) error); ok && !retrySafe(input.Method, input.Operation) {
 		if err := check(ctx); err != nil {

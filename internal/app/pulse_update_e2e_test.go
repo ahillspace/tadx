@@ -210,3 +210,183 @@ func TestPulseDefinitionUpdateThroughCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestPulseUpdateProtectsCredentialsBeforeRetention(t *testing.T) {
+	const pat = "synthetic-fixture-marker"
+	const session = "synthetic-session-marker"
+	const renewed = "synthetic-renewed-marker"
+	for _, scenario := range []string{
+		"old description", "nested key", "nested value", "escaped provider key", "input name", "id", "field identity", "readback",
+		"validation id", "unexpected argument", "invalid environment", "config path", "configuration warning", "unknown flag", "help argument",
+		"renewed read", "renewed resend", "retired token", "renewed id",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			var signins, reads, writes int
+			id := "def"
+			name := "Revised"
+			if scenario == "id" || scenario == "validation id" {
+				id = pat
+			}
+			if scenario == "input name" {
+				name = "prefix " + pat
+			}
+			if scenario == "renewed id" {
+				id = renewed
+			}
+			if scenario == "renewed resend" {
+				name = renewed
+			}
+			srv := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/auth/signin"):
+					signins++
+					token := session
+					if signins > 1 {
+						token = renewed
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"credentials": map[string]any{"token": token, "site": map[string]string{"id": "site-1"}, "user": map[string]string{"id": "user-1"}}})
+				case strings.Contains(r.URL.Path, "/datasources/ds"):
+					_, _ = io.WriteString(w, `<tsResponse><datasource id="ds" name="Orders"><project id="p" name="Test"/></datasource></tsResponse>`)
+				case strings.Contains(r.URL.Path, "read-metadata"):
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"fieldName": session, "fieldCaption": "Net", "fieldRole": "MEASURE", "dataType": "STRING"}, {"fieldName": "Date", "fieldRole": "DIMENSION", "dataType": "DATE"}}})
+				case strings.HasPrefix(r.URL.Path, "/api/-/pulse/definitions/") && r.Method == "GET":
+					reads++
+					if (scenario == "renewed read" || scenario == "retired token" || scenario == "renewed id") && reads == 1 {
+						w.WriteHeader(401)
+						return
+					}
+					meta := map[string]any{"id": id, "name": "Revenue", "description": "Source"}
+					spec := map[string]any{"datasource": map[string]string{"id": "ds"}, "basic_specification": map[string]any{"measure": map[string]string{"field": "Gross", "aggregation": "AGGREGATION_SUM"}, "time_dimension": map[string]string{"field": "Date"}}}
+					switch scenario {
+					case "old description":
+						meta["description"] = "before " + pat
+					case "nested key", "escaped provider key":
+						spec[pat] = []any{}
+					case "nested value":
+						spec["future"] = []any{map[string]any{"more": "prefix " + session}}
+					case "renewed read":
+						meta["description"] = renewed
+					case "retired token":
+						meta["description"] = session
+					}
+					if writes > 0 {
+						meta["name"] = name
+						if scenario == "readback" {
+							spec[session] = true
+						}
+					}
+					response := map[string]any{"definition": map[string]any{"metadata": meta, "specification": spec}}
+					if scenario == "escaped provider key" {
+						data, err := json.Marshal(response)
+						if err != nil {
+							t.Error("could not encode fixture")
+							return
+						}
+						_, _ = io.WriteString(w, strings.ReplaceAll(string(data), pat, `\u0073`+pat[1:]))
+						return
+					}
+					_ = json.NewEncoder(w).Encode(response)
+				case strings.HasPrefix(r.URL.Path, "/api/-/pulse/definitions/") && r.Method == "PATCH":
+					writes++
+					if scenario == "renewed resend" && writes == 1 {
+						w.WriteHeader(401)
+						_, _ = io.WriteString(w, `{"error":{"code":"401002","summary":"Rejected"}}`)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"definition": map[string]any{"metadata": map[string]string{"id": id}}})
+				default:
+					t.Error("unexpected fixture route")
+					w.WriteHeader(404)
+				}
+			}))
+			defer srv.Close()
+			p := filepath.Join(t.TempDir(), "config.yaml")
+			if scenario == "config path" {
+				p = filepath.Join(filepath.Dir(p), pat+".yaml")
+			}
+			if err := os.WriteFile(p, []byte(fmt.Sprintf("version: 1\nenvironments:\n  test:\n    url: %s\n    site_content_url: test\n    auth:\n      type: pat\n      pat_name_env: TEST_UPDATE_PAT_NAME\n      pat_secret_env: TEST_UPDATE_PAT_SECRET\n", srv.URL)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TEST_UPDATE_PAT_NAME", "synthetic-name-marker")
+			t.Setenv("TEST_UPDATE_PAT_SECRET", pat)
+			opts := withSiteMutationConsent(t, Options{ConfigPath: p, HTTPClient: srv.Client(), managedPolicy: fixtureManagedPolicy{state: managedpolicy.StateActive, remote: true, allowed: map[string]bool{"pulse.definition.update": true, "last": true}}}, true)
+			if scenario == "configuration warning" {
+				f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.WriteString("\n" + pat + ": ignored\nbenign_config_warning: ignored\n")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := "test"
+			if scenario == "invalid environment" {
+				env = pat
+			}
+			args := []string{"pulse", "definition", "update", "--environment", env, "--id", id, "--json"}
+			switch scenario {
+			case "old description":
+				args = append(args, "--description=", "--preview")
+			case "field identity":
+				args = append(args, "--measure-field", "Net")
+			case "validation id":
+				args = append(args, "--name=")
+			case "unexpected argument":
+				args = append(args, "--name", name, pat)
+			case "help argument":
+				args = append(args, "--help", pat)
+			case "unknown flag":
+				args = append(args, "--preview="+pat, "--name", name)
+			default:
+				args = append(args, "--name", name)
+			}
+			var out bytes.Buffer
+			code := Run(t.Context(), args, &out, opts)
+			saved, err := os.ReadFile(filepath.Join(filepath.Dir(p), "last-result.json"))
+			if scenario == "help argument" && os.IsNotExist(err) {
+				if strings.Contains(out.String(), pat) || writes != 0 {
+					t.Fatal("unchecked help arguments exposed or dispatch observed")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var last bytes.Buffer
+			if Run(t.Context(), []string{"last", "--full", "--json"}, &last, opts) != 0 {
+				t.Fatal("could not replay last")
+			}
+			for _, token := range []string{pat, session, renewed} {
+				if strings.Contains(out.String(), token) || bytes.Contains(saved, []byte(token)) || strings.Contains(last.String(), token) {
+					t.Fatal("credential escaped into command output or saved history")
+				}
+			}
+			if scenario == "configuration warning" {
+				if code != 0 || writes != 1 || !strings.Contains(out.String(), "benign_config_warning") || !strings.Contains(last.String(), "benign_config_warning") {
+					t.Fatal("expected successful safe warning")
+				}
+				return
+			}
+			if scenario == "renewed id" && (reads != 1 || signins != 2) {
+				t.Fatal("renewed credential reached definition URL")
+			}
+			expected := 0
+			if scenario == "readback" || scenario == "renewed resend" {
+				expected = 1
+			}
+			if writes != expected || code == 0 {
+				t.Fatalf("unsafe operation admitted: exit=%d writes=%d expected=%d", code, writes, expected)
+			}
+			if (scenario == "id" || scenario == "validation id") && reads != 0 {
+				t.Fatal("protected identity reached definition URL")
+			}
+			if scenario == "readback" && (!strings.Contains(out.String(), `"outcome":"confirmed"`) || !strings.Contains(out.String(), `"resource":"def"`)) {
+				t.Fatal("missing acknowledged safe target")
+			}
+		})
+	}
+}

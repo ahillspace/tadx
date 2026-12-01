@@ -131,6 +131,9 @@ func (c *Client) GetDefinition(ctx context.Context, luid string) (Definition, er
 		return Definition{}, protocol("pulse.definition.get", response, err, true)
 	}
 	if item.LUID != luid {
+		if response.ContainsCredential(item.LUID) {
+			return Definition{}, protocol("pulse.definition.get", response, errors.New("definition response contained a protected identity"), false)
+		}
 		return Definition{}, protocol("pulse.definition.get", response, fmt.Errorf("definition response returned LUID %q, expected %q", item.LUID, luid), true)
 	}
 	return item, nil
