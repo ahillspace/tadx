@@ -329,3 +329,45 @@ func TestLineageManagerPersistsSanitizedFailureContext(t *testing.T) {
 		t.Fatalf("failure = %#v", document.Failure)
 	}
 }
+
+func TestFilteredLineagePreviewAndWriteShareOnlyEquivalentScopes(t *testing.T) {
+	workspace := newLineageWorkspace(t)
+	pull := LineagePull{
+		Workspace: workspace, Metadata: LineageMetadata{ResourceKind: "workbook", Name: "Book", TableauID: "wb", MetadataID: "meta", SourceServerOrigin: "https://tableau.example.com", SourceSiteLUID: "site", SourceEnvironment: "test"},
+		Lineage: LineageDocument{Complete: true, Depth: 1, Direction: "downstream", Nodes: []LineageNode{{MetadataID: "meta", Kind: "workbook", RESTLUID: "wb"}}},
+	}
+	write := func() string {
+		t.Helper()
+		preview, err := PreviewPull(t.Context(), PullPreview{Workspace: workspace, Kind: "lineage", ResourceKind: "workbook", Name: "Book", LUID: "wb", ServerOrigin: pull.Metadata.SourceServerOrigin, SiteLUID: "site", Lineage: pull.Lineage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pull.ExpectedPath = preview.Path
+		res, err := NewLineageManager(nil).Pull(t.Context(), pull)
+		if err != nil || res.Path != preview.Path {
+			t.Fatalf("preview %s, write %#v, error %v", preview.Path, res, err)
+		}
+		return res.Path
+	}
+	plain := write()
+	pull.Lineage.Selection = &LineageSelection{Effective: []string{"views"}, Include: []string{"views"}, Filtered: true}
+	views := write()
+	pull.Lineage.Selection.Include = []string{"views", "dashboards"}
+	pull.Lineage.Selection.Exclude = []string{"dashboards"}
+	if views == plain || write() != views {
+		t.Fatal("distinct or equivalent filters chose the wrong destination")
+	}
+	pull.Lineage.Depth = 2
+	deeper := write()
+	pull.Lineage.Direction = "both"
+	both := write()
+	pull.Lineage.Selection = &LineageSelection{Filtered: true, Effective: []string{"sheet-field-instances"}}
+	allInstances := write()
+	pull.Lineage.Selection.InstanceTypes = []string{"column-fields"}
+	if write() == allInstances {
+		t.Fatal("qualified field instances share a path with all instances")
+	}
+	if deeper == views || both == deeper || both == plain {
+		t.Fatal("direction or depth collision")
+	}
+}

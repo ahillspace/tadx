@@ -99,6 +99,9 @@ Word-like aliases use two dashes, even when the alias is short.
 
 | Canonical flag | Alias | Meaning |
 | --- | --- | --- |
+| `--exclude-type` | `--exty` | Remove a lineage result type or group. |
+| `--list-types` | `--lty` | List lineage result types and groups. |
+| `--original` | `--ori` | Select the original workbook for comparison. |
 | `--fields` | `--fds` | Include field-level lineage. |
 | `--datasource` | `--ds` | Exact datasource group or selector. |
 | `--no-wait` | `--nwt` | Return local operation status without polling. |

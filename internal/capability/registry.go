@@ -25,6 +25,7 @@ func All() []Definition {
 var canonicalRegistry = sync.OnceValue(func() []Definition {
 	source := append(slices.Clone(canonicalDefinitions), metadataDefinitions...)
 	source = append(source, datasourceEditDefinitions()...)
+	source = append(source, pulseUpdateDefinition)
 	definitions := make([]Definition, len(source))
 	batchSelectors := BatchSelectors()
 	for index, definition := range source {

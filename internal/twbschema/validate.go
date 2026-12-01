@@ -12,10 +12,10 @@ import (
 	"unicode/utf8"
 )
 
-// documentLimit and depthLimit bound the size and nesting of one document.
+// DocumentLimit and depthLimit bound the size and nesting of one document.
 // issueLimit bounds the issues one document reports.
 const (
-	documentLimit = 256 << 20
+	DocumentLimit = 256 << 20
 	depthLimit    = 1024
 	issueLimit    = 1000
 )
@@ -46,7 +46,7 @@ type frame struct {
 // Validate checks a workbook or datasource document and returns its issues in
 // document order. An error means the document could not be read as XML.
 func (s *Schema) Validate(ctx context.Context, doc []byte) (Result, error) {
-	if len(doc) > documentLimit {
+	if len(doc) > DocumentLimit {
 		return Result{}, errors.New("document exceeds the 256 MiB bound")
 	}
 	v := &validation{lines: lineCounter{doc: doc, line: 1}, flags: map[string]bool{}, unkept: map[string]int{}}

@@ -64,6 +64,7 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `datasource.delete` | cli | ship | ready | implemented | `tadx content datasource delete` |
 | `datasource.delete-column` | cli | ship | blocked | implemented-gated | None |
 | `datasource.elements` | cli | ship | blocked | implemented-gated | None |
+| `datasource.impact` | cli | ship | blocked | implemented-gated | None |
 | `datasource.inspect` | cli | ship | ready | implemented | `tadx content datasource inspect` |
 | `datasource.list` | cli | ship | ready | implemented | `tadx content datasource list` |
 | `datasource.move` | cli | ship | ready | implemented | `tadx content datasource move` |
@@ -121,6 +122,7 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `pulse.definition.list` | cli | ship | ready | implemented | `tadx pulse definition list` |
 | `pulse.definition.publish` | cli | ship | ready | implemented | `tadx pulse definition publish` |
 | `pulse.definition.pull` | cli | ship | ready | implemented | `tadx pulse definition pull` |
+| `pulse.definition.update` | cli | ship | ready | implemented | `tadx pulse definition update` |
 | `pulse.metric.delete` | cli | ship | ready | implemented | `tadx pulse metric delete` |
 | `pulse.metric.follow` | cli | ship | ready | implemented | `tadx pulse metric follow` |
 | `pulse.metric.followers` | cli | ship | ready | implemented | `tadx pulse metric followers` |
@@ -142,6 +144,7 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `workbook.schema` | cli | ship | ready | implemented | `tadx content workbook schema` |
 | `workbook.structure` | cli | ship | ready | implemented | `tadx content workbook structure` |
 | `workbook.update` | cli | ship | ready | implemented | `tadx content workbook update` |
+| `workbook.validate` | cli | ship | ready | implemented | `tadx content workbook validate` |
 | `workspace.artifact.delete` | cli | ship | ready | implemented | `tadx workspace artifact delete` |
 | `workspace.clean` | cli | ship | ready | implemented | `tadx workspace clean` |
 | `workspace.clone` | cli | ship | ready | implemented | `tadx workspace clone` |
@@ -1659,6 +1662,33 @@ Inspect published TDS columns and descriptions.
 - Blocker ID: provider-qualification
 - Command binding: None
 
+### `datasource.impact`
+
+Compare a work copy with its current original and identify Catalog evidence of changed field use.
+
+- Surface: tadx content datasource impact
+- Operation type: inspect
+- Owner: cli
+- Selectors: Exact work-copy LUID with a scoped checkout receipt
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact identities, operation qualification and independent scope checks
+- Artifact effect: None
+- Upstream operation: Read Data Source Elements, Read Work Copy Elements and Tableau Metadata API
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires paired source and copy reads, a verified unique TDS-to-Catalog field match and downstream sheet, calculation, dashboard and workbook evidence on an authorized site.
+- Blocker ID: provider-qualification
+- Command binding: None
+
 ### `datasource.inspect`
 
 Inspect an exact datasource and its upstream databases/files and tables; --full expands fetched descriptions.
@@ -2687,12 +2717,12 @@ Display one globally saved full result and timestamp without re-execution.
 
 ### `lineage.pull`
 
-Capture bounded content and physical lineage, including embedded datasource structure; optional --fields adds field dependencies for workbook or datasource roots.
+Save Tableau relationships for a workbook, published datasource, or flow. Filter the results by type and see which relationships Tableau could check.
 
 - Surface: tadx catalog lineage pull
 - Operation type: deliver
 - Owner: cli
-- Selectors: Resource kind plus REST LUID or exact name/project path; logical workspace; bounded direction and depth
+- Selectors: REST LUID, or kind with exact name and project path. Select result types, direction, depth, and workspace. Use --list-types offline.
 - Products and availability: Cloud / Server with Metadata API
 - Product disposition: ship
 - Evidence level: contract-verified
@@ -2704,7 +2734,7 @@ Capture bounded content and physical lineage, including embedded datasource stru
 - Supports `--preview`: Yes
 - Supports `--batch-file`: Yes
 - Raw capable: No
-- Safety and guard: Content REST and Metadata identities remain distinct; physical assets use Metadata IDs only; incomplete results are explicit; no dependency acquisition
+- Safety and guard: REST and Metadata identities stay separate. Type coverage records gaps. Filtered pulls have their own artifact location.
 - Artifact effect: Create metadata-only lineage artifact
 - Upstream operation: Focused Metadata GraphQL reads plus authoritative REST identity resolution
 - Evidence: Official Metadata guide and schema captures plus hermetic contract tests in docs/evidence/lineage-metadata-contract.md
@@ -3197,6 +3227,33 @@ Materialize one portable definition with complete metric variants, datasource re
 - Validation or blocker: Live-verified exact read; HTTP fixture verified complete portable bundle and recoverable artifact write
 - Blocker ID: None
 - Command binding: `tadx pulse definition pull`
+
+### `pulse.definition.update`
+
+Change the name, description or measure field of an existing Pulse definition and verify its saved configuration.
+
+- Surface: tadx pulse definition update
+- Operation type: change
+- Owner: cli
+- Selectors: Exact definition LUID and explicit write environment; exact field ID or unique field name on the saved datasource
+- Products and availability: Tableau Cloud / Pulse only
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Read before PATCH, preserve omitted settings, revalidate before writing and verify saved configuration by exact definition ID
+- Artifact effect: None
+- Upstream operation: GET and PATCH /api/-/pulse/definitions/{definition_id}; datasource field metadata for measure edits
+- Evidence: docs/evidence/pulse-update-contract.md
+- Validation or blocker: Documented REST contract and CLI HTTP fixtures; live update has not been qualified
+- Blocker ID: None
+- Command binding: `tadx pulse definition update`
 
 ### `pulse.metric.delete`
 
@@ -3764,6 +3821,33 @@ Update an exact workbook name, owner, or description, or preview the changes.
 - Validation or blocker: Explicit property update with preview, no-op, description drift and readback checks, preserving partial outcomes
 - Blocker ID: None
 - Command binding: `tadx content workbook update`
+
+### `workbook.validate`
+
+Check local workbook XML and report schema warnings introduced by an edit.
+
+- Surface: tadx content workbook validate
+- Operation type: inspect
+- Owner: cli
+- Selectors: --file edited.twb, optional --original original.twb and display limit
+- Products and availability: Local / all
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: No
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Read-only, bounded plain workbook XML. Both versions use the same Tableau schema.
+- Artifact effect: None
+- Upstream operation: Vendored Tableau workbook schemas
+- Evidence: internal/app/content_validate_e2e_test.go
+- Validation or blocker: CLI fixtures cover file-only checks, inherited warnings and new issues.
+- Blocker ID: None
+- Command binding: `tadx content workbook validate`
 
 ### `workspace.artifact.delete`
 

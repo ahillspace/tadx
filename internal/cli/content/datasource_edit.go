@@ -44,6 +44,7 @@ type SaveOptions struct {
 }
 type DatasourceEditor interface {
 	CheckoutDatasource(context.Context, CheckoutOptions) (any, error)
+	DatasourceImpact(context.Context, string, string, int) (any, error)
 	InspectElements(context.Context, InspectionOptions) (any, error)
 	ApplyEdits(context.Context, ApplyOptions) (any, error)
 	ValidateChanges(context.Context, EditFiles) (any, error)
@@ -139,6 +140,15 @@ func addDatasourceEditCommands(parent *cobra.Command, d Dependencies, sel comman
 		c.MarkFlagsMutuallyExclusive("id", "name")
 		c.MarkFlagsMutuallyExclusive("project", "project-id")
 		return func(ctx context.Context) (any, error) { return editor.CheckoutDatasource(ctx, in) }
+	})
+	mount(parent, "datasource.impact", "Compare a work copy with its published original and trace use of the changed fields.", func(c *cobra.Command) func(context.Context) (any, error) {
+		var env, id string
+		var limit int
+		c.Flags().IntVar(&limit, "limit", 10, "maximum displayed rows per section and field-asset pairs across fields (1-100)")
+		environmentFlag(c, &env)
+		workCopyFlag(c, &id)
+		_ = c.MarkFlagRequired("work-copy")
+		return func(ctx context.Context) (any, error) { return editor.DatasourceImpact(ctx, env, id, limit) }
 	})
 	for _, kind := range []string{"elements", "work-copy"} {
 		summary := "Inspect current TDS columns and descriptions on a published datasource."

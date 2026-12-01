@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -193,6 +194,7 @@ func (r contextReaderAt) ReadAt(data []byte, offset int64) (int, error) {
 func validateNativeXML(ctx context.Context, source io.Reader, kind string) (datasourceDefinition, error) {
 	decoder := xml.NewDecoder(&contextReader{ctx: ctx, reader: source})
 	var metadata datasourceDefinitionCollector
+	seenAttrs := make(map[xml.Name]struct{})
 	depth, roots := 0, 0
 	for {
 		token, err := decoder.Token()
@@ -203,10 +205,22 @@ func validateNativeXML(ctx context.Context, source io.Reader, kind string) (data
 			if ctx.Err() != nil {
 				return datasourceDefinition{}, ctx.Err()
 			}
-			return datasourceDefinition{}, errors.New("native definition contains invalid XML")
+			line, _ := decoder.InputPos()
+			return datasourceDefinition{}, fmt.Errorf("native definition contains invalid XML on line %d", line)
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
+			// encoding/xml accepts duplicate attributes, which XML forbids.
+			if len(token.Attr) > 1 {
+				clear(seenAttrs)
+				for _, a := range token.Attr {
+					if _, duplicate := seenAttrs[a.Name]; duplicate {
+						line, _ := decoder.InputPos()
+						return datasourceDefinition{}, fmt.Errorf("native definition repeats an XML attribute on line %d", line)
+					}
+					seenAttrs[a.Name] = struct{}{}
+				}
+			}
 			if depth == 0 {
 				roots++
 				if token.Name.Local != kind {
@@ -286,4 +300,27 @@ func primaryPackageEntry(archive *zip.Reader, kind string) (*zip.File, error) {
 		}
 	}
 	return selected, nil
+}
+
+// ReadWorkbookXML reads and validates one bounded plain TWB snapshot for a
+// local schema comparison. Both checks operate on exactly the bytes returned.
+func ReadWorkbookXML(ctx context.Context, path string, limit int64) ([]byte, error) {
+	if !strings.EqualFold(filepath.Ext(path), ".twb") {
+		return nil, errors.New("select a plain .twb file")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	doc, err := readBoundedFile(path, limit)
+	if err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			return nil, fmt.Errorf("read workbook %q: %w", filepath.Base(path), pathErr.Err)
+		}
+		return nil, err
+	}
+	if _, err := validateNativeXML(ctx, bytes.NewReader(doc), "workbook"); err != nil {
+		return nil, err
+	}
+	return doc, nil
 }

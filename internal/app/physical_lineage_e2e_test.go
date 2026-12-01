@@ -3,15 +3,87 @@ package app_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ahillspace/tadx/internal/app"
 	"github.com/ahillspace/tadx/internal/artifact"
+	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/vektah/gqlparser/v2/parser"
 )
+
+// Serve the selected GraphQL properties from a small in-memory fixture.
+// Missing connections are checked empty; a supplied nil models an unreadable connection.
+func writeTypedNeighbors(t *testing.T, w http.ResponseWriter, query string, node map[string]any, relations map[string]any) bool {
+	t.Helper()
+	if !strings.Contains(query, "query LineageNeighbors") {
+		return false
+	}
+	doc, err := parser.ParseQuery(&ast.Source{Input: query})
+	if err != nil {
+		t.Error(err)
+		http.Error(w, "invalid query", 400)
+		return true
+	}
+	anchor := doc.Operations[0].SelectionSet[0].(*ast.Field)
+	out := maps.Clone(node)
+	for _, selection := range anchor.SelectionSet {
+		nodes := selection.(*ast.Field)
+		if nodes.Name != "nodes" {
+			continue
+		}
+		for _, member := range nodes.SelectionSet {
+			field := member.(*ast.Field)
+			if len(field.SelectionSet) == 0 {
+				continue
+			}
+			v, exists := relations[field.Name]
+			if !exists && strings.HasSuffix(field.Name, "Connection") {
+				v = lineageFixturePage()
+			}
+			out[field.Alias] = v
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	err = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"anchor": lineageFixturePage(out)}})
+	if err != nil {
+		t.Error(err)
+	}
+	return true
+}
+
+func lineageFixturePage(nodes ...map[string]any) map[string]any {
+	if nodes == nil {
+		nodes = []map[string]any{}
+	}
+	return map[string]any{"totalCount": len(nodes), "nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false}}
+}
+
+func TestLineageListsTypesWithoutAConfiguredSite(t *testing.T) {
+	var out strings.Builder
+	opts := app.Options{ConfigPath: filepath.Join(t.TempDir(), "absent.yaml")}
+	code := app.Run(t.Context(), []string{"catalog", "lineage", "pull", "--list-types", "--json"}, &out, opts)
+	var list struct {
+		Types []struct {
+			Name    string
+			Members []string
+		}
+	}
+	if err := json.Unmarshal([]byte(out.String()), &list); err != nil || code != 0 {
+		t.Fatalf("offline type list exit %d: %s", code, out.String())
+	}
+	for _, item := range list.Types {
+		if item.Name == "artifacts" && slices.Equal(item.Members, []string{"flows", "published-datasources", "workbooks"}) {
+			return
+		}
+	}
+	t.Fatal("offline list is missing the three artifact kinds")
+}
 
 func TestLineageInvalidInputPrecedesWorkspaceSetup(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing-config.yaml")
@@ -19,6 +91,7 @@ func TestLineageInvalidInputPrecedesWorkspaceSetup(t *testing.T) {
 		name string
 		args []string
 	}{
+		{"unknown type", []string{"--id", "item-1", "--type", "spreadsheets"}},
 		{"kind", []string{"--kind", "sheet", "--id", "item-1"}},
 		{"direction", []string{"--kind", "flow", "--id", "item-1", "--direction", "sideways"}},
 		{"depth", []string{"--kind", "flow", "--id", "item-1", "--depth", "4"}},
@@ -53,25 +126,25 @@ func TestDatasourceFieldLineageRoundTripsThroughCLIAndArtifact(t *testing.T) {
 			return
 		}
 		var body struct {
-			Query string `json:"query"`
+			Query     string
+			Variables struct{ ID string }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode lineage query: %v", err)
-			http.Error(w, "bad request", http.StatusBadRequest)
+			t.Error(err)
 			return
 		}
-		root := map[string]any{"id": "ds-meta", "luid": "ds-1", "name": "Sales"}
-		for _, field := range []string{"upstreamDatasourcesConnection", "upstreamFlowsConnection", "upstreamDatabasesConnection", "upstreamTablesConnection"} {
-			if strings.Contains(body.Query, field) {
-				root[field] = map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
-				break
-			}
+		root := map[string]any{"__typename": "PublishedDatasource", "id": "ds-meta", "luid": "ds-1", "name": "Sales"}
+		calc := map[string]any{"__typename": "CalculatedField", "id": "calc-meta", "name": "Margin", "fullyQualifiedName": "[calc]"}
+		amount := map[string]any{"__typename": "ColumnField", "id": "amount-meta", "name": "Amount", "fullyQualifiedName": "[amount]"}
+		node, rels := root, map[string]any{"fieldsConnection": lineageFixturePage(calc, amount)}
+		switch body.Variables.ID {
+		case "calc-meta":
+			node, rels = calc, map[string]any{"fieldsConnection": lineageFixturePage(amount)}
+		case "amount-meta":
+			node, rels = amount, nil
 		}
-		if strings.Contains(body.Query, "fieldsConnection") {
-			root["fieldsConnection"] = map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
-				map[string]any{"__typename": "CalculatedField", "id": "calc-meta", "name": "Margin", "datasource": map[string]any{"id": "ds-meta"}, "fieldsConnection": map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{map[string]any{"id": "amount-meta", "name": "Amount", "datasource": map[string]any{"id": "ds-meta"}}}}, "upstreamColumnsConnection": map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}},
-				map[string]any{"__typename": "ColumnField", "id": "amount-meta", "name": "Amount", "datasource": map[string]any{"id": "ds-meta"}, "upstreamColumnsConnection": map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}},
-			}}
+		if writeTypedNeighbors(t, w, body.Query, node, rels) {
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"publishedDatasourcesConnection": map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{root}}}}); err != nil {
@@ -85,7 +158,7 @@ func TestDatasourceFieldLineageRoundTripsThroughCLIAndArtifact(t *testing.T) {
 	t.Setenv("PROD_PAT_SECRET", "fixture-secret")
 	options := app.Options{ConfigPath: config, HTTPClient: server.Client(), JobDirectory: t.TempDir()}
 	var out strings.Builder
-	if code := app.Run(t.Context(), []string{"catalog", "lineage", "pull", "--workspace", "fields-lineage", "--kind", "datasource", "--id", "ds-1", "--direction", "upstream", "--fields", "--full", "--json"}, &out, options); code != 0 {
+	if code := app.Run(t.Context(), []string{"catalog", "lineage", "pull", "--workspace", "fields-lineage", "--kind", "datasource", "--id", "ds-1", "--direction", "upstream", "--depth", "2", "--type", "calculations", "--fields", "--full", "--json"}, &out, options); code != 0 {
 		t.Fatalf("field lineage pull: code=%d output=%s", code, out.String())
 	}
 	var receipt struct {
@@ -229,7 +302,7 @@ func TestPhysicalFlowLineageThroughCLIAndAutomaticPull(t *testing.T) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		root := map[string]any{"id": "flow-meta", "luid": "flow-1", "name": "Daily Prep"}
+		root := map[string]any{"__typename": "Flow", "id": "flow-meta", "luid": "flow-1", "name": "Daily Prep"}
 		for _, field := range []string{"upstreamDatabasesConnection", "upstreamTablesConnection", "downstreamDatabasesConnection", "downstreamTablesConnection", "upstreamDatasourcesConnection", "upstreamLinkedFlowsConnection", "downstreamDatasourcesConnection", "downstreamLinkedFlowsConnection", "downstreamWorkbooksConnection"} {
 			if !strings.Contains(body.Query, field) {
 				continue
@@ -241,10 +314,17 @@ func TestPhysicalFlowLineageThroughCLIAndAutomaticPull(t *testing.T) {
 					kind = "table"
 				}
 				for i := 1; i <= 6; i++ {
-					nodes = append(nodes, map[string]any{"id": fmt.Sprintf("%s-meta-%d", kind, i), "name": fmt.Sprintf("Source %s %d", kind, i)})
+					typename := "File"
+					if kind == "table" {
+						typename = "DatabaseTable"
+					}
+					nodes = append(nodes, map[string]any{"__typename": typename, "id": fmt.Sprintf("%s-meta-%d", kind, i), "name": fmt.Sprintf("Source %s %d", kind, i)})
 				}
 			}
 			root[field] = map[string]any{"totalCount": len(nodes), "nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil}}
+		}
+		if writeTypedNeighbors(t, w, body.Query, root, root) {
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"flowsConnection": map[string]any{"totalCount": 1, "nodes": []any{root}, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil}}}}); err != nil {
@@ -337,44 +417,19 @@ func TestPartialFlowLineageThroughCLIAndArtifact(t *testing.T) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		root := map[string]any{"id": "flow-meta", "luid": "flow-1", "name": "Daily Prep"}
-		field := ""
-		for _, candidate := range []string{"upstreamDatasourcesConnection", "upstreamLinkedFlowsConnection", "upstreamDatabasesConnection"} {
-			if strings.Contains(body.Query, candidate) {
-				field = candidate
-				break
-			}
+		root := map[string]any{"__typename": "Flow", "id": "flow-meta", "luid": "flow-1", "name": "Daily Prep"}
+		rels := map[string]any{
+			"upstreamDatasourcesConnection": lineageFixturePage(map[string]any{"__typename": "PublishedDatasource", "id": "datasource-meta", "luid": "datasource-rest", "name": "Sales"}),
+			"upstreamDatabasesConnection":   nil,
 		}
-		if field == "upstreamDatabasesConnection" {
-			w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body.Query, "upstreamDatabasesConnection") {
 			w.Header().Set("X-Tableau-Request-Id", "partial-lineage-database-request")
-			if err := json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{
-				"message": "database relationship denied", "extensions": map[string]any{"code": "ACCESS_DENIED"},
-			}}}); err != nil {
-				t.Error(err)
-			}
+		}
+		if writeTypedNeighbors(t, w, body.Query, root, rels) {
 			return
 		}
-		if field == "upstreamDatasourcesConnection" {
-			root[field] = map[string]any{
-				"totalCount": 1,
-				"pageInfo":   map[string]any{"hasNextPage": false, "endCursor": nil},
-				"nodes":      []any{map[string]any{"id": "datasource-meta", "luid": "datasource-rest", "name": "Sales"}},
-			}
-		} else if field != "" {
-			root[field] = map[string]any{
-				"totalCount": 0,
-				"pageInfo":   map[string]any{"hasNextPage": false, "endCursor": nil},
-				"nodes":      []any{},
-			}
-		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-Tableau-Request-Id", "partial-lineage-request")
-		if err := json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"flowsConnection": map[string]any{
-			"totalCount": 1,
-			"nodes":      []any{root},
-			"pageInfo":   map[string]any{"hasNextPage": false, "endCursor": nil},
-		}}}); err != nil {
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"flowsConnection": lineageFixturePage(root)}}); err != nil {
 			t.Error(err)
 		}
 	}))
@@ -384,7 +439,7 @@ func TestPartialFlowLineageThroughCLIAndArtifact(t *testing.T) {
 	t.Setenv("PROD_PAT_NAME", "fixture-name")
 	t.Setenv("PROD_PAT_SECRET", "fixture-secret")
 	options := app.Options{ConfigPath: config, HTTPClient: server.Client()}
-	args := []string{"catalog", "lineage", "pull", "--workspace", "partial-lineage", "--kind", "flow", "--id", "flow-1", "--direction", "upstream"}
+	args := []string{"catalog", "lineage", "pull", "--workspace", "partial-lineage", "--type", "published-datasources", "--type", "databases", "--kind", "flow", "--id", "flow-1", "--direction", "upstream"}
 	compact := runGroupOneCLI(t, options, args...)
 	if !strings.Contains(compact, "complete: false") || !strings.Contains(compact, "lineage_path:") || strings.Contains(compact, "node_count:") || strings.Contains(compact, "edge_count:") {
 		t.Fatalf("partial compact lineage = %s", compact)
@@ -435,5 +490,89 @@ func TestPartialFlowLineageThroughCLIAndArtifact(t *testing.T) {
 	}
 	if mutations.Load() != 0 {
 		t.Fatalf("lineage made %d remote mutations", mutations.Load())
+	}
+}
+
+func TestLineageInfersRootAndSavesFilteredSheets(t *testing.T) {
+	base, writes := newGroupOneTableauServer(t)
+	defer base.Close()
+	root := map[string]any{"id": "flow-meta", "name": "Daily Prep", "luid": "flow-1", "__typename": "Flow"}
+	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/metadata/graphql" {
+			base.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		var q struct{ Query string }
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			t.Error(err)
+			return
+		}
+		relations := map[string]any{"downstreamSheetsConnection": lineageFixturePage(map[string]any{"id": "hidden-metadata", "name": "Unpublished sheet", "__typename": "Sheet"})}
+		if writeTypedNeighbors(t, w, q.Query, root, relations) {
+			return
+		}
+		data := map[string]any{"flowsConnection": lineageFixturePage(root)}
+		if strings.Contains(q.Query, "LineageRootByLUID") {
+			data["publishedDatasourcesConnection"] = lineageFixturePage()
+			data["workbooksConnection"] = lineageFixturePage()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": data}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	config := writePhaseOneConfigWithSite(t, server.URL, "team-site")
+	workspace := createNamedWorkspace(t, config, "views")
+	t.Setenv("PROD_PAT_NAME", "fixture-name")
+	t.Setenv("PROD_PAT_SECRET", "fixture-secret")
+	options := app.Options{ConfigPath: config, HTTPClient: server.Client(), JobDirectory: t.TempDir()}
+	run := func(flags ...string) string {
+		t.Helper()
+		var out strings.Builder
+		args := append([]string{"catalog", "lineage", "pull", "--workspace", "views", "--id", "flow-1", "--direction", "downstream", "--json"}, flags...)
+		if code := app.Run(t.Context(), args, &out, options); code != 0 {
+			t.Fatalf("exit=%d: %s", code, out.String())
+		}
+		return out.String()
+	}
+	var compact struct {
+		Matched  int
+		Matches  []artifact.LineageNode
+		Artifact struct {
+			LineagePath string `json:"lineage_path"`
+		}
+	}
+	if err := json.Unmarshal([]byte(run("--type", "views")), &compact); err != nil {
+		t.Fatal(err)
+	}
+	if compact.Matched != 1 || len(compact.Matches) != 1 || compact.Matches[0].MetadataID != "hidden-metadata" || compact.Matches[0].RESTLUID != "" {
+		t.Fatalf("filtered match = %#v", compact)
+	}
+	var full struct {
+		Resource struct{ Kind string }
+		Artifact struct {
+			LineagePath string `json:"lineage_path"`
+		}
+	}
+	if err := json.Unmarshal([]byte(run("--type", "views", "--type", "dashboards", "--exclude-type", "dashboards", "--full")), &full); err != nil {
+		t.Fatal(err)
+	}
+	if full.Artifact.LineagePath != compact.Artifact.LineagePath || full.Resource.Kind != "flow" {
+		t.Fatalf("equivalent filter selected %#v", full)
+	}
+	var graph artifact.LineageDocument
+	b, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(full.Artifact.LineagePath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &graph); err != nil {
+		t.Fatal(err)
+	}
+	if !graph.Complete || graph.Selection == nil || len(graph.Selection.Effective) != 1 || graph.Selection.Effective[0] != "views" || len(graph.Coverage) != 1 || graph.Coverage[0].Status != "observed" || len(graph.Edges) != 1 || graph.Edges[0].ProviderRelation != "downstreamSheetsConnection" {
+		t.Fatalf("filtered artifact = %#v", graph)
+	}
+	if writes.Load() != 0 {
+		t.Fatalf("unexpected mutations: %d", writes.Load())
 	}
 }

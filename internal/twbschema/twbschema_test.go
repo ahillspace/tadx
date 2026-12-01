@@ -684,3 +684,22 @@ func TestIssuePathsClipElementNames(t *testing.T) {
 		t.Fatalf("issues = %+v", issues)
 	}
 }
+
+func TestComparedWarningsRespectWorksheetAndLimits(t *testing.T) {
+	before := twbschema.Result{Issues: []twbschema.Issue{{Line: 10, Path: "worksheet A", Message: "unexpected attribute"}}}
+	after := twbschema.Result{Issues: []twbschema.Issue{{Line: 90, Path: "worksheet A", Message: "unexpected attribute"}, {Line: 110, Path: "worksheet B", Message: "unexpected attribute"}}}
+	got := twbschema.CompareIssues(after, before)
+	if len(got) != 1 || got[0].Path != "worksheet B" || got[0].Uncertain {
+		t.Fatalf("new warning = %#v", got)
+	}
+	after.Issues = after.Issues[1:]
+	got = twbschema.CompareIssues(after, before)
+	if len(got) != 1 || !got[0].Uncertain {
+		t.Fatalf("possible move = %#v", got)
+	}
+	before = twbschema.Result{Omitted: 1}
+	got = twbschema.CompareIssues(after, before)
+	if len(got) != 1 || !got[0].Uncertain {
+		t.Fatalf("truncated baseline = %#v", got)
+	}
+}

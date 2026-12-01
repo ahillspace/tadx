@@ -140,7 +140,24 @@ Error rendering retains both caller-facing and physical root context while prese
 
 Datasource and flow pulls have their own contracts in [`datasource/pull.go`](../../actions/datasource/pull.go) and [`flow/pull.go`](../../actions/flow/pull.go).
 Standalone [`lineage.Execute`](../../actions/lineage/pull/action.go) resolves its REST root, captures the requested bounded graph, and saves confirmed partial evidence when capture fails.
-Its artifact is metadata-only; it does not download a native workbook, datasource, or flow.
+The lineage artifact contains metadata only.
+A standalone pull accepts an exact ID across the three root types and can filter related items by type.
+The saved graph identifies matching items, the links that reach them, and the coverage for each requested type.
+Automatic pulls keep their existing asset scope.
+See the [lineage contract](../evidence/lineage-metadata-contract.md).
+
+`content workbook validate` reads a local TWB.
+With an original it checks both versions against the same Tableau rules and reports changed warnings at their location in the edit.
+A warning that may have moved between sections is marked uncertain.
+With only one file the result covers its XML and workbook root.
+
+`content datasource impact` compares the current work copy with its published original and follows Catalog links from the fields that differ.
+It distinguishes confirmed field use, source connections, and unknown usage.
+It is available in the TDS qualification build.
+See the [work-copy evidence](../evidence/tds-edit-contract.md).
+
+`pulse definition update` changes the name, description, or basic measure on the existing definition ID and verifies the saved configuration.
+See the [Pulse update contract](../evidence/pulse-update-contract.md).
 
 ## Native publication
 

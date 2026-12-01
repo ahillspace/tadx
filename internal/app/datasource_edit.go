@@ -16,7 +16,6 @@ import (
 	"github.com/ahillspace/tadx/internal/identity"
 	"github.com/ahillspace/tadx/internal/operationrun"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
-	"github.com/ahillspace/tadx/internal/tableau"
 	"github.com/ahillspace/tadx/internal/value"
 )
 
@@ -28,7 +27,7 @@ func enableTDSQualificationCommands(definitions []capability.Definition) {
 			continue
 		}
 		switch verb {
-		case "checkout", "elements", "work-copy", "set-field-description", "remove-field-description", "set-table-description", "remove-table-description", "set-column-caption", "set-column-role", "set-column-type", "apply-changes", "add-tag", "remove-tag":
+		case "checkout", "elements", "work-copy", "impact", "set-field-description", "remove-field-description", "set-table-description", "remove-table-description", "set-column-caption", "set-column-role", "set-column-type", "apply-changes", "add-tag", "remove-tag":
 			d.CommandPath = []string{"content", "datasource", verb}
 			d.Implementation = capability.ImplementationImplemented
 		default:
@@ -184,28 +183,6 @@ func (c *remoteContentCommands) attemptOutput() io.Writer {
 	return os.Stderr
 }
 
-// An ordered edit or a slow checkout can outlive its initial consent check.
-// Bind every dispatch to the environment selected for this command.
-func (c *remoteContentCommands) tdsWriteContext(ctx context.Context, operation string, env config.Environment, preview bool) context.Context {
-	if preview {
-		return ctx
-	}
-	return tableau.WithSubmissionCheck(ctx, func(ctx context.Context) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		cfg, err := config.Load(c.runtime.configPath)
-		if err == nil {
-			var enabled value.MutationSetting
-			enabled, err = siteMutationSetting(cfg, env)
-			if err == nil && enabled.Enabled {
-				return nil
-			}
-		}
-		return &errs.Error{ID: "mutation.disabled", Operation: operation, Environment: env.Alias, Site: env.SiteContentURL, Kind: errs.KindOperation, Summary: "Site consent could not be confirmed at submission.", Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Retryable: new(false), Cause: err, CorrectiveAction: commandhint.Environment(env.Alias, "mutation", "status")}
-	})
-}
-
 func (c *remoteContentCommands) CheckoutDatasource(ctx context.Context, in contentcli.CheckoutOptions) (any, error) {
 	input := ds.CheckoutInput{Environment: in.Environment, Selector: identity.Selector{LUID: identity.LUID(in.ID), Name: in.Name, ProjectLUID: identity.LUID(in.ProjectID), ProjectPath: in.Project}, AcknowledgeUnknown: in.Acknowledge, AttemptOutput: c.attemptOutput()}
 	if err := ds.ValidateCheckoutInput(input); err != nil {
@@ -234,7 +211,7 @@ func (c *remoteContentCommands) CheckoutDatasource(ctx context.Context, in conte
 			ds.SourceRevisionReader
 		}{resolver, revisions}
 	}
-	ctx = c.tdsWriteContext(ctx, "datasource.checkout", conn.environment, in.Preview)
+	ctx = c.runtime.mutationWriteContext(ctx, "datasource.checkout", conn.environment, in.Preview)
 	out, err := ds.Checkout(ctx, resolver, conn.tds, conn.journal, input, in.Preview)
 	if err != nil || root == "" || out.WorkCopyLUID == "" {
 		return out, err
@@ -444,7 +421,7 @@ func (c *remoteContentCommands) ApplyEdits(ctx context.Context, in contentcli.Ap
 		}
 		defer func() { resultErr = errors.Join(resultErr, release()) }()
 	}
-	ctx = c.tdsWriteContext(ctx, op, conn.environment, in.Preview)
+	ctx = c.runtime.mutationWriteContext(ctx, op, conn.environment, in.Preview)
 	return ds.Edit(ctx, conn.tds, target, conn.environment.Alias, doc.Changes, in.Preview, in.ExpectPreview)
 }
 
@@ -483,7 +460,7 @@ func (c *remoteContentCommands) SaveCopy(ctx context.Context, in contentcli.Save
 		}
 	}
 	input.Scope, input.Environment = conn.scope, conn.environment.Alias
-	ctx = c.tdsWriteContext(ctx, "datasource.save."+in.Mode, conn.environment, in.Preview)
+	ctx = c.runtime.mutationWriteContext(ctx, "datasource.save."+in.Mode, conn.environment, in.Preview)
 	return ds.SaveWorkCopy(ctx, c.saveProvider, conn.journal, input, in.Preview)
 }
 func (c *remoteContentCommands) ChangeTag(ctx context.Context, in ds.TagInput, preview bool) (ds.TagOutput, error) {
@@ -502,6 +479,6 @@ func (c *remoteContentCommands) ChangeTag(ctx context.Context, in ds.TagInput, p
 	if in.Add {
 		op = "datasource.add-tag"
 	}
-	ctx = c.tdsWriteContext(ctx, op, conn.environment, preview)
+	ctx = c.runtime.mutationWriteContext(ctx, op, conn.environment, preview)
 	return ds.ChangeDatasourceTag(ctx, conn.tds, in, preview)
 }

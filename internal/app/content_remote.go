@@ -28,8 +28,10 @@ import (
 	resourceworkbook "github.com/ahillspace/tadx/internal/resources/workbook"
 	tableaucache "github.com/ahillspace/tadx/internal/tableau/cache"
 	tableauflow "github.com/ahillspace/tadx/internal/tableau/flow"
+	tableaumetadata "github.com/ahillspace/tadx/internal/tableau/metadata"
 	"github.com/ahillspace/tadx/internal/tableau/metadataassets"
 	tableauproject "github.com/ahillspace/tadx/internal/tableau/project"
+	"github.com/ahillspace/tadx/internal/value"
 	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
 
@@ -54,6 +56,7 @@ func (c *remoteContentCommands) dependencies() *contentcli.Dependencies {
 		DatasourceEditor: c, DatasourceEditBlocker: c.tdsBlocker,
 		WorkbookLister: c, WorkbookInspector: c, WorkbookSchema: c, WorkbookDeleter: c, WorkbookMover: c, WorkbookUpdater: c,
 		DatasourceLister: c, DatasourceInspector: c, DatasourceSchema: c, DatasourcePuller: c, DatasourcePublisher: c, DatasourceDeleter: c, DatasourceMover: c, DatasourceUpdater: c,
+		WorkbookValidator: structureService{},
 		WorkbookStructure: structure.New(structure.Workbook, structureService{}), DatasourceStructure: structure.New(structure.Datasource, structureService{}),
 		ProjectLister: c, ProjectInspector: c, ProjectCreator: c, ProjectUpdater: c, ProjectDeleter: c, ProjectMover: c,
 		FlowLister: c, FlowInspector: c, FlowPuller: c, FlowPublisher: c, FlowMover: c, FlowDeleter: c, FlowUpdater: c,
@@ -72,6 +75,7 @@ type remoteConnection struct {
 	flows             *resourceflow.Adapter
 	flowChanges       *resourceflow.MutationAdapter
 	lineage           *resourcelineage.Adapter
+	metadata          *tableaumetadata.Client
 	workbooks         *resourceworkbook.Adapter
 	datasources       *resourcedatasource.Adapter
 	datasourceChanges *resourcedatasource.MutationAdapter
@@ -93,14 +97,14 @@ func (c *remoteContentCommands) connect(ctx context.Context, alias string, expli
 	flowClient, datasourceClient := clients.flows, clients.datasources
 	return remoteConnection{
 		tds: datasourceClient, callerLUID: connection.session.UserLUID(),
-		metadataAssets:    clients.metadataAssets,
-		environment:       connection.environment,
-		siteLUID:          connection.session.SiteLUID(),
-		projects:          projects,
-		projectChanges:    projectClient,
-		flows:             resourceflow.NewAdapter(flowClient, paths),
-		flowChanges:       resourceflow.NewMutationAdapter(flowClient),
-		lineage:           resourcelineage.NewAdapter(clients.metadata),
+		metadataAssets: clients.metadataAssets,
+		environment:    connection.environment,
+		siteLUID:       connection.session.SiteLUID(),
+		projects:       projects,
+		projectChanges: projectClient,
+		flows:          resourceflow.NewAdapter(flowClient, paths),
+		flowChanges:    resourceflow.NewMutationAdapter(flowClient),
+		metadata:       clients.metadata, lineage: resourcelineage.NewAdapter(clients.metadata),
 		workbooks:         resourceworkbook.NewAdapterWithProjectResolver(clients.workbooks, paths),
 		datasources:       resourcedatasource.NewAdapterWithProjectResolver(datasourceClient, paths),
 		datasourceChanges: resourcedatasource.NewMutationAdapter(datasourceClient),
@@ -491,7 +495,7 @@ func (c *remoteContentCommands) PullLineage(ctx context.Context, input lineagepu
 	if err != nil {
 		return lineagepull.Output{}, err
 	}
-	resolver := lineageResolver{workbooks: connection.workbooks, flows: connection.flows, datasources: connection.datasources, projects: connection.projects}
+	resolver := lineageResolver{metadata: connection.metadata, workbooks: connection.workbooks, flows: connection.flows, datasources: connection.datasources}
 	return lineagepull.Execute(ctx, resolver, lineageReader{connection.lineage}, lineageArtifactWriter{artifact.NewLineageManager(c.runtime.now)}, input)
 }
 
@@ -504,7 +508,7 @@ func (c *remoteContentCommands) PrepareLineagePull(ctx context.Context, input li
 		return input, batchinput.Target{}, err
 	}
 	resolved.Preview = true
-	resolver := lineageResolver{workbooks: connection.workbooks, flows: connection.flows, datasources: connection.datasources, projects: connection.projects}
+	resolver := lineageResolver{metadata: connection.metadata, workbooks: connection.workbooks, flows: connection.flows, datasources: connection.datasources}
 	out, err := lineagepull.Execute(ctx, resolver, lineageReader{connection.lineage}, lineageArtifactWriter{artifact.NewLineageManager(c.runtime.now)}, resolved)
 	if err != nil {
 		return input, batchinput.Target{}, err
@@ -802,13 +806,20 @@ func (a flowDeleteAdapter) DeleteFlow(ctx context.Context, luid string) (flowops
 }
 
 type lineageResolver struct {
+	metadata    *tableaumetadata.Client
 	workbooks   *resourceworkbook.Adapter
 	flows       *resourceflow.Adapter
 	datasources *resourcedatasource.Adapter
-	projects    *resourceproject.Adapter
 }
 
 func (r lineageResolver) ResolveLineageResource(ctx context.Context, kind string, selector identity.Selector) (lineagepull.Resource, error) {
+	if kind == "" {
+		root, err := r.metadata.ResolveLineageRoot(ctx, string(selector.LUID))
+		if err != nil {
+			return lineagepull.Resource{}, err
+		}
+		kind = root.Kind
+	}
 	switch kind {
 	case "workbook":
 		item, err := r.workbooks.ResolveWorkbook(ctx, selector)
@@ -830,8 +841,15 @@ func (r lineageResolver) ResolveLineageResource(ctx context.Context, kind string
 type lineageReader struct{ adapter *resourcelineage.Adapter }
 
 func (r lineageReader) CaptureLineage(ctx context.Context, input lineagepull.CaptureRequest) (lineagepull.Graph, error) {
-	graph, err := r.adapter.Capture(ctx, resourcelineage.Request{Kind: input.Kind, RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth, Fields: input.Fields})
-	return lineagepull.Graph{RootMetadataID: graph.RootMetadataID, Direction: graph.Direction, Depth: graph.Depth, Fields: graph.Fields, Complete: graph.Complete, Failure: graph.Failure, Nodes: graph.Nodes, Edges: graph.Edges, Warnings: graph.Warnings, RequestIDs: graph.RequestIDs}, err
+	graph, err := r.adapter.Capture(ctx, resourcelineage.Request{Selection: input.Selection, Kind: input.Kind, RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth, Fields: input.Fields})
+	return lineagepull.Graph{MatchIDs: graph.MatchIDs, Coverage: graph.Coverage, RootMetadataID: graph.RootMetadataID, Direction: graph.Direction, Depth: graph.Depth, Fields: graph.Fields, Complete: graph.Complete, Failure: graph.Failure, Nodes: graph.Nodes, Edges: graph.Edges, Warnings: graph.Warnings, RequestIDs: graph.RequestIDs}, err
+}
+
+func storedLineageSelection(selection *value.LineageSelection, include, exclude []string) *artifact.LineageSelection {
+	if selection == nil {
+		return nil
+	}
+	return &artifact.LineageSelection{Include: include, Exclude: exclude, Effective: selection.Types, InstanceTypes: selection.InstanceTypes, Filtered: !selection.IsAll()}
 }
 
 type lineageArtifactWriter struct{ manager *artifact.LineageManager }
@@ -839,12 +857,31 @@ type lineageArtifactWriter struct{ manager *artifact.LineageManager }
 func (w lineageArtifactWriter) WriteLineage(ctx context.Context, input lineagepull.Artifact) (lineagepull.ArtifactResult, error) {
 	nodes := make([]artifact.LineageNode, len(input.Nodes))
 	for index, node := range input.Nodes {
-		nodes[index] = artifact.LineageNode{MetadataID: node.MetadataID, Kind: node.Kind, RESTLUID: node.RESTLUID, Name: node.Name}
+		nodes[index] = artifact.LineageNode(node)
 	}
 	edges := make([]artifact.LineageEdge, len(input.Edges))
 	for index, edge := range input.Edges {
-		edges[index] = artifact.LineageEdge{FromMetadataID: edge.FromMetadataID, ToMetadataID: edge.ToMetadataID, Relationship: edge.Relationship}
+		edges[index] = artifact.LineageEdge(edge)
 	}
-	result, err := w.manager.Pull(ctx, artifact.LineagePull{Workspace: input.Workspace, ExpectedWorkspaceID: input.ExpectedWorkspaceID, ExpectedPath: input.ExpectedPath, CountsKnown: input.CountsKnown, Overwrite: input.Overwrite, Metadata: artifact.LineageMetadata{ResourceKind: input.Resource.Kind, Name: input.Resource.Name, TableauID: input.Resource.LUID, MetadataID: input.Resource.MetadataID, ProjectPath: input.Resource.ProjectPath, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: input.Environment, SourceSite: input.Site}, Lineage: artifact.LineageDocument{Complete: input.Complete, Direction: input.Direction, Depth: input.Depth, Fields: input.Fields, Failure: artifactLineageFailure(input.Failure), Nodes: nodes, Edges: edges, Warnings: append([]string(nil), input.Warnings...)}})
+	coverage := make([]artifact.LineageTypeCoverage, len(input.Coverage))
+	for i, c := range input.Coverage {
+		coverage[i] = artifact.LineageTypeCoverage(c)
+	}
+	result, err := w.manager.Pull(ctx, artifact.LineagePull{
+		Workspace: input.Workspace, ExpectedWorkspaceID: input.ExpectedWorkspaceID, ExpectedPath: input.ExpectedPath,
+		CountsKnown: input.CountsKnown, Overwrite: input.Overwrite,
+		Metadata: artifact.LineageMetadata{
+			ResourceKind: input.Resource.Kind, Name: input.Resource.Name, ProjectPath: input.Resource.ProjectPath,
+			TableauID: input.Resource.LUID, MetadataID: input.Resource.MetadataID,
+			SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID,
+			SourceEnvironment: input.Environment, SourceSite: input.Site,
+		},
+		Lineage: artifact.LineageDocument{
+			Selection: storedLineageSelection(input.Selection, input.Types, input.ExcludeTypes),
+			Direction: input.Direction, Depth: input.Depth, Fields: input.Fields,
+			MatchIDs: input.MatchIDs, Coverage: coverage, Nodes: nodes, Edges: edges,
+			Complete: input.Complete, Failure: artifactLineageFailure(input.Failure), Warnings: input.Warnings,
+		},
+	})
 	return lineagepull.ArtifactResult{Path: result.Path, LineagePath: result.LineagePath, Fingerprint: result.Fingerprint}, err
 }

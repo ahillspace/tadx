@@ -22,6 +22,8 @@ func applyHelpValues(root *cobra.Command) {
 		switch path {
 		case "mutation set":
 			choices("enabled", "true", "false")
+		case "content workbook validate":
+			value("limit", "1..1000")
 		case "content workbook pull":
 			choices("include-extract", "true", "false")
 		case "content workbook publish":
@@ -322,8 +324,7 @@ func applyHelpRequirements(command *cobra.Command, path string) {
 		group("exactly-one", "id", "project-id", "project")
 		group("exactly-one", "parent-id", "parent", "top-level")
 	case "catalog lineage pull":
-		required("kind")
-		group("exactly-one", "id", "name")
+		group("exactly-one", "id", "name", "list-types")
 	case "catalog label list":
 		required("type", "target-id")
 	case "catalog label inspect", "catalog label delete":

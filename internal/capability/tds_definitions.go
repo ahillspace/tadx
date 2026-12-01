@@ -16,6 +16,7 @@ func datasourceEditDefinitions() []Definition {
 	}{
 		{"checkout", "Allocate a work copy and preserve checkout provenance.", "Create Work Copy", "Exact source LUID or name and project; optional new audit and template paths", live, true, true},
 		{"elements", "Inspect published TDS columns and descriptions.", "Read Data Source Elements", "Exact published LUID; exact fields and tables or a collection with --limit or --all", read, false, false},
+		{"impact", "Compare a work copy with its current original and identify Catalog evidence of changed field use.", "Read Data Source Elements, Read Work Copy Elements and Tableau Metadata API", "Exact work-copy LUID with a scoped checkout receipt", "Requires paired source and copy reads, a verified unique TDS-to-Catalog field match and downstream sheet, calculation, dashboard and workbook evidence on an authorized site.", false, false},
 		{"work-copy", "Read and export an exact work copy, compare an intent file, or recover an attempt.", "Read Work Copy Elements", "Exact copy with named or bounded collection display, changes file, or authenticated attempt selection", read, false, true},
 		{"set-field-description", "Set a field description on the work copy and verify its exact value.", "Add or Update Work Copy Elements", "Exact copy and field; nonempty description", live, true, false},
 		{"remove-field-description", "Clear a field description on the work copy and verify it is empty.", "Delete Work Copy Elements", "Exact copy and field", live, true, false},

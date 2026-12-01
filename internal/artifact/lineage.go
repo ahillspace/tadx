@@ -9,33 +9,50 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const maxStandaloneLineageMetadataBytes = 64 * 1024
 
+// LineageSelection records both the user request and the effective result types.
+type LineageSelection struct {
+	Include       []string `json:"include,omitempty"`
+	Exclude       []string `json:"exclude,omitempty"`
+	Effective     []string `json:"effective"`
+	InstanceTypes []string `json:"instance_types,omitempty"`
+	Filtered      bool     `json:"filtered"`
+}
+type LineageTypeCoverage struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+	Count  int    `json:"count"`
+}
+
 // LineageMetadata records source provenance for a metadata-only artifact.
 type LineageMetadata struct {
-	Kind               string `json:"kind"`
-	ResourceKind       string `json:"resource_kind"`
-	Name               string `json:"name"`
-	TableauID          string `json:"tableau_id"`
-	MetadataID         string `json:"metadata_id,omitempty"`
-	ProjectPath        string `json:"project_path,omitempty"`
-	SourceServerOrigin string `json:"source_server_origin"`
-	SourceSiteLUID     string `json:"source_site_luid"`
-	SourceEnvironment  string `json:"source_environment"`
-	SourceSite         string `json:"source_site,omitempty"`
-	PulledAt           string `json:"pulled_at"`
-	Direction          string `json:"direction"`
-	Depth              int    `json:"depth"`
-	Fields             bool   `json:"fields,omitzero"`
-	Complete           bool   `json:"complete"`
-	NodeCount          *int   `json:"node_count,omitempty"`
-	EdgeCount          *int   `json:"edge_count,omitempty"`
-	LineagePath        string `json:"lineage_path"`
-	Fingerprint        string `json:"fingerprint"`
+	Selection          *LineageSelection `json:"selection,omitempty"`
+	Kind               string            `json:"kind"`
+	ResourceKind       string            `json:"resource_kind"`
+	Name               string            `json:"name"`
+	TableauID          string            `json:"tableau_id"`
+	MetadataID         string            `json:"metadata_id,omitempty"`
+	ProjectPath        string            `json:"project_path,omitempty"`
+	SourceServerOrigin string            `json:"source_server_origin"`
+	SourceSiteLUID     string            `json:"source_site_luid"`
+	SourceEnvironment  string            `json:"source_environment"`
+	SourceSite         string            `json:"source_site,omitempty"`
+	PulledAt           string            `json:"pulled_at"`
+	Direction          string            `json:"direction"`
+	Depth              int               `json:"depth"`
+	Fields             bool              `json:"fields,omitzero"`
+	Complete           bool              `json:"complete"`
+	NodeCount          *int              `json:"node_count,omitempty"`
+	EdgeCount          *int              `json:"edge_count,omitempty"`
+	LineagePath        string            `json:"lineage_path"`
+	Fingerprint        string            `json:"fingerprint"`
 }
 
 // LineagePull describes one metadata-only lineage snapshot.
@@ -110,7 +127,7 @@ func (m *LineageManager) Pull(ctx context.Context, input LineagePull) (_ Lineage
 	if err != nil {
 		return LineagePullResult{}, err
 	}
-	target := filepath.Join(root, lineageIdentityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.ResourceKind, input.Metadata.TableauID))
+	target := filepath.Join(root, scopedLineageComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.ResourceKind, input.Metadata.TableauID, input.Lineage))
 	if err := requirePullDestination(workspace, target, input.ExpectedPath); err != nil {
 		return LineagePullResult{}, err
 	}
@@ -133,6 +150,7 @@ func (m *LineageManager) Pull(ctx context.Context, input LineagePull) (_ Lineage
 	fingerprintValue := fingerprint(lineageData)
 	metadata := input.Metadata
 	metadata.Kind = "lineage"
+	metadata.Selection = input.Lineage.Selection
 	metadata.PulledAt = m.now().UTC().Format(time.RFC3339Nano)
 	metadata.Direction = input.Lineage.Direction
 	metadata.Depth = input.Lineage.Depth
@@ -234,6 +252,12 @@ func protectExistingStandaloneLineage(ctx context.Context, target string, input 
 	if metadata.SourceServerOrigin != origin || metadata.SourceSiteLUID != input.Metadata.SourceSiteLUID || metadata.ResourceKind != input.Metadata.ResourceKind || metadata.TableauID != input.Metadata.TableauID {
 		return errors.New("existing lineage artifact has a different source identity")
 	}
+	existingFiltered := metadata.Selection != nil && metadata.Selection.Filtered
+	requested := input.Lineage.Selection
+	requestedFiltered := requested != nil && requested.Filtered
+	if existingFiltered != requestedFiltered || (existingFiltered && (metadata.Direction != input.Lineage.Direction || metadata.Depth != input.Lineage.Depth || !slices.Equal(metadata.Selection.Effective, requested.Effective) || !slices.Equal(metadata.Selection.InstanceTypes, requested.InstanceTypes))) {
+		return errors.New("existing lineage artifact has a different filter scope")
+	}
 	current, err := fingerprintFile(ctx, filepath.Join(target, metadata.LineagePath))
 	if err != nil {
 		return err
@@ -257,6 +281,16 @@ func readStandaloneLineageMetadata(directory string) (LineageMetadata, error) {
 		return LineageMetadata{}, errors.New("lineage artifact metadata is incomplete")
 	}
 	return metadata, nil
+}
+
+func scopedLineageComponent(name, origin, site, kind, luid string, doc LineageDocument) string {
+	if doc.Selection != nil && doc.Selection.Filtered {
+		luid += "\x00" + doc.Direction + "\x00" + strconv.Itoa(doc.Depth) + "\x00" + strings.Join(doc.Selection.Effective, "\x00")
+		if len(doc.Selection.InstanceTypes) > 0 {
+			luid += "\x00instances\x00" + strings.Join(doc.Selection.InstanceTypes, "\x00")
+		}
+	}
+	return lineageIdentityComponent(name, origin, site, kind, luid)
 }
 
 func lineageIdentityComponent(name, origin, site, kind, luid string) string {

@@ -2,7 +2,7 @@
 
 The local `datasource.validate-changes` capability checks a typed changes file without contacting Tableau.
 Standard builds gate the remote capabilities below pending provider qualification.
-Build with `-tags tds_qualification` to test checkout, reads, edits, and tags with the documented provider adapters on an authorized disposable site.
+Build with `-tags tds_qualification` to test checkout, reads, change impact, edits, and tags with the documented provider adapters on an authorized disposable site.
 Managed policy, saved exact-site consent, and Tableau authorization apply to the qualification build.
 Both save modes remain gated in this build because they need destination and dispatch guarantees.
 The wire and action fixtures use simulated responses.
@@ -57,6 +57,38 @@ The actions verify exact membership on a fresh datasource read and preserve unre
 The TDS element model exposes no field-tag property.
 Tags on Catalog upstream columns have their own asset identity and are already supported by `catalog column update`.
 [Datasource tagging](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#add_tags_to_data_source) · [Datasource tag removal](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#delete_tag_from_data_source) · [Catalog column tagging](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_metadata.htm)
+
+## Work-copy change impact
+
+In a qualification build, `tadx content datasource impact --work-copy <uuid>` uses the authenticated caller's checkout receipt to identify the original published datasource.
+It reads the current source and copy separately, and compares column captions, roles and authoring types, plus field and table descriptions.
+The report models a hypothetical replacement of the original.
+The documented work-copy publish operation creates a separate datasource.
+Existing workbook connections continue to use the original.
+The source, copy and Catalog read times appear in `--full`.
+
+The comparison retains observed differences even when another property or collection is unreadable.
+For a row visible on only one side, it makes up to 50 exact reads to distinguish a confirmed absence from missing collection data.
+An empty description and a confirmed absence are distinct observations.
+A table description is a documentation change and produces no inferred field-use links.
+
+For changed fields, the command requests a three-hop downstream graph from the shared Catalog lineage adapter.
+It matches the TDS element name to the fully qualified name among fields contained by the published source, using the existing simple-bracket normalization.
+The match requires one visible Metadata ID and a complete source field inventory.
+Display captions never supply identity.
+Visible calculations, sheets, dashboards and workbooks are counted once by Metadata ID across all changed fields.
+The full result shows one evidence path per displayed field and asset, preferring explicit references and sheet membership over a summarized downstream relationship.
+The report lists source-connected workbooks separately when the graph supplies no evidence of their use of a changed field.
+A hidden sheet can be counted by Metadata ID without a REST LUID.
+Unavailable Catalog, partial visibility, graph limits, unknown properties and unresolved field matches preserve the available evidence and return a nonzero exit.
+The bounded graph and caller permissions determine the scope of every count.
+Both output modes show up to 10 rows per section and 10 field-asset pairs by default.
+Use `--limit` to request up to 100, with omission counts for larger results.
+Flows, downstream datasource impact and Pulse definitions remain unchecked.
+[Tableau field relationships](https://help.tableau.com/current/api/metadata_api/en-us/reference/field.doc.html) · [Tableau sheet relationships](https://help.tableau.com/current/api/metadata_api/en-us/reference/sheet.doc.html)
+
+The [action fixtures](../../actions/datasource/tds_impact_test.go) and [CLI fixtures](../../internal/app/datasource_edit_impact_test.go) simulate duplicate captions, inaccessible data, exact identity matches and sheet membership.
+Production activation requires a site-backed observation that TDS element names match Catalog field identities and return the expected direct, calculated and hidden-sheet uses under both full and restricted permissions.
 
 ## Local fixture evidence
 

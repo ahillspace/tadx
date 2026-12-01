@@ -11,6 +11,7 @@ import (
 
 // PullPreview selects the same source identity and overwrite policy as acquisition.
 type PullPreview struct {
+	Lineage                                                           LineageDocument
 	Workspace, Kind, ResourceKind, Name, LUID, ServerOrigin, SiteLUID string
 	Overwrite                                                         bool
 }
@@ -57,7 +58,7 @@ func PreviewPull(ctx context.Context, input PullPreview) (_ PullPreviewResult, e
 			return PullPreviewResult{}, errors.New("unsupported lineage root kind")
 		}
 		root = filepath.Join(root, input.ResourceKind)
-		component = lineageIdentityComponent(input.Name, origin, input.SiteLUID, input.ResourceKind, input.LUID)
+		component = scopedLineageComponent(input.Name, origin, input.SiteLUID, input.ResourceKind, input.LUID, input.Lineage)
 	default:
 		return PullPreviewResult{}, errors.New("unsupported acquisition artifact kind")
 	}
@@ -106,7 +107,7 @@ func PreviewPull(ctx context.Context, input PullPreview) (_ PullPreviewResult, e
 				baseline, bundleBaseline = metadata.LocalBaselineFingerprint, metadata.BundleFingerprint
 			}
 		case "lineage":
-			err = protectExistingStandaloneLineage(ctx, target, LineagePull{Overwrite: input.Overwrite, Metadata: LineageMetadata{ResourceKind: input.ResourceKind, SourceSiteLUID: input.SiteLUID, TableauID: input.LUID}}, origin)
+			err = protectExistingStandaloneLineage(ctx, target, LineagePull{Lineage: input.Lineage, Overwrite: input.Overwrite, Metadata: LineageMetadata{ResourceKind: input.ResourceKind, SourceSiteLUID: input.SiteLUID, TableauID: input.LUID}}, origin)
 			if err == nil {
 				_, statErr := os.Lstat(target)
 				exists = statErr == nil

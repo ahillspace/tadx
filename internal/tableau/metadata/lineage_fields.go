@@ -13,8 +13,7 @@ import (
 // A field connection can contain relationships outside the captured asset scope,
 // so graph capacity does not bound its pages or aggregate transport work.
 const (
-	maxLineageFieldPages    = 100
-	maxLineageFieldRequests = 1000
+	maxLineageFieldPages = 100
 )
 
 // Field enrichment uses the captured asset graph as its scope and capacity.
@@ -93,8 +92,8 @@ func (c *Client) readLineageFields(ctx context.Context, request CaptureRequest, 
 	seenFields := make(map[string]struct{})
 	total := -1
 	for range maxLineageFieldPages {
-		if *requests >= maxLineageFieldRequests {
-			return fmt.Errorf("lineage field enrichment exceeds %d-request bound", maxLineageFieldRequests)
+		if *requests >= maxLineageRequests {
+			return fmt.Errorf("lineage field enrichment exceeds %d-request bound", maxLineageRequests)
 		}
 		*requests++
 		response, envelope, warnings, err := c.queryLineage(ctx, query, variables)
@@ -358,8 +357,8 @@ func (c *Client) walkNestedLineageFields(ctx context.Context, request CaptureReq
 		var envelope lineageEnvelope
 		var warnings []string
 		var err error
-		if *requests >= maxLineageFieldRequests {
-			return fmt.Errorf("lineage field enrichment exceeds %d-request bound", maxLineageFieldRequests)
+		if *requests >= maxLineageRequests {
+			return fmt.Errorf("lineage field enrichment exceeds %d-request bound", maxLineageRequests)
 		}
 		*requests++
 		response, envelope, warnings, err = c.queryLineage(ctx, query, variables)

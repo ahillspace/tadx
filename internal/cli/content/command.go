@@ -73,6 +73,7 @@ type Dependencies struct {
 	DatasourceDeleter     DatasourceDeleter
 	DatasourceMover       DatasourceMover
 	DatasourceUpdater     DatasourceUpdater
+	WorkbookValidator     WorkbookValidator
 	WorkbookStructure     StructureDescriber
 	DatasourceStructure   StructureDescriber
 	ProjectLister         ProjectLister
@@ -127,6 +128,9 @@ func New(deps Dependencies, selected ...string) *cobra.Command {
 	}
 	if deps.WorkbookUpdater != nil {
 		selection.Add(workbook, "workbook.update", func() *cobra.Command { return newWorkbookUpdate(deps) })
+	}
+	if deps.WorkbookValidator != nil {
+		selection.Add(workbook, "workbook.validate", func() *cobra.Command { return newWorkbookValidate(deps.WorkbookValidator, deps.Renderer) })
 	}
 	if deps.WorkbookStructure != nil {
 		selection.Add(workbook, "workbook.structure", func() *cobra.Command { return newStructure(deps.WorkbookStructure, deps.Renderer, "workbook") })

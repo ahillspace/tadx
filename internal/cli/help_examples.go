@@ -42,7 +42,7 @@ var categoryHelpExamples = []helpExampleSet{
 	}},
 	{"content workbook", "Inspect requires --id, or --name with --project or --project-id. Pull accepts --id or --name, with --project to scope names.\nPublish requires an artifact selector and a destination project.", []string{
 		"tadx content workbook list --env dev --limit 10",
-		"tadx content workbook publish --env dev --workspace dev --id <workbook-luid> --project-id <project-luid> --preview",
+		"tadx content workbook publish --file Q1.twb --project Ops --preview",
 	}},
 	{"content datasource", "Inspect requires --id, or --name with --project or --project-id. Pull requires --id, or --name with --project. Schema requires --id.\nPublish requires exactly one of --create, --overwrite, --append, or --replace.", []string{
 		"tadx content datasource list --env dev", "tadx content datasource schema --env dev --id <datasource-luid> --role measure",
@@ -53,7 +53,7 @@ var categoryHelpExamples = []helpExampleSet{
 		"tadx content datasource schema --env dev --id <datasource-luid> --field-id <field-id> --field-id <second-field-id> --descriptions",
 	}},
 	{"content workbook schema", "Inspect embedded and published fields together; --datasource narrows to one exact datasource name.", []string{
-		"tadx content workbook schema --env dev --id <workbook-luid> --descriptions --tags",
+		"tadx content workbook schema --id <luid>",
 		"tadx content workbook schema --env dev --id <workbook-luid> --datasource <datasource-name> --all",
 	}},
 	{"content flow", "Inspect requires --id, or --name with --project or --project-id. Pull requires --id, or --name with --project. Publish requires an artifact selector and a destination project.", []string{
@@ -65,7 +65,7 @@ var categoryHelpExamples = []helpExampleSet{
 		"tadx content project create --env dev --name <project-name> --parent-id <parent-project-luid> --preview",
 		"tadx content project move --project Ops/Reports --top-level --preview",
 	}},
-	{"catalog lineage", "Pull requires --kind and an exact --id or --name selector. Depth ranges from 1 to 3.", []string{
+	{"catalog lineage", "An exact --id identifies the starting item. Use --list-types for available filters. Depth ranges from 1 to 3.", []string{
 		"tadx catalog lineage pull --env dev --workspace dev --kind workbook --id <workbook-luid> --direction upstream --depth 2",
 	}},
 	{"catalog label", "List requires --type and --target-id. Inspect and delete require the attachment --id.\nUpdate requires --id, or --type and --target-id with --value. Supply at least one label change.", []string{

@@ -46,6 +46,7 @@ func TestTDSProductionQualificationStopsBeforeProviderAccess(t *testing.T) {
 		{"checkout", []string{"--id", fixtureTDSOriginal}, true},
 		{"elements", []string{"--id", fixtureTDSOriginal}, false},
 		{"work-copy", []string{"--work-copy", fixtureTDSCopy}, false},
+		{"impact", []string{"--work-copy", fixtureTDSCopy}, false},
 		{"set-field-description", []string{"--work-copy", fixtureTDSCopy, "--field", "Sales", "--description", "Sales total"}, true},
 		{"remove-field-description", []string{"--work-copy", fixtureTDSCopy, "--field", "Sales"}, true},
 		{"set-table-description", []string{"--work-copy", fixtureTDSCopy, "--table", "Sales", "--description", "Sales orders"}, true},

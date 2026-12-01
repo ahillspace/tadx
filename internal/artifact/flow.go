@@ -27,17 +27,20 @@ const (
 
 // LineageNode preserves distinct Metadata and REST identities.
 type LineageNode struct {
-	MetadataID string `json:"metadata_id"`
-	Kind       string `json:"kind"`
-	RESTLUID   string `json:"rest_luid,omitempty"`
-	Name       string `json:"name,omitempty"`
+	MetadataID         string `json:"metadata_id"`
+	TableauType        string `json:"tableau_type,omitempty"`
+	FullyQualifiedName string `json:"fully_qualified_name,omitempty"`
+	Kind               string `json:"kind"`
+	RESTLUID           string `json:"rest_luid,omitempty"`
+	Name               string `json:"name,omitempty"`
 }
 
 // LineageEdge is one factual directed relationship.
 type LineageEdge struct {
-	FromMetadataID string `json:"from_metadata_id"`
-	ToMetadataID   string `json:"to_metadata_id"`
-	Relationship   string `json:"relationship"`
+	FromMetadataID   string `json:"from_metadata_id"`
+	ToMetadataID     string `json:"to_metadata_id"`
+	Relationship     string `json:"relationship"`
+	ProviderRelation string `json:"provider_relation,omitempty"`
 }
 
 // LineageFailure records bounded, sanitized provider failure context.
@@ -51,14 +54,17 @@ type LineageFailure struct {
 
 // LineageDocument is one bounded factual graph.
 type LineageDocument struct {
-	Complete  bool            `json:"complete"`
-	Direction string          `json:"direction"`
-	Depth     int             `json:"depth"`
-	Fields    bool            `json:"fields,omitzero"`
-	Failure   *LineageFailure `json:"failure,omitempty"`
-	Nodes     []LineageNode   `json:"nodes"`
-	Edges     []LineageEdge   `json:"edges"`
-	Warnings  []string        `json:"warnings,omitempty"`
+	Selection *LineageSelection     `json:"selection,omitempty"`
+	MatchIDs  []string              `json:"matched_ids,omitempty"`
+	Coverage  []LineageTypeCoverage `json:"coverage,omitempty"`
+	Complete  bool                  `json:"complete"`
+	Direction string                `json:"direction"`
+	Depth     int                   `json:"depth"`
+	Fields    bool                  `json:"fields,omitzero"`
+	Failure   *LineageFailure       `json:"failure,omitempty"`
+	Nodes     []LineageNode         `json:"nodes"`
+	Edges     []LineageEdge         `json:"edges"`
+	Warnings  []string              `json:"warnings,omitempty"`
 }
 
 // FlowMetadata is persisted source provenance for one native flow.

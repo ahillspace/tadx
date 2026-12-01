@@ -25,6 +25,7 @@ const (
 	// MaxLineageEdges bounds transport work before artifact normalization.
 	MaxLineageEdges    = 1000
 	maxLineageWarnings = 20
+	maxLineageRequests = 1000
 )
 
 // ResourceKind is one lineage node kind. Capture roots remain REST-backed content.
@@ -56,6 +57,7 @@ type CaptureRequest struct {
 	Depth     int
 	Fields    bool
 	PageSize  int
+	Selection *value.LineageSelection
 }
 
 // Node keeps the Metadata ID separate from the optional REST LUID.
@@ -66,13 +68,16 @@ type Edge = value.LineageEdge
 
 // Capture is one transport-neutral Metadata API result.
 type Capture struct {
-	RootRESTLUID   string
-	RootMetadataID string
-	Complete       bool
-	Nodes          []Node
-	Edges          []Edge
-	Warnings       []string
-	RequestIDs     []string
+	RootRESTLUID       string
+	RootMetadataID     string
+	Complete           bool
+	Nodes              []Node
+	Edges              []Edge
+	Warnings           []string
+	RequestIDs         []string
+	MatchIDs           []string
+	Coverage           []value.LineageTypeCoverage
+	RootFieldsComplete bool
 }
 
 // RelationError identifies the bounded relationship read that prevented a
@@ -180,6 +185,10 @@ func (c *Client) CaptureLineage(ctx context.Context, input CaptureRequest) (Capt
 	request, err := ValidateLineageRequest(input)
 	if err != nil {
 		return Capture{}, err
+	}
+
+	if request.Selection != nil {
+		return c.captureTypedLineage(ctx, request)
 	}
 
 	root, response, warnings, err := c.resolveLineageRoot(ctx, request)
@@ -469,9 +478,23 @@ func isRESTBackedLineageKind(kind ResourceKind) bool {
 }
 
 func (c *Client) queryLineage(ctx context.Context, query string, variables map[string]any) (tableau.Response, lineageEnvelope, []string, error) {
+	response, data, warnings, err := c.doLineageQuery(ctx, query, variables)
+	if err != nil {
+		return response, lineageEnvelope{}, warnings, err
+	}
+	var envelope lineageEnvelope
+	if len(data) > 0 {
+		if err = json.Unmarshal(data, &envelope.Data); err != nil {
+			return response, lineageEnvelope{}, warnings, protocolError(response, "decode Metadata API lineage data: %v", err)
+		}
+	}
+	return response, envelope, warnings, nil
+}
+
+func (c *Client) doLineageQuery(ctx context.Context, query string, variables map[string]any) (tableau.Response, json.RawMessage, []string, error) {
 	body, err := json.Marshal(graphqlRequest{Query: query, Variables: variables})
 	if err != nil {
-		return tableau.Response{}, lineageEnvelope{}, nil, fmt.Errorf("encode Tableau lineage query: %w", err)
+		return tableau.Response{}, nil, nil, fmt.Errorf("encode Tableau lineage query: %w", err)
 	}
 	response, err := c.transport.Do(ctx, c.session, tableau.Request{
 		Method: http.MethodPost, ServerURL: c.serverURL, Path: "/api/metadata/graphql",
@@ -479,19 +502,23 @@ func (c *Client) queryLineage(ctx context.Context, query string, variables map[s
 		MaxResponseBytes: maxResponseBytes,
 	})
 	if err != nil {
-		return tableau.Response{}, lineageEnvelope{}, nil, err
+		return tableau.Response{}, nil, nil, err
 	}
-	var envelope lineageEnvelope
+	var envelope struct {
+		Data     json.RawMessage `json:"data"`
+		Errors   []graphqlIssue  `json:"errors"`
+		Warnings json.RawMessage `json:"warnings"`
+	}
 	if err := json.Unmarshal(response.Body, &envelope); err != nil {
-		return response, lineageEnvelope{}, nil, tableau.NewProtocolError(queryOperation, response, fmt.Errorf("decode Metadata API lineage response: %w", err), false)
+		return response, nil, nil, tableau.NewProtocolError(queryOperation, response, fmt.Errorf("decode Metadata API lineage response: %w", err), false)
 	}
 	topWarnings, err := decodeWarnings(envelope.Warnings)
 	if err != nil {
-		return response, lineageEnvelope{}, nil, tableau.NewProtocolError(queryOperation, response, fmt.Errorf("decode Metadata API lineage warnings: %w", err), false)
+		return response, nil, nil, tableau.NewProtocolError(queryOperation, response, fmt.Errorf("decode Metadata API lineage warnings: %w", err), false)
 	}
 	issues := append(append([]graphqlIssue(nil), envelope.Errors...), topWarnings...)
 	if len(issues) == 0 {
-		return response, envelope, nil, nil
+		return response, envelope.Data, nil, nil
 	}
 	incomplete := make([]string, 0, len(issues))
 	fatal := make([]graphqlIssue, 0, len(issues))
@@ -505,9 +532,9 @@ func (c *Client) queryLineage(ctx context.Context, query string, variables map[s
 		fatal = append(fatal, issue)
 	}
 	if len(fatal) > 0 {
-		return response, lineageEnvelope{}, nil, newGraphQLIssuesError(response, issues)
+		return response, envelope.Data, incomplete, newGraphQLIssuesError(response, issues)
 	}
-	return response, envelope, incomplete, nil
+	return response, envelope.Data, incomplete, nil
 }
 
 func isIncompleteLineageIssue(issue graphqlIssue) bool {
@@ -540,6 +567,9 @@ func exactLineageRoot(response tableau.Response, connection *lineageConnection, 
 	}
 	raw := (*connection.Nodes)[0]
 	root := Node{MetadataID: strings.TrimSpace(raw.ID), Kind: string(kind), RESTLUID: strings.TrimSpace(raw.LUID), Name: strings.TrimSpace(raw.Name)}
+	if response.ContainsCredential(root.MetadataID) || response.ContainsCredential(root.RESTLUID) || response.ContainsCredential(root.Name) {
+		return Node{}, protocolError(response, "root contains a protected credential")
+	}
 	if root.MetadataID == "" || root.RESTLUID == "" {
 		return Node{}, protocolError(response, "%s lineage root omitted its Metadata ID or REST LUID", kind)
 	}
@@ -617,7 +647,7 @@ func lineageEdge(root, neighbor Node, direction Direction) Edge {
 }
 
 func lineageEdgeKey(edge Edge) string {
-	return edge.FromMetadataID + "\x00" + edge.ToMetadataID + "\x00" + edge.Relationship
+	return edge.FromMetadataID + "\x00" + edge.ToMetadataID + "\x00" + edge.Relationship + "\x00" + edge.ProviderRelation
 }
 
 func normalizeCapture(capture Capture) Capture {
@@ -807,11 +837,7 @@ func lineageOperationSuffix(field string) string {
 	return strings.ToUpper(field[:1]) + field[1:]
 }
 
-type lineageEnvelope struct {
-	Data     lineageData     `json:"data"`
-	Errors   []graphqlIssue  `json:"errors"`
-	Warnings json.RawMessage `json:"warnings"`
-}
+type lineageEnvelope struct{ Data lineageData }
 
 type lineageData struct {
 	WorkbooksConnection            *lineageConnection `json:"workbooksConnection"`

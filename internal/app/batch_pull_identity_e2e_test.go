@@ -67,6 +67,15 @@ func TestLineageBatchResolvesNamedSourcesAndKindAliases(t *testing.T) {
 					if strings.Contains(request.Query, "publishedDatasourcesConnection(") {
 						connection = "publishedDatasourcesConnection"
 					}
+					if meta, ok := request.Variables["id"].(string); ok {
+						typ := "Flow"
+						if connection == "publishedDatasourcesConnection" {
+							typ = "PublishedDatasource"
+						}
+						if writeTypedNeighbors(t, w, request.Query, map[string]any{"__typename": typ, "id": meta, "luid": strings.TrimPrefix(meta, connection+"-"), "name": "Root"}, nil) {
+							return
+						}
+					}
 					node := map[string]any{"id": connection + "-" + id, "luid": id, "name": "Root"}
 					for _, relation := range []string{"upstreamDatabasesConnection", "upstreamTablesConnection", "downstreamDatabasesConnection", "downstreamTablesConnection", "upstreamDatasourcesConnection", "upstreamFlowsConnection", "upstreamLinkedFlowsConnection", "downstreamDatasourcesConnection", "downstreamLinkedFlowsConnection", "downstreamWorkbooksConnection"} {
 						node[relation] = map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}

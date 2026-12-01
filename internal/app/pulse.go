@@ -41,7 +41,7 @@ func newPulseCommands(runtime *runtimeDependencies) *pulseCommands {
 
 func (c *pulseCommands) dependencies() *pulsecli.Dependencies {
 	return &pulsecli.Dependencies{
-		DefinitionLister: c, DefinitionInspector: c, DefinitionPuller: c, DefinitionCreator: c, DefinitionDeleter: c, DefinitionPublisher: c,
+		DefinitionLister: c, DefinitionInspector: c, DefinitionPuller: c, DefinitionCreator: c, DefinitionUpdater: c, DefinitionDeleter: c, DefinitionPublisher: c,
 		MetricLister: c, MetricInspector: c, MetricForker: c, MetricFollowers: c, MetricFollower: c, MetricUnfollower: c, MetricDeleter: c,
 		SubscriptionLister: c,
 	}
@@ -278,6 +278,19 @@ func (c *pulseCommands) CreatePulseDefinition(ctx context.Context, input pulsede
 	return pulsedefinition.Create(ctx, validator, adapter, adapter, input, preview)
 }
 
+func (c *pulseCommands) UpdatePulseDefinition(ctx context.Context, input pulsedefinition.UpdateInput) (pulsedefinition.UpdateOutput, error) {
+	if err := pulsedefinition.UpdateValidateInput(input); err != nil {
+		return pulsedefinition.UpdateOutput{}, err
+	}
+	connection, err := c.connect(ctx, input.Environment, true)
+	if err != nil {
+		return pulsedefinition.UpdateOutput{}, remoteSetupError("pulse.definition.update", input.Environment, input.Site, connection.environment, err)
+	}
+	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
+	ctx = c.runtime.mutationWriteContext(ctx, "pulse.definition.update", connection.environment, input.Preview)
+	return pulsedefinition.Update(ctx, pulseDefinitionUpdateReader{client: connection.client}, &pulseDefinitionFieldValidator{schema: connection.schema}, connection.client, input)
+}
+
 func (c *pulseCommands) DeletePulseDefinition(ctx context.Context, input pulsedefinition.DeleteInput) (pulsedefinition.DeleteOutput, error) {
 	if err := pulsedefinition.DeleteValidateInput(input); err != nil {
 		return pulsedefinition.DeleteOutput{}, err
@@ -491,6 +504,23 @@ func (a *pulseDefinitionGetAdapter) GetDefinition(ctx context.Context, luid stri
 	}
 	a.item = item
 	return definitionGetItem(item)
+}
+
+// A measure update can round-trip provider settings that inspect only displays.
+type pulseDefinitionUpdateReader struct{ client *tableaupulse.Client }
+
+func (r pulseDefinitionUpdateReader) GetDefinition(ctx context.Context, id string) (pulsedefinition.Definition, error) {
+	saved, err := r.client.GetDefinition(ctx, id)
+	if err != nil {
+		return pulsedefinition.Definition{}, err
+	}
+	result := definitionObservation(saved)
+	decoder := json.NewDecoder(bytes.NewReader(saved.Configuration))
+	decoder.UseNumber()
+	if err := decoder.Decode(&result.Configuration); err != nil {
+		return pulsedefinition.Definition{}, fmt.Errorf("decode saved Pulse definition for update: %w", err)
+	}
+	return result, nil
 }
 
 type pulseDefinitionPullReader struct{ client *tableaupulse.Client }

@@ -16,18 +16,20 @@ const (
 type Input struct {
 	Preview bool
 	// WorkspaceName is the resolved logical workspace alias used in follow-up commands.
-	WorkspaceName string
-	Environment   string
-	Site          string
-	ServerOrigin  string
-	SiteLUID      string
-	Workspace     string
-	Kind          string
-	Selector      identity.Selector
-	Direction     string
-	Depth         int
-	Fields        bool
-	Overwrite     bool
+	WorkspaceName       string
+	Environment         string
+	Site                string
+	ServerOrigin        string
+	SiteLUID            string
+	Workspace           string
+	Kind                string
+	Selector            identity.Selector
+	Direction           string
+	Depth               int
+	Fields              bool
+	Types, ExcludeTypes []string
+	Selection           *value.LineageSelection
+	Overwrite           bool
 	// Prepared batches pin local ownership while execution rechecks current state.
 	ExpectedWorkspaceID   string
 	ExpectedWorkspaceRoot string
@@ -50,6 +52,7 @@ type Resource struct {
 
 // CaptureRequest selects bounded Metadata lineage for an exact REST LUID.
 type CaptureRequest struct {
+	Selection *value.LineageSelection
 	Kind      string
 	RESTLUID  string
 	Direction string
@@ -65,6 +68,8 @@ type Edge = value.LineageEdge
 
 // Graph is one bounded lineage capture.
 type Graph struct {
+	MatchIDs       []string
+	Coverage       []value.LineageTypeCoverage
 	RootMetadataID string
 	Direction      string
 	Depth          int
@@ -79,6 +84,10 @@ type Graph struct {
 
 // Artifact is one metadata-only lineage write request.
 type Artifact struct {
+	Selection           *value.LineageSelection
+	Types, ExcludeTypes []string
+	MatchIDs            []string
+	Coverage            []value.LineageTypeCoverage
 	Workspace           string
 	ExpectedWorkspaceID string
 	ExpectedPath        string
@@ -144,28 +153,36 @@ type FullArtifact struct {
 
 // Output retains complete bounded details before projection.
 type Output struct {
-	Preview           *value.AcquisitionPlan
-	Status            string
-	Resource          Resource
-	Artifact          ArtifactResult
-	Direction         string
-	Depth             int
-	Fields            bool
-	Complete          bool
-	CountsKnown       bool
-	Nodes             []Node
-	Edges             []Edge
-	Failure           *value.LineageFailure
-	Warnings          []string
-	WarningsOmitted   int
-	Provenance        Provenance
-	RequestIDs        []string
-	RequestIDsOmitted int
-	Help              []string
+	Selection           *value.LineageSelection
+	Types, ExcludeTypes []string
+	MatchIDs            []string
+	Coverage            []value.LineageTypeCoverage
+	Preview             *value.AcquisitionPlan
+	Status              string
+	Resource            Resource
+	Artifact            ArtifactResult
+	Direction           string
+	Depth               int
+	Fields              bool
+	Complete            bool
+	CountsKnown         bool
+	Nodes               []Node
+	Edges               []Edge
+	Failure             *value.LineageFailure
+	Warnings            []string
+	WarningsOmitted     int
+	Provenance          Provenance
+	RequestIDs          []string
+	RequestIDsOmitted   int
+	Help                []string
 }
 
 // CompactResult is the default exact identity and graph summary.
 type CompactResult struct {
+	Matched  *int                        `json:"matched,omitempty"`
+	Matches  []Node                      `json:"matches,omitempty"`
+	Coverage []value.LineageTypeCoverage `json:"coverage,omitempty"`
+
 	Status          string          `json:"status"`
 	Resource        Resource        `json:"resource"`
 	Artifact        ArtifactSummary `json:"artifact"`
@@ -177,6 +194,12 @@ type CompactResult struct {
 
 // FullResult is the expanded bounded graph projection.
 type FullResult struct {
+	MatchIDs          []string                    `json:"matched_ids,omitempty"`
+	MatchedIDsOmitted int                         `json:"matched_ids_omitted,omitempty"`
+	Types             []string                    `json:"types,omitempty"`
+	ExcludeTypes      []string                    `json:"exclude_types,omitempty"`
+	Coverage          []value.LineageTypeCoverage `json:"coverage,omitempty"`
+
 	Status            string       `json:"status"`
 	Resource          Resource     `json:"resource"`
 	Artifact          FullArtifact `json:"artifact"`
@@ -198,7 +221,28 @@ func (o Output) CompactOutput() any {
 		return *o.Preview
 	}
 	nodeCount, edgeCount := o.counts()
-	return CompactResult{
+	var matched *int
+	var matches []Node
+	if o.Selection != nil && (o.CountsKnown || len(o.MatchIDs) > 0) {
+		n := len(o.MatchIDs)
+		matched = &n
+		if !o.Selection.IsAll() {
+			selected := make(map[string]bool, len(o.MatchIDs))
+			for _, id := range o.MatchIDs {
+				selected[id] = true
+			}
+			for _, node := range o.Nodes {
+				if selected[node.MetadataID] {
+					node.Kind = publicKind(node.Kind)
+					matches = append(matches, node)
+					if len(matches) == 10 {
+						break
+					}
+				}
+			}
+		}
+	}
+	return CompactResult{Matched: matched, Matches: matches, Coverage: o.Coverage,
 		Status: o.Status, Resource: compactResource(o.Resource),
 		Artifact: ArtifactSummary{Path: o.Artifact.Path, LineagePath: o.Artifact.LineagePath, Direction: o.Direction, Depth: o.Depth, Fields: o.Fields, Complete: o.Complete, NodeCount: nodeCount, EdgeCount: edgeCount},
 		Warnings: o.Warnings, WarningsOmitted: o.WarningsOmitted, Details: "--full", Help: o.Help,
@@ -225,7 +269,8 @@ func (o Output) FullOutput() any {
 		edgeLimit = FullEdgeLimit
 	}
 	nodeCount, edgeCount := o.counts()
-	return FullResult{
+	matchLimit := min(len(o.MatchIDs), FullNodeLimit)
+	return FullResult{MatchIDs: o.MatchIDs[:matchLimit], MatchedIDsOmitted: len(o.MatchIDs) - matchLimit, Types: o.Types, ExcludeTypes: o.ExcludeTypes, Coverage: o.Coverage,
 		Status: o.Status, Resource: o.Resource,
 		Artifact: FullArtifact{Path: o.Artifact.Path, LineagePath: o.Artifact.LineagePath, Fingerprint: o.Artifact.Fingerprint, Direction: o.Direction, Depth: o.Depth, Fields: o.Fields, Complete: o.Complete, NodeCount: nodeCount, EdgeCount: edgeCount, Failure: o.Failure},
 		Nodes:    append([]Node(nil), o.Nodes[:nodeLimit]...), Edges: append([]Edge(nil), o.Edges[:edgeLimit]...),
