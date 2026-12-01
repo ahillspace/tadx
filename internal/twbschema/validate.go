@@ -3,6 +3,8 @@ package twbschema
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -26,12 +28,14 @@ var namedScopes = map[string]bool{"worksheet": true, "dashboard": true, "window"
 
 // frame is one open element during validation.
 type frame struct {
-	name  string
-	label string
-	line  int
-	decl  *elementDecl
-	set   stateSet
-	text  strings.Builder
+	location      elementLocation
+	siblingCounts map[string]uint64
+	name          string
+	label         string
+	line          int
+	decl          *elementDecl
+	set           stateSet
+	text          strings.Builder
 	// seen holds the values each of the element's unique constraints has met.
 	seen map[*uniqueDecl]map[string]bool
 	// simpleID records whether the element has a simple-id child.
@@ -69,7 +73,8 @@ func (s *Schema) Validate(ctx context.Context, doc []byte) (Result, error) {
 			if len(stack) == depthLimit {
 				return Result{}, errors.New("document nests elements beyond 1024 levels")
 			}
-			child := &frame{name: elementName(t.Name), line: v.lines.at(offset), label: label(elementName(t.Name), t.Attr)}
+			name := elementName(t.Name)
+			child := &frame{name: name, line: v.lines.at(offset), label: label(name, t.Attr), location: locateElement(stack, t)}
 			v.gate(stack, child)
 			attrs := normaliseLegacySort(child, t.Attr)
 			if len(stack) == 0 {
@@ -93,6 +98,8 @@ func (s *Schema) Validate(ctx context.Context, doc []byte) (Result, error) {
 			}
 		case xml.EndElement:
 			v.end(stack)
+			// Manifest checks retain a few closed frames, but never their children.
+			stack[len(stack)-1].siblingCounts = nil
 			stack = stack[:len(stack)-1]
 		}
 	}
@@ -117,9 +124,10 @@ type validation struct {
 }
 
 type gatedElement struct {
-	line int
-	path string
-	name string
+	location elementLocation
+	line     int
+	path     string
+	name     string
 }
 
 type sheetRecord struct {
@@ -132,7 +140,7 @@ func (v *validation) add(line int, stack []*frame, message string) {
 		v.omitted++
 		return
 	}
-	v.record(Issue{Line: line, Path: issuePath(stack), Message: message})
+	v.record(Issue{location: stack[len(stack)-1].location, Line: line, Path: issuePath(stack), Message: message})
 }
 
 // record keeps an issue until the bound and counts the rest.
@@ -423,9 +431,37 @@ func alternatives(names []string) string {
 	return strings.Join(quoted[:len(quoted)-1], ", ") + ", or " + quoted[len(quoted)-1]
 }
 
+// A location uses full XML names along the ancestor chain. Occurrence only
+// distinguishes siblings with the same selector, so reordering differently
+// named columns or sheets preserves their identities.
+type elementLocation [sha256.Size]byte
+
+func locateElement(stack []*frame, item xml.StartElement) elementLocation {
+	selector := item.Name.Space + "\x00" + item.Name.Local
+	for _, attribute := range []string{"name", "id", "uuid"} {
+		if v, ok := attrValue(item.Attr, attribute); ok && v != "" {
+			selector += "\x00" + attribute + "\x00" + v
+			break
+		}
+	}
+	h := sha256.New()
+	if len(stack) > 0 {
+		parent := stack[len(stack)-1]
+		if parent.siblingCounts == nil {
+			parent.siblingCounts = make(map[string]uint64)
+		}
+		ordinal := parent.siblingCounts[selector]
+		parent.siblingCounts[selector] = ordinal + 1
+		h.Write(parent.location[:])
+		h.Write(binary.LittleEndian.AppendUint64(nil, ordinal))
+	}
+	io.WriteString(h, selector)
+	return elementLocation(h.Sum(nil))
+}
+
 // label names an element in issue paths, clipped as values are in messages.
 func label(name string, attrs []xml.Attr) string {
-	if !namedScopes[name] {
+	if !namedScopes[name] && name != "column" {
 		return clip(name)
 	}
 	for _, a := range attrs {

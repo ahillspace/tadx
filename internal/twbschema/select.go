@@ -119,14 +119,17 @@ type ComparedIssue struct {
 // using line numbers. A possible move/rename is surfaced for review instead
 // of allowing an old warning on one sheet to hide a change on another.
 func CompareIssues(current, original Result) []ComparedIssue {
-	type place struct{ path, message string }
+	type place struct {
+		location elementLocation
+		message  string
+	}
 	counts := map[place]int{}
 	for _, i := range original.Issues {
-		counts[place{i.Path, i.Message}]++
+		counts[place{i.location, i.Message}]++
 	}
 	var unmatched []Issue
 	for _, i := range current.Issues {
-		key := place{i.Path, i.Message}
+		key := place{i.location, i.Message}
 		if counts[key] > 0 {
 			counts[key]--
 			continue

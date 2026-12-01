@@ -686,10 +686,18 @@ func TestIssuePathsClipElementNames(t *testing.T) {
 }
 
 func TestComparedWarningsRespectWorksheetAndLimits(t *testing.T) {
-	before := twbschema.Result{Issues: []twbschema.Issue{{Line: 10, Path: "worksheet A", Message: "unexpected attribute"}}}
-	after := twbschema.Result{Issues: []twbschema.Issue{{Line: 90, Path: "worksheet A", Message: "unexpected attribute"}, {Line: 110, Path: "worksheet B", Message: "unexpected attribute"}}}
+	issuesAt := func(sheet string) []twbschema.Issue {
+		doc := strings.Replace(validWorkbook, "<worksheet name='Sheet 1'>", "<worksheet unexpected='yes' name='"+sheet+"'>", 1)
+		issues := validate(t, "2026.1", doc)
+		if len(issues) != 1 {
+			t.Fatalf("unexpected worksheet warnings: %+v", issues)
+		}
+		return issues
+	}
+	before := twbschema.Result{Issues: issuesAt("A")}
+	after := twbschema.Result{Issues: append(slices.Clone(before.Issues), issuesAt("B")...)}
 	got := twbschema.CompareIssues(after, before)
-	if len(got) != 1 || got[0].Path != "worksheet B" || got[0].Uncertain {
+	if len(got) != 1 || got[0].Path != `worksheet "B"` || got[0].Uncertain {
 		t.Fatalf("new warning = %#v", got)
 	}
 	after.Issues = after.Issues[1:]

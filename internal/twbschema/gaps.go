@@ -85,7 +85,7 @@ func (v *validation) gate(stack []*frame, child *frame) {
 		if len(v.gated) == issueLimit {
 			v.unkept[child.name]++
 		} else {
-			v.gated = append(v.gated, gatedElement{line: child.line, path: issuePath(append(stack, child)), name: child.name})
+			v.gated = append(v.gated, gatedElement{location: child.location, line: child.line, path: issuePath(append(stack, child)), name: child.name})
 		}
 	}
 	if len(stack) == 2 && topLevelSheets[stack[1].name] == child.name {
@@ -100,7 +100,7 @@ func (v *validation) manifest() {
 	for _, g := range v.gated {
 		rule := manifestGated[g.name]
 		if !v.flags[rule.flag] {
-			v.record(Issue{Line: g.line, Path: g.path, Message: fmt.Sprintf(
+			v.record(Issue{location: g.location, Line: g.line, Path: g.path, Message: fmt.Sprintf(
 				"Tableau rejects <%s> unless <document-format-change-manifest> has <%s />; %s", g.name, rule.flag, rule.fix)})
 		}
 	}
@@ -120,7 +120,7 @@ func (v *validation) manifest() {
 		if sheet.frame.name == "worksheet" {
 			where = "after <table>"
 		}
-		v.record(Issue{Line: sheet.frame.line, Path: sheet.path, Message: fmt.Sprintf(
+		v.record(Issue{location: sheet.frame.location, Line: sheet.frame.line, Path: sheet.path, Message: fmt.Sprintf(
 			"<%s> needs a <simple-id uuid='{...}' /> %s when <document-format-change-manifest> has <SheetIdentifierTracking />", sheet.frame.name, where)})
 	}
 }

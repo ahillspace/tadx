@@ -1,10 +1,14 @@
 package app
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ahillspace/tadx/actions/workbook"
 )
 
 func TestWorkbookValidateChecksOnlyTheEdit(t *testing.T) {
@@ -49,5 +53,53 @@ func TestWorkbookValidateChecksOnlyTheEdit(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("malformed document accepted: %s", out)
 		}
+	}
+}
+
+func TestWorkbookValidateWarnsWhenAProblemChangesColumns(t *testing.T) {
+	dir := t.TempDir()
+	options := overviewOptions(t, dir)
+	options.managedPolicy = indirectTestPolicy{}
+	write := func(file, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, file+".twb")
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	column := func(name, role string) string {
+		return fmt.Sprintf("<column name=%q role=%q type=\"nominal\" datatype=\"string\"/>", name, role)
+	}
+	wrap := func(source, columns string) string {
+		return fmt.Sprintf("<workbook source-build=\"2026.1\"><datasources><datasource name=%q>\n%s\n</datasource></datasources></workbook>", source, columns)
+	}
+	check := func(before, after string) workbook.ValidationReport {
+		t.Helper()
+		code, out := runPreviewCommand(t, []string{"content", "workbook", "validate", "--file", write("edited", after), "--original", write("original", before), "--json"}, options)
+		var report workbook.ValidationReport
+		if code != 0 || json.Unmarshal([]byte(out), &report) != nil {
+			t.Fatalf("validation failed: %s", out)
+		}
+		return report
+	}
+	a := column("[A]", "INVALID")
+	b := column("[B]", "dimension")
+	before := wrap("ds", a+"\n"+b)
+	moved := wrap("ds", column("[A]", "dimension")+"\n"+column("[B]", "INVALID"))
+	if out := check(before, moved); len(out.Issues) != 1 || out.Issues[0].Attribution != "uncertain" || out.Issues[0].Line != 3 || !strings.Contains(out.Issues[0].Path, "[B]") {
+		t.Fatalf("moved warning: %+v", out)
+	}
+	// Without names, the XML position distinguishes these two siblings.
+	anonymous := strings.NewReplacer(` name="[A]"`, "", ` name="[B]"`, "")
+	if out := check(anonymous.Replace(before), anonymous.Replace(moved)); len(out.Issues) != 1 || out.Issues[0].Attribution != "uncertain" || out.Issues[0].Line != 3 {
+		t.Fatalf("anonymous siblings: %+v", out)
+	}
+	if out := check(before, wrap("ds", b+"\n"+a)); out.Status != "no_new_issues" {
+		t.Fatalf("reordered inherited warning: %+v", out)
+	}
+	prefix := strings.Repeat("n", 45)
+	if out := check(wrap(prefix+"A", a), wrap(prefix+"B", a)); len(out.Issues) != 1 || out.Issues[0].Attribution != "uncertain" {
+		t.Fatalf("colliding display names: %+v", out)
 	}
 }
