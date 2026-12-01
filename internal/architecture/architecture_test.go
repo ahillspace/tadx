@@ -13,6 +13,31 @@ import (
 	"github.com/ahillspace/tadx/internal/architecture"
 )
 
+func TestJSONCheckBoundary(t *testing.T) {
+	root := moduleFixture(t)
+	for _, file := range []string{"internal/cli/batch.go", "internal/app/pulse.go", "actions/workbook/validate.go"} {
+		writeGo(t, root, file, `package fixture
+import _ "example.test/tadx/internal/jsoncheck"
+`)
+	}
+	writeGo(t, root, "internal/jsoncheck/keys.go", `package jsoncheck
+import (
+	_ "encoding/json"
+	_ "example.test/tadx/internal/app"
+	_ "github.com/example/schema"
+)
+`)
+	violations, err := architecture.Check(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertViolationStrings(t, violations, []string{
+		"actions/workbook/validate.go imports example.test/tadx/internal/jsoncheck: actions must not import unapproved local packages",
+		"internal/jsoncheck/keys.go imports example.test/tadx/internal/app: JSON input checks must depend only on the standard library",
+		"internal/jsoncheck/keys.go imports github.com/example/schema: JSON input checks must depend only on the standard library",
+	})
+}
+
 func TestRepositoryRespectsImportBoundaries(t *testing.T) {
 	root := repositoryRoot(t)
 	violations, err := architecture.Check(root)

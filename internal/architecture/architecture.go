@@ -370,6 +370,13 @@ func fileImports(root *os.Root, path string) ([]string, error) {
 }
 
 func forbiddenReason(file, imported, modulePath string) string {
+	if hasPathPrefix(file, "internal/jsoncheck") {
+		dependency, err := build.Default.Import(imported, "", build.FindOnly)
+		if err != nil || !dependency.Goroot {
+			return "JSON input checks must depend only on the standard library"
+		}
+		return ""
+	}
 	if hasPathPrefix(file, "internal/commitguard") {
 		dependency, err := build.Default.Import(imported, "", build.FindOnly)
 		if err != nil || !dependency.Goroot {
@@ -456,6 +463,10 @@ func localImportPath(imported, modulePath string) (string, bool) {
 }
 
 func localImportAllowed(file, imported string) bool {
+	// Batch input and Pulse update both reject ambiguous JSON before decoding.
+	if imported == "internal/jsoncheck" {
+		return matchesExact(file, "internal/cli/batch.go", "internal/app/pulse.go")
+	}
 	// The native updater implements only the update action's runtime port.
 	// It may reuse release metadata and embedded installers, never Tableau wiring.
 	if hasPathPrefix(file, "internal/update") {
