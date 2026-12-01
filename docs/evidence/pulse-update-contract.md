@@ -12,7 +12,8 @@ A request that already matches the saved definition returns unchanged.
 Tableau documents no conditional version parameter for PATCH, so another writer can still act between the final read and submission.
 
 TADX rejects an exact selector, requested value or returned definition setting that contains the authenticated PAT or a session token.
-This check also covers nested configuration keys and values, and rechecks admitted data when authentication renews.
+An update rejects a definition with repeated JSON keys because its saved settings are ambiguous.
+The credential check covers nested configuration keys and values, and rechecks admitted data when authentication renews.
 A protected value cannot become a diff, a new field value or a saved recovery hint.
 
 The wire operation is `PATCH /api/-/pulse/definitions/{definition_id}`.

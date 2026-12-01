@@ -18,6 +18,7 @@ import (
 	"github.com/ahillspace/tadx/internal/cache"
 	pulsecli "github.com/ahillspace/tadx/internal/cli/pulse"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/jsoncheck"
 	"github.com/ahillspace/tadx/internal/readsource"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
 	"github.com/ahillspace/tadx/internal/tableau"
@@ -538,8 +539,18 @@ func (r pulseDefinitionUpdateReader) GetDefinition(ctx context.Context, id strin
 	if err != nil {
 		return pulsedefinition.Definition{}, err
 	}
+	// Go merges repeated objects when decoding into a struct and replaces them
+	// when decoding into a map. An update requires one unambiguous definition.
+	source := bytes.NewReader(saved.Configuration)
+	keys := json.NewDecoder(source)
+	keys.UseNumber()
+	if err := jsoncheck.UniqueKeys(keys, 0); err != nil {
+		// The parser error may quote provider data, including a protected key.
+		return pulsedefinition.Definition{}, errors.New("Pulse update requires valid definition JSON with unique object keys")
+	}
+	source.Reset(saved.Configuration)
 	result := definitionObservation(saved)
-	decoder := json.NewDecoder(bytes.NewReader(saved.Configuration))
+	decoder := json.NewDecoder(source)
 	decoder.UseNumber()
 	if err := decoder.Decode(&result.Configuration); err != nil {
 		return pulsedefinition.Definition{}, fmt.Errorf("decode saved Pulse definition for update: %w", err)

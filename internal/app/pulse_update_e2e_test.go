@@ -216,7 +216,7 @@ func TestPulseUpdateProtectsCredentialsBeforeRetention(t *testing.T) {
 	const session = "synthetic-session-marker"
 	const renewed = "synthetic-renewed-marker"
 	for _, scenario := range []string{
-		"old description", "nested key", "nested value", "escaped provider key", "input name", "id", "field identity", "readback",
+		"old description", "repeated metadata preview", "repeated metadata apply", "nested key", "nested value", "escaped provider key", "input name", "id", "field identity", "readback",
 		"validation id", "unexpected argument", "invalid environment", "config path", "configuration warning", "unknown flag", "help argument",
 		"renewed read", "renewed resend", "retired token", "renewed id",
 	} {
@@ -253,6 +253,10 @@ func TestPulseUpdateProtectsCredentialsBeforeRetention(t *testing.T) {
 					reads++
 					if (scenario == "renewed read" || scenario == "retired token" || scenario == "renewed id") && reads == 1 {
 						w.WriteHeader(401)
+						return
+					}
+					if scenario == "repeated metadata preview" || scenario == "repeated metadata apply" {
+						fmt.Fprintf(w, `{"definition":{"metadata":{"description":%q},"metadata":{"id":"def","name":"Revenue"},"specification":{"datasource":{"id":"ds"}}}}`, pat)
 						return
 					}
 					meta := map[string]any{"id": id, "name": "Revenue", "description": "Source"}
@@ -329,8 +333,10 @@ func TestPulseUpdateProtectsCredentialsBeforeRetention(t *testing.T) {
 			}
 			args := []string{"pulse", "definition", "update", "--environment", env, "--id", id, "--json"}
 			switch scenario {
-			case "old description":
+			case "old description", "repeated metadata preview":
 				args = append(args, "--description=", "--preview")
+			case "repeated metadata apply":
+				args = append(args, "--description=")
 			case "field identity":
 				args = append(args, "--measure-field", "Net")
 			case "validation id":
