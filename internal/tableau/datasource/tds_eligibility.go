@@ -82,7 +82,7 @@ func (c *Client) observedTDS(operation string, accepted bool, failure *value.TDS
 		e.Permission, e.Status = "unsupported", "unsupported"
 	case "open_work_copy_limit":
 		e.OpenCopyQuota, e.Status = "unsupported", "unsupported"
-	case "method_unsupported_on_site":
+	case "tds_edit_api_disabled_on_site", "method_unsupported_on_site":
 		e.Status = "unsupported"
 	}
 	return e
@@ -106,6 +106,8 @@ func tdsRefusalReason(operation string, up *tableau.UpstreamError) string {
 		return "composable_datasource"
 	case operation == "datasource.checkout" && up.StatusCode == 405 && up.Code == "405004":
 		return "semantic_data_model_datasource"
+	case up.StatusCode == 405 && up.Code == "405001" && describes("The TDS Edit API is not enabled for this site. Contact your administrator to request access"):
+		return "tds_edit_api_disabled_on_site"
 	case up.StatusCode == 405 && up.Code == "405001" && describes("This method is not supported on this site", "Method not supported for this site"):
 		return "method_unsupported_on_site"
 	case up.StatusCode == 403 && up.Code == "403004" && describes("Unable to resolve tenant"):
@@ -158,6 +160,8 @@ func tdsRefusalAdvice(operation string, err error) error {
 		hint = "Check the caller's TDS permissions on the exact datasource or work copy."
 	case "missing_entitlement", "entitlement_check_unavailable":
 		hint = "Check the selected site's TDS entitlement with its Tableau administrator."
+	case "tds_edit_api_disabled_on_site":
+		hint = "Ask your Tableau administrator to request TDS Edit API access for this site."
 	case "method_unsupported_on_site":
 		hint = "Check TDS method availability for the selected Tableau site."
 	default:

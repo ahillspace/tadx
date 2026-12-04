@@ -73,6 +73,31 @@ func TestTDSEligibilityFollowsObservedOperation(t *testing.T) {
 	requireTDSJSON(t, got, `"operation":"datasource.tds.read.workcopy"`, `"reason":"read_confirmed"`, `"status":"matched"`)
 }
 
+func TestTDSElementsReportsSiteDisabledByTableau(t *testing.T) {
+	h := newTDSWorkflowCLI(t)
+	h.fixture.auditProbe = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/3.30/tds/sites/"+fixtureTDSSite+"/datasource/"+fixtureTDSOriginal {
+			return false
+		}
+		w.Header().Set("X-Request-Id", "site-refusal")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		io.WriteString(w, `{"error":{"code":"405001","summary":"Method Not Allowed","detail":"The TDS Edit API is not enabled for this site. Contact your administrator to request access."}}`)
+		return true
+	}
+	out := h.ds(false, "elements", "--id", fixtureTDSOriginal, "--field", "Region")
+	requireTDSJSON(t, out, `"upstream_code":"405001"`, "site-refusal", "Ask your Tableau administrator to request TDS Edit API access for this site.")
+	var result struct{ Output ds.CopyInspection }
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Output.Complete || len(result.Output.Observations) != 2 {
+		t.Fatalf("expected two refused field reads: %s", out)
+	}
+	for _, obs := range result.Output.Observations {
+		e := obs.Eligibility
+		if obs.Complete || e.Status != "unsupported" || e.Reason != "tds_edit_api_disabled_on_site" || e.Permission != "unknown" || e.Entitlement != "unknown" {
+			t.Fatalf("unexpected eligibility for %s: %+v", obs.ElementType, e)
+		}
+	}
+}
+
 // The fixture receives normal classic requests. Only its advertised version
 // and the single checkout response vary, with exact counts for dispatched TDS writes.
 // The diagnostic strings below are illustrative condition names from the reference.

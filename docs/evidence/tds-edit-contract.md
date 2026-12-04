@@ -31,7 +31,7 @@ Both are UUIDs.
 | [Add descriptions](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#add_work_copy_elements) | `POST workcopy/C` with a nonempty `tdsElementList`. Each entry carries a field or table description, name and description text. Full success returns HTTP 201 and an empty response object. | Add the exact named description after observing absence. The table-description read can establish absence of a description, but cannot independently identify its underlying table. |
 | [Update elements](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#update_work_copy_elements) | `PUT workcopy/C` with a description entry or a `Column` entry changing one of `caption`, `type` or `role`. Full success returns HTTP 200 and an empty response object. | TADX accepts the observed `CONTINUOUS`, `ORDINAL` and `NOMINAL` type names and `DIMENSION` and `MEASURE` role names. Exact readback verifies applicability to each field. |
 | [Delete elements](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#delete_work_copy_elements) | `DELETE workcopy/C` with `tdsElementList` entries containing a name and an element type. Raw field-description deletes returned HTTP 200 for set, cleared and never-set fields, and subsequent reads returned an empty string. | An exact empty string satisfies removal. The tested Cloud provider refused Column DELETE as unimplemented, so `delete-column` is gated. |
-| [Publish work copy](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#publish_work_copy) | `POST workcopy/C/publish` takes `datasource.name` and optional `datasource.description`. The reference describes a new datasource LUID. Both raw attempts returned HTTP 500 with sub-code `500000`. | Save as new requires verified create-only behavior and project placement before activation. Save overwrite requires a separately evidenced wire contract. |
+| [Publish work copy](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_data_sources.htm#publish_work_copy) | `POST workcopy/C/publish` takes `datasource.name` and optional `datasource.description`. The reference describes a new datasource LUID. Two raw requests, one with a name only and one with a name and description, returned HTTP 500 with sub-code `500000`. A subsequent check found no new datasource and both copies were still readable. | Save as new requires verified create-only behavior and project placement before activation. Save overwrite requires a separately evidenced wire contract. |
 
 **Element failure handling.** The edit endpoints return failed elements in `tdsElementResult` and use the first failure's translated HTTP status.
 In the raw mixed PUT tests, a single invalid element caused both edits to be rejected, regardless of entry order.
@@ -47,6 +47,10 @@ The final verification also checks values observed before a subsequent write.
 Tableau acknowledged some table-description, type and generated-caption edits without applying the requested value.
 TADX identifies generated fields with names in the `usr:…:qk` shape as read-only and excludes them from templates.
 The provider returned the same `403004` for missing and inaccessible targets, and `400` with sub-code `409004` for malformed work-copy UUIDs.
+On a second Cloud site, a read of a newly published datasource returned HTTP 405 with sub-code `405001` and explicitly said the TDS Edit API was disabled for the site.
+The run stopped before checkout.
+For that response, TADX directs the caller to ask their Tableau administrator to request access.
+A generic `405001` leaves the cause unknown.
 
 **Tags.** Published datasource tags use REST 1.0+ paths under `/api/{version}/sites/{site}/datasources/{id}/tags`.
 Addition uses PUT with tag labels and returns HTTP 200 with the resulting tags.
