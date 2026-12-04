@@ -812,7 +812,7 @@ Install the bundled TADX Guidance packages into the selected agent's global skil
 - Surface: tadx agent install
 - Operation type: change
 - Owner: cli
-- Selectors: Target auto detects agent installations; explicit claude, cline, codex, copilot, cursor, gemini, generic, hermes, opencode, or pi
+- Selectors: Target auto detects agent installations; explicit claude, cline, codex, copilot, cursor, gemini, generic, hermes, opencode, pi, or tableau-studio
 - Products and availability: Local / all
 - Product disposition: ship
 - Evidence level: local-contract
@@ -839,7 +839,7 @@ Remove TADX Guidance packages from one selected agent target.
 - Surface: tadx agent uninstall
 - Operation type: change
 - Owner: cli
-- Selectors: Explicit claude, cline, codex, copilot, cursor, gemini, generic, hermes, opencode, or pi
+- Selectors: Explicit claude, cline, codex, copilot, cursor, gemini, generic, hermes, opencode, pi, or tableau-studio
 - Products and availability: Local / all
 - Product disposition: ship
 - Evidence level: local-contract

@@ -16,6 +16,7 @@ func TestAgentInstallThroughCLI(t *testing.T) {
 		"claude": ".claude", "codex": ".codex", "cursor": ".cursor",
 		"opencode": ".config/opencode", "pi": ".pi/agent", "hermes": ".hermes",
 		"copilot": ".copilot", "gemini": ".gemini", "cline": ".cline",
+		"tableau-studio": "Documents/My Tableau Repository/Tableau Agent",
 	} {
 		t.Run(target, func(t *testing.T) {
 			home := t.TempDir()

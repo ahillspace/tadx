@@ -19,6 +19,7 @@ var targets = []target{
 	{name: "hermes", path: ".hermes/skills"},
 	{name: "opencode", path: ".config/opencode/skills"},
 	{name: "pi", path: ".pi/agent/skills"},
+	{name: "tableau-studio", path: "Documents/My Tableau Repository/Tableau Agent/skills"},
 }
 
 // SupportedTargets returns the stable, supported target names.

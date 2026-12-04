@@ -298,6 +298,7 @@ Explicit targets remain available:
 | `copilot` | `~/.copilot/skills/` |
 | `gemini` | `~/.gemini/skills/` |
 | `cline` | `~/.cline/skills/` |
+| `tableau-studio` | `~/Documents/My Tableau Repository/Tableau Agent/skills/` |
 | `generic` | `~/.agents/skills/` |
 
 `~` represents your user home directory, including on Windows.
@@ -307,6 +308,12 @@ Installation does not create agent instruction files, alter MCP configuration, o
 The installer uses these default directories, not custom agent installation roots.
 TADX owns the `tadx` and `tadx-pulse` directories: installation and updates replace local edits without `--force`.
 Keep personal extensions in a separate skill; unrelated packages are never replaced.
+
+TADX detects Tableau Studio when the `Tableau Agent` directory exists in the default repository.
+If TADX cannot inspect the default repository because Documents is redirected outside your home or access is restricted, it reports a warning and continues detecting other agents.
+To install both skills explicitly, run `tadx agent install --target tableau-studio`.
+In Tableau Agent, run `/reload-skills` to load them into the current session.
+See the [Tableau Studio skills guide](https://help.tableau.com/current/api/studio-dev-guide/en-us/customize-tableau-agent.html).
 
 The added locations follow the official [OpenCode](https://opencode.ai/docs/skills/), [Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md), and [Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills) discovery conventions.
 The other added targets use the documented personal skill directories for [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/add-skills), [Gemini CLI](https://geminicli.com/docs/cli/skills/), and [Cline](https://docs.cline.bot/customization/skills).

@@ -129,7 +129,7 @@ The installer and `tadx update` automatically deploy the bundled `tadx` and `tad
 The Guidance teaches agents how to discover commands, respect safety boundaries, and apply Tableau-specific judgment without duplicating the CLI reference.
 It does not create agent instruction files, configure Tableau MCP, grant mutation permission, or prove that an agent host has loaded the skills.
 
-The installer currently recognizes Claude, Codex, Cursor, OpenCode, Pi, Hermes, GitHub Copilot, Gemini CLI, and Cline default skill locations.
+The installer currently recognizes Claude, Codex, Cursor, OpenCode, Pi, Hermes, GitHub Copilot, Gemini CLI, Cline, and Tableau Studio default skill locations.
 No separate skill-install step is needed for a normal installation.
 See [Agent Guidance](docs/getting-started.md#agent-guidance) to add a newly installed agent, select an explicit target, or inspect installation locations and ownership rules.
 
