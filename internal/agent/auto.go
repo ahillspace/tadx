@@ -27,7 +27,7 @@ func (in Installer) installAuto(ctx context.Context, preview, force bool) (Resul
 		return Result{}, errors.New("cannot open the user home directory")
 	}
 	defer root.Close()
-	var targets []string
+	result := Result{Status: "unchanged"}
 	for _, target := range agenttarget.SupportedTargets() {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -42,6 +42,12 @@ func (in Installer) installAuto(ctx context.Context, preview, force bool) (Resul
 			continue
 		}
 		if err != nil {
+			// A protected or redirected Documents folder can be unreadable even
+			// when Studio is absent. Keep other agent installs available.
+			if target == "tableau-studio" && (errors.Is(err, fs.ErrPermission) || checkParents(root, path.Dir(config)) != nil) {
+				result.Warnings = append(result.Warnings, "Tableau Studio detection skipped because its default repository could not be inspected inside the user home.")
+				continue
+			}
 			return Result{}, packageFilesystemError("inspect agent configuration", target, err)
 		}
 		// Reject links even when they point back inside home. Never silently change
@@ -49,19 +55,17 @@ func (in Installer) installAuto(ctx context.Context, preview, force bool) (Resul
 		if err := checkParents(root, config); err != nil {
 			return Result{}, fmt.Errorf("%s: %w", target, err)
 		}
-		targets = append(targets, target)
+		result.Targets = append(result.Targets, target)
 	}
-	result := Result{Status: "unchanged", Targets: targets}
-	if len(targets) == 0 {
-		targets = []string{"generic"}
-		result.Targets = targets
-		result.Warnings = []string{"No supported agent configuration detected; portable Guidance uses .agents/skills. Select --target explicitly if your agent does not discover that directory."}
+	if len(result.Targets) == 0 {
+		result.Targets = []string{"generic"}
+		result.Warnings = append(result.Warnings, "No supported agent configuration detected; portable Guidance uses .agents/skills. Select --target explicitly if your agent does not discover that directory.")
 	}
 	// Resolve home once for the whole operation, even when a caller supplied a
 	// dynamic resolver. Each target retains its own atomic package transaction.
 	in.Home = func() (string, error) { return home, nil }
 	var failures []error
-	for _, target := range targets {
+	for _, target := range result.Targets {
 		if err := ctx.Err(); err != nil {
 			failures = append(failures, err)
 			break

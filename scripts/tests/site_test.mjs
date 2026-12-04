@@ -83,7 +83,7 @@ test('the public capability inventory has current CLI command paths and unique I
 test('the public homepage lists the supported agents', async () => {
   const html = await readFile(join(destination, 'index.html'), 'utf8');
   const targetSource = await readFile(join(repo, 'internal/agenttarget/targets.go'), 'utf8');
-  const labels = {claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', cursor: 'Cursor', pi: 'Pi', hermes: 'Hermes', copilot: 'GitHub Copilot', gemini: 'Gemini CLI', cline: 'Cline'};
+  const labels = {claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', cursor: 'Cursor', pi: 'Pi', hermes: 'Hermes', copilot: 'GitHub Copilot', gemini: 'Gemini CLI', cline: 'Cline', 'tableau-studio': 'Tableau Studio'};
   const advertised = [...html.matchAll(/class="agent-name">([^<]+)<\/span>/g)].map(match => match[1]).sort();
   const supported = [...targetSource.matchAll(/name: "([^"]+)"/g)].map(match => match[1]).filter(name => name !== 'generic');
   for (const name of supported) assert.ok(labels[name], `Add homepage label for supported harness: ${name}`);
