@@ -288,10 +288,14 @@ func TestResolveRejectsHiddenArtifactPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	lineage := pullSampleLineage(t, workspace)
-	for _, source := range []string{pulled.ArtifactPath, filepath.Join(workspace, filepath.FromSlash(lineage.Path))} {
+	canonical, err := workspacecore.CanonicalRoot(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{pulled.ArtifactPath, filepath.Join(canonical, filepath.FromSlash(lineage.Path))} {
 		relative := func(path string) string {
 			t.Helper()
-			rel, err := filepath.Rel(workspace, path)
+			rel, err := filepath.Rel(canonical, path)
 			if err != nil {
 				t.Fatal(err)
 			}
