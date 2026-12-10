@@ -25,6 +25,7 @@ import (
 	"github.com/ahillspace/tadx/internal/cli/clierr"
 	"github.com/ahillspace/tadx/internal/cli/commandset"
 	contentcli "github.com/ahillspace/tadx/internal/cli/content"
+	desktopcli "github.com/ahillspace/tadx/internal/cli/desktop"
 	doctorcli "github.com/ahillspace/tadx/internal/cli/doctor"
 	envcli "github.com/ahillspace/tadx/internal/cli/env"
 	jobcli "github.com/ahillspace/tadx/internal/cli/job"
@@ -102,6 +103,7 @@ type RenderOptions struct {
 
 // Dependencies contains the explicitly wired Phase 0 command dependencies.
 type Dependencies struct {
+	Desktop               *desktopcli.Dependencies
 	Policy                *policycli.Dependencies
 	SessionOverview       SessionOverview
 	Update                *updatecli.Dependencies
@@ -242,6 +244,9 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 			}
 			return deps.Renderer.Render(result)
 		}
+	}
+	if deps.Desktop != nil && selection.Wants("desktop") {
+		root.AddCommand(desktopcli.New(*deps.Desktop, deps.Renderer))
 	}
 	if deps.Update != nil && selection.Wants("update") {
 		updateDependencies := *deps.Update

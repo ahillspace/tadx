@@ -456,6 +456,14 @@ func localImportPath(imported, modulePath string) (string, bool) {
 }
 
 func localImportAllowed(file, imported string) bool {
+	// The local pane adapter consumes public result types and the installation
+	// file guards. Resource execution stays in the composition root.
+	if hasPathPrefix(file, "internal/desktopdirectory") {
+		return matchesExact(imported, "actions/cache", "actions/env/profile", "actions/workspace", "internal/artifact", "internal/readsource", "internal/fsreplace", "internal/lock")
+	}
+	if file == "internal/app/desktop.go" && matchesExact(imported, "internal/desktopdirectory", "extensions/desktop") {
+		return true
+	}
 	// The native updater implements only the update action's runtime port.
 	// It may reuse release metadata and embedded installers, never Tableau wiring.
 	if hasPathPrefix(file, "internal/update") {

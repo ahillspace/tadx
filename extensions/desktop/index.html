@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TADX</title>
+  <link rel="stylesheet" href="./pane.css">
+  <script type="module" src="./pane.js"></script>
+</head>
+<body>
+  <main aria-label="TADX directory">
+    <section id="directory" aria-label="Directory">
+      <div class="toolbar">
+        <input id="filter" type="search" placeholder="Filter artifacts" aria-label="Filter artifacts" autocomplete="off">
+        <button type="button" id="reload" aria-label="Reload Inventory" title="Reload Inventory"></button>
+        <button type="button" id="activity" aria-label="Activity" title="Activity" hidden></button>
+      </div>
+      <p id="roots-status" role="status">Loading inventory…</p>
+      <div id="sources"></div>
+    </section>
+    <section id="detail" aria-label="Selection"></section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,473 @@
+package desktopdirectory
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Selection struct {
+	Action         string   `json:"action"`
+	Source         string   `json:"source"`
+	ID             string   `json:"id"`
+	Keys           []string `json:"keys"`
+	Workspace      string   `json:"workspace,omitempty"`
+	Environment    string   `json:"environment,omitempty"`
+	Project        string   `json:"project,omitempty"`
+	Overwrite      bool     `json:"overwrite,omitempty"`
+	IncludeExtract *bool    `json:"includeExtract,omitempty"`
+	IncludePds     bool     `json:"includePds,omitempty"`
+	IncludeChanges bool     `json:"includeChanges,omitempty"`
+}
+
+// The pane confirms an immutable preview by its single-use ticket. It cannot
+// provide replacement arguments when confirming a previously viewed operation.
+type Operations struct {
+	dir       *Directory
+	mu        sync.Mutex
+	executing sync.Mutex
+	tickets   map[string]previewTicket
+}
+
+func NewOperations(d *Directory) *Operations {
+	return &Operations{dir: d, tickets: make(map[string]previewTicket)}
+}
+
+type commandGroup struct {
+	kind     string
+	count    int
+	command  []string
+	transfer bool
+}
+
+func (g commandGroup) args(preview bool) []string {
+	args := slices.Clone(g.command)
+	if preview {
+		return append(args, "--preview")
+	}
+	if g.transfer {
+		return append(args, "--no-wait")
+	}
+	return args
+}
+
+type operationPlan struct {
+	selection Selection
+	groups    []commandGroup
+	roots     []rootIdentity
+	items     []itemIdentity
+}
+type rootIdentity struct{ id, identity, server, site, dir string }
+type itemIdentity struct{ kind, luid, path, canonical, state, fingerprint string }
+type previewTicket struct {
+	plan    operationPlan
+	expires time.Time
+}
+
+type groupResult struct {
+	Kind        string         `json:"kind"`
+	Count       int            `json:"count"`
+	State       string         `json:"state"`
+	Result      map[string]any `json:"result,omitempty"`
+	Message     string         `json:"message,omitempty"`
+	OperationID string         `json:"operationId,omitempty"`
+}
+type operationResult struct {
+	Groups      []groupResult `json:"groups"`
+	Ticket      string        `json:"ticket,omitempty"`
+	Restriction string        `json:"restriction,omitempty"`
+}
+
+func (o *Operations) Preview(ctx context.Context, s Selection) (any, error) {
+	p, err := o.prepare(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	result := operationResult{Groups: make([]groupResult, 0, len(p.groups))}
+	if s.Action == "upload" {
+		result.Restriction, err = o.uploadRestriction(ctx, s.Environment)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, g := range p.groups {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		doc, err := o.dir.run(ctx, g.args(true))
+		r := groupResult{Kind: g.kind, Count: g.count, State: "preview", Result: doc}
+		if err != nil || !completePreview(doc, g.count) {
+			r.State = "failed"
+			r.Message = "The group could not be previewed."
+			if err != nil {
+				r.Message = err.Error()
+			}
+			result.Groups = append(result.Groups, r)
+			result.Restriction = "A complete preview is required before confirmation."
+			return result, nil
+		}
+		result.Groups = append(result.Groups, r)
+	}
+	if result.Restriction == "" {
+		result.Ticket, err = o.save(p)
+	}
+	return result, err
+}
+
+// A bulk preview must account for every item. Successful submission and
+// partial-result documents are not confirmation previews.
+func completePreview(doc map[string]any, count int) bool {
+	single := func(item map[string]any) bool {
+		plan, _ := item["plan"].(map[string]any)
+		return item["error"] == nil && (item["status"] == "preview" || plan["mode"] == "preview")
+	}
+	if doc["error"] != nil {
+		return false
+	}
+	if rows, ok := doc["items"].([]any); ok {
+		if len(rows) != count || doc["status"] != "succeeded" {
+			return false
+		}
+		for _, raw := range rows {
+			row, _ := raw.(map[string]any)
+			result, _ := row["result"].(map[string]any)
+			if row["status"] != "succeeded" || !single(result) {
+				return false
+			}
+		}
+		return true
+	}
+	return count == 1 && single(doc)
+}
+
+func (o *Operations) Confirm(ctx context.Context, ticket string) (any, error) {
+	if !o.executing.TryLock() {
+		return nil, errors.New("another directory operation is being submitted")
+	}
+	defer o.executing.Unlock()
+	p, err := o.take(ticket)
+	if err != nil {
+		return nil, err
+	}
+	// A configured name can be reassigned and a local payload can change in
+	// place. Check both before passing the original request to the CLI guards.
+	fresh, err := o.prepare(ctx, p.selection)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(p.roots, fresh.roots) || !slices.Equal(p.items, fresh.items) || !reflect.DeepEqual(p.groups, fresh.groups) {
+		return nil, errors.New("the selected item or destination changed; preview the selection again")
+	}
+	if p.selection.Action == "upload" {
+		restriction, err := o.uploadRestriction(ctx, p.selection.Environment)
+		if err != nil {
+			return nil, err
+		}
+		if restriction != "" {
+			return nil, errors.New(restriction)
+		}
+	}
+	return operationResult{Groups: executeGroups(ctx, o.dir.run, p.groups)}, nil
+}
+
+func (o *Operations) save(plan operationPlan) (string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	now := time.Now()
+	for key, t := range o.tickets {
+		if !now.Before(t.expires) {
+			delete(o.tickets, key)
+		}
+	}
+	if len(o.tickets) >= 128 {
+		return "", errors.New("too many pending previews; confirm a pending preview or wait for it to expire")
+	}
+	key := rand.Text()
+	o.tickets[key] = previewTicket{plan: plan, expires: now.Add(15 * time.Minute)}
+	return key, nil
+}
+func (o *Operations) take(key string) (operationPlan, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	t, ok := o.tickets[key]
+	delete(o.tickets, key)
+	if !ok || !time.Now().Before(t.expires) {
+		return operationPlan{}, errors.New("this preview expired or was already confirmed; preview the selection again")
+	}
+	return t.plan, nil
+}
+
+func (o *Operations) prepare(ctx context.Context, s Selection) (operationPlan, error) {
+	var p operationPlan
+	if len(s.Keys) < 1 || len(s.Keys) > 100 {
+		return p, errors.New("select between 1 and 100 items")
+	}
+	rootKind := "workspace"
+	switch s.Action {
+	case "download":
+		rootKind = "site"
+	case "upload":
+	case "move", "delete":
+		if len(s.Keys) != 1 {
+			return p, errors.New("select one local item")
+		}
+	default:
+		return p, errors.New("unsupported directory operation")
+	}
+	if s.Source != rootKind {
+		return p, errors.New("the operation is unavailable for this inventory")
+	}
+	if s.Action != "delete" && s.IncludeChanges || s.Action != "download" && (s.IncludePds || s.IncludeExtract != nil) ||
+		(s.Action != "download" && s.Action != "upload") && s.Overwrite {
+		return p, errors.New("the selected option is unavailable for this operation")
+	}
+	addRoot := func(source, id string) error {
+		root, err := o.dir.RequireRoot(ctx, source, id)
+		if err != nil {
+			return err
+		}
+		p.roots = append(p.roots, rootIdentity{id: root.ID, identity: root.Identity, server: root.Server, site: root.Site, dir: root.Root})
+		return nil
+	}
+	if err := addRoot(rootKind, s.ID); err != nil {
+		return p, err
+	}
+	items, err := o.dir.Resolve(ctx, rootKind, s.ID, s.Action, s.Keys)
+	if err != nil {
+		return p, err
+	}
+	switch s.Action {
+	case "move", "download":
+		if s.Action == "move" && s.Workspace == s.ID {
+			return p, errors.New("choose another destination workspace")
+		}
+		if err := addRoot("workspace", s.Workspace); err != nil {
+			return p, err
+		}
+	case "upload":
+		if err := addRoot("site", s.Environment); err != nil {
+			return p, err
+		}
+		if _, err := o.dir.RequireProject(ctx, s.Environment, s.Project); err != nil {
+			return p, err
+		}
+	}
+	for _, item := range items {
+		p.items = append(p.items, itemIdentity{kind: item.Kind, luid: item.LUID, path: item.Path, canonical: item.Canonical, state: item.State, fingerprint: item.Fingerprint})
+	}
+	p.groups, err = operationGroups(s, items)
+	s.Keys = slices.Clone(s.Keys)
+	if s.IncludeExtract != nil {
+		extract := *s.IncludeExtract
+		s.IncludeExtract = &extract
+	}
+	p.selection = s
+	return p, err
+}
+
+func operationGroups(s Selection, items []Item) ([]commandGroup, error) {
+	if len(items) == 0 {
+		return nil, errors.New("select an item")
+	}
+	first := items[0]
+	if s.Action == "delete" || s.Action == "move" {
+		if len(items) != 1 {
+			return nil, errors.New("select one local item")
+		}
+		if !relativeItemPath(first.Path) {
+			return nil, errors.New("invalid managed artifact path")
+		}
+		var args []string
+		if s.Action == "move" {
+			args = []string{"workspace", "artifact", "move", "--source", s.ID, "--destination", s.Workspace, "--artifact", first.Path}
+		} else {
+			args = []string{"workspace", "artifact", "delete", "--workspace", s.ID, "--artifact", first.Path}
+			if s.IncludeChanges != (first.State == "dirty") {
+				return nil, errors.New("deleting a changed item requires explicit acknowledgement of its current state")
+			}
+			if s.IncludeChanges {
+				args = append(args, "--force")
+			}
+		}
+		return []commandGroup{{kind: first.Kind, count: 1, command: args}}, nil
+	}
+
+	var groups []commandGroup
+	seen := map[string]int{}
+	for _, item := range items {
+		if item.Kind != "workbook" && item.Kind != "datasource" && item.Kind != "flow" {
+			return nil, errors.New("this item cannot be transferred")
+		}
+		idx, ok := seen[item.Kind]
+		if !ok {
+			idx = len(groups)
+			seen[item.Kind] = idx
+			var args []string
+			switch s.Action {
+			case "download":
+				args = []string{"content", item.Kind, "pull", "--environment", s.ID, "--workspace", s.Workspace}
+			case "upload":
+				args = []string{"content", item.Kind, "publish", "--environment", s.Environment, "--workspace", s.ID, "--project-id", s.Project}
+			default:
+				return nil, errors.New("unsupported transfer")
+			}
+			groups = append(groups, commandGroup{kind: item.Kind, command: args, transfer: true})
+		}
+		g := &groups[idx]
+		if s.Action == "download" {
+			if item.LUID == "" {
+				return nil, errors.New("the source item has no Tableau content ID")
+			}
+			g.command = append(g.command, "--id", item.LUID)
+		} else {
+			if !relativeItemPath(item.Path) {
+				return nil, errors.New("invalid managed artifact path")
+			}
+			g.command = append(g.command, "--artifact", item.Path)
+		}
+		g.count++
+	}
+	for i := range groups {
+		g := &groups[i]
+		if s.Overwrite {
+			g.command = append(g.command, "--overwrite")
+		} else if s.Action == "upload" && g.kind == "datasource" {
+			g.command = append(g.command, "--create")
+		}
+		if s.Action == "download" && g.kind == "workbook" {
+			include := s.IncludeExtract == nil || *s.IncludeExtract
+			g.command = append(g.command, "--include-extract="+strconv.FormatBool(include))
+			if s.IncludePds {
+				g.command = append(g.command, "--include-pds")
+			}
+		}
+	}
+	return groups, nil
+}
+
+func (o *Operations) uploadRestriction(ctx context.Context, environment string) (string, error) {
+	doc, err := o.dir.run(ctx, []string{"mutation", "status", "--environment", environment})
+	if err != nil {
+		return "", err
+	}
+	if restriction, _ := doc["restriction"].(string); restriction != "" {
+		return restriction, nil
+	}
+	sites, _ := doc["sites"].([]any)
+	for _, v := range sites {
+		row, _ := v.(map[string]any)
+		if row["environment"] == environment && row["enabled"] == true {
+			return "", nil
+		}
+	}
+	return "Remote mutations are disabled for this site.", nil
+}
+
+func executeGroups(ctx context.Context, run Run, groups []commandGroup) []groupResult {
+	results := make([]groupResult, 0, len(groups))
+	proceed := true
+	for _, g := range groups {
+		r := groupResult{Kind: g.kind, Count: g.count}
+		if ctx.Err() != nil || !proceed {
+			r.State = "skipped"
+			r.Message = "This group was not submitted."
+		} else {
+			doc, err := run(ctx, g.args(false))
+			r.Result = doc
+			r.OperationID = findReceipt(doc, 0)
+			r.State = resultState(doc)
+			if err != nil {
+				r.Message = err.Error()
+				failure, _ := doc["error"].(map[string]any)
+				switch failure["outcome"] {
+				case "not_attempted", "not_applied":
+					r.State = "failed"
+				case "unknown":
+					r.State = "unknown"
+				case "partial":
+					r.State = "partial"
+				default:
+					if r.State == "pending" || doc == nil {
+						r.State = "unknown"
+					} else if r.State != "partial" && r.State != "unknown" {
+						r.State = "failed"
+					}
+				}
+			}
+			proceed = err == nil && (r.State == "succeeded" || r.State == "pending")
+		}
+		results = append(results, r)
+	}
+	return results
+}
+
+func findReceipt(doc map[string]any, depth int) string {
+	if depth > 4 {
+		return ""
+	}
+	if id, ok := doc["operation_id"].(string); ok && id != "" {
+		return id
+	}
+	for _, k := range []string{"output", "tracking", "result", "operation"} {
+		if child, ok := doc[k].(map[string]any); ok {
+			if id := findReceipt(child, depth+1); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+func resultState(doc map[string]any) string {
+	result := doc
+	if sub, ok := result["output"].(map[string]any); ok {
+		result = sub
+	}
+	status, _ := result["status"].(string)
+	if status == "" {
+		if sub, ok := result["result"].(map[string]any); ok {
+			status, _ = sub["status"].(string)
+		}
+	}
+	if status == "" {
+		status, _ = result["state"].(string)
+	}
+	status = strings.ToLower(status)
+	if strings.Contains(status, "partial") {
+		return "partial"
+	}
+	switch status {
+	case "queued", "running", "accepted", "pending", "started", "starting", "requested", "remote_pending", "in_progress", "submitted":
+		return "pending"
+	case "succeeded", "success", "completed", "complete", "finished", "moved", "deleted", "published", "pulled", "downloaded":
+		return "succeeded"
+	case "error", "failed", "canceled", "cancelled":
+		return "failed"
+	case "interrupted", "unknown", "indeterminate":
+		return "unknown"
+	}
+	if doc["error"] != nil {
+		return "failed"
+	}
+	return "unknown"
+}
+
+func (o *Operations) Inspect(ctx context.Context, id string) (any, error) {
+	if id == "" || len(id) > 128 || strings.TrimSpace(id) != id || strings.ContainsAny(id, "/\\:\x00\r\n") {
+		return nil, errors.New("invalid operation ID")
+	}
+	doc, err := o.dir.run(ctx, []string{"job", "inspect", "--operation-id", id})
+	// A saved failed operation can be returned in the CLI error envelope.
+	if err != nil && findReceipt(doc, 0) != id {
+		return nil, err
+	}
+	if findReceipt(doc, 0) != id {
+		return nil, errors.New("the CLI did not return the requested operation ID")
+	}
+	return doc, nil
+}

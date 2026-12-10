@@ -188,7 +188,7 @@ func writeRootHelp(out io.Writer, root *cobra.Command) {
 		names []string
 	}{
 		{"discover and manage Tableau", []string{"search", "content", "catalog", "admin", "pulse"}},
-		{"local state", []string{"cache", "workspace", "last"}},
+		{"local state", []string{"cache", "workspace", "desktop", "last"}},
 		{"setup and diagnostics", []string{"env", "auth", "mutation", "policy", "agent", "doctor", "capability", "update", "version", "completion"}},
 	}
 	remaining := map[string]*cobra.Command{}

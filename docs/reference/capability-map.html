@@ -300,13 +300,13 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
       <p class="hero-copy">Every TADX CLI command, what it does, and its execution context.</p>
     </div>
     <div class="source-meta">
-      <p><strong id="sourceTotal">127</strong> TADX CLI commands.<br>Static inventory. Machine authority is not evaluated.</p>
+      <p><strong id="sourceTotal">131</strong> TADX CLI commands.<br>Static inventory. Machine authority is not evaluated.</p>
       <p><a href="capabilities.json">JSON inventory <span aria-hidden="true">↗</span></a></p>
     </div>
   </header>
   <div class="inventory-band">
     <section class="stats" aria-label="Filter TADX CLI commands by registry status">
-      <button class="stat-card implemented" type="button" data-card-filter="state" data-card-value="implemented" aria-pressed="false" title="Filter implemented capabilities"><span class="stat-number" id="implementedCount">127</span><span>Implemented</span></button>
+      <button class="stat-card implemented" type="button" data-card-filter="state" data-card-value="implemented" aria-pressed="false" title="Filter implemented capabilities"><span class="stat-number" id="implementedCount">131</span><span>Implemented</span></button>
       <button class="stat-card planned" type="button" data-card-filter="state" data-card-value="planned" aria-pressed="false" title="Filter planned capabilities"><span class="stat-number" id="plannedCount">0</span><span>Planned</span></button>
       <button class="stat-card blocked" type="button" data-card-filter="blocker" data-card-value="blocked" aria-pressed="false" title="Filter verification-blocked capabilities"><span class="stat-number" id="blockedCount">0</span><span>Blocked</span></button>
     </section>
@@ -320,7 +320,7 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
         <input id="searchInput" type="search" placeholder="Search commands, tasks, or IDs" autocomplete="off" aria-keyshortcuts="/">
         <kbd aria-hidden="true">/</kbd>
       </div>
-      <div class="result-count" role="status"><strong id="matchedCount">0</strong> / <span id="totalCount">127</span> commands shown</div>
+      <div class="result-count" role="status"><strong id="matchedCount">0</strong> / <span id="totalCount">131</span> commands shown</div>
     </div>
     <div class="workspace">
       <aside class="controls" aria-labelledby="filters-heading">
@@ -414,7 +414,7 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
     </details>
   </section>
   <footer class="footer">
-    <div><p>Source: <a href="https://github.com/ahillspace/tadx/tree/main/internal/capability">executable capability registry</a>. <span id="footerTotal">127</span> CLI commands in this snapshot. Self-contained; no external libraries or network requests.</p><p>Use <code>tadx -h</code> for the command index and resource help, such as <code>tadx content workbook -h</code>, for action syntax.</p></div>
+    <div><p>Source: <a href="https://github.com/ahillspace/tadx/tree/main/internal/capability">executable capability registry</a>. <span id="footerTotal">131</span> CLI commands in this snapshot. Self-contained; no external libraries or network requests.</p><p>Use <code>tadx -h</code> for the command index and resource help, such as <code>tadx content workbook -h</code>, for action syntax.</p></div>
     <nav aria-label="Reference links"><a href="https://github.com/ahillspace/tadx/blob/main/docs/reference/capabilities.md">Text reference</a><a href="https://github.com/ahillspace/tadx/blob/main/docs/reference/shorthand.md">Shorthand</a><a href="https://github.com/ahillspace/tadx/blob/main/docs/architecture/tadx-architecture.excalidraw">Architecture</a></nav>
   </footer>
   <p id="copyStatus" class="sr-only" role="status"></p>
@@ -2233,6 +2233,118 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
       "content",
       "datasource",
       "update"
+    ],
+    "raw_capable": false
+  },
+  {
+    "id": "desktop.install",
+    "surface": "tadx desktop install",
+    "outcome": "Install the Tableau Desktop directory manifest and per-user login helper.",
+    "type": "change",
+    "disposition": "ship",
+    "owner": "cli",
+    "selectors": "Existing repository directory, publisher contact and optional manual startup",
+    "availability": "Local; Windows and macOS login startup",
+    "local_write": true,
+    "remote_mutation": false,
+    "administrative": false,
+    "supports_preview": false,
+    "supports_batch": false,
+    "safety_guard": "Per-user installation, exact-origin signed pane requests and original command policy checks",
+    "artifact_effect": "Writes the standalone manifest, installation record and optional user login entry",
+    "upstream_operation": "Tableau Desktop workspace extension manifest",
+    "evidence": "internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go",
+    "evidence_level": "local-contract",
+    "verification": "ready",
+    "implementation": "implemented",
+    "validation": "Local manifest, pairing and loopback service tests",
+    "command_path": [
+      "desktop",
+      "install"
+    ],
+    "raw_capable": false
+  },
+  {
+    "id": "desktop.pair",
+    "surface": "tadx desktop pair",
+    "outcome": "Pair the Tableau Desktop directory with a browser profile.",
+    "type": "change",
+    "disposition": "ship",
+    "owner": "cli",
+    "selectors": "P-256 public key displayed in the extension",
+    "availability": "Local; Windows and macOS login startup",
+    "local_write": true,
+    "remote_mutation": false,
+    "administrative": false,
+    "supports_preview": false,
+    "supports_batch": false,
+    "safety_guard": "Per-user installation, exact-origin signed pane requests and original command policy checks",
+    "artifact_effect": "Records the authorized public key",
+    "upstream_operation": "Tableau Desktop workspace extension manifest",
+    "evidence": "internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go",
+    "evidence_level": "local-contract",
+    "verification": "ready",
+    "implementation": "implemented",
+    "validation": "Local manifest, pairing and loopback service tests",
+    "command_path": [
+      "desktop",
+      "pair"
+    ],
+    "raw_capable": false
+  },
+  {
+    "id": "desktop.serve",
+    "surface": "tadx desktop serve",
+    "outcome": "Serve the installed Tableau Desktop directory on loopback.",
+    "type": "change",
+    "disposition": "ship",
+    "owner": "cli",
+    "selectors": "Current Desktop directory installation",
+    "availability": "Local; Windows and macOS login startup",
+    "local_write": true,
+    "remote_mutation": false,
+    "administrative": false,
+    "supports_preview": false,
+    "supports_batch": false,
+    "safety_guard": "Per-user installation, exact-origin signed pane requests and original command policy checks",
+    "artifact_effect": "Runs the local helper and delegates bounded requests to their original TADX operations",
+    "upstream_operation": "Tableau Desktop workspace extension manifest",
+    "evidence": "internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go",
+    "evidence_level": "local-contract",
+    "verification": "ready",
+    "implementation": "implemented",
+    "validation": "Local manifest, pairing and loopback service tests",
+    "command_path": [
+      "desktop",
+      "serve"
+    ],
+    "raw_capable": false
+  },
+  {
+    "id": "desktop.uninstall",
+    "surface": "tadx desktop uninstall",
+    "outcome": "Remove the installed Tableau Desktop directory and its login entry.",
+    "type": "change",
+    "disposition": "ship",
+    "owner": "cli",
+    "selectors": "Current Desktop directory installation",
+    "availability": "Local; Windows and macOS login startup",
+    "local_write": true,
+    "remote_mutation": false,
+    "administrative": false,
+    "supports_preview": false,
+    "supports_batch": false,
+    "safety_guard": "Per-user installation, exact-origin signed pane requests and original command policy checks",
+    "artifact_effect": "Removes the recorded manifest, pairing and owned login entry",
+    "upstream_operation": "Tableau Desktop workspace extension manifest",
+    "evidence": "internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go",
+    "evidence_level": "local-contract",
+    "verification": "ready",
+    "implementation": "implemented",
+    "validation": "Local manifest, pairing and loopback service tests",
+    "command_path": [
+      "desktop",
+      "uninstall"
     ],
     "raw_capable": false
   },

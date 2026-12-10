@@ -9,6 +9,7 @@ import (
 )
 
 var commandAliases = map[string]string{
+	"desktop": "dsk", "pair": "pr", "serve": "srv",
 	"policy": "pol", "samples": "smp", "validate": "vld",
 	"group-member": "gm", "label-value": "lv", "label-category": "lc",
 	"catalog": "cat", "database": "db", "table": "tbl", "column": "col", "audit": "aud", "label": "lbl", "value": "val", "category": "ctg",
@@ -35,6 +36,7 @@ var flagShorthands = map[string]string{
 }
 
 var flagLongAliases = map[string]string{
+	"author-email": "aem", "no-startup": "nst", "repository": "rep",
 	"fields": "fds", "datasource": "ds",
 	"output":   "out",
 	"template": "tpl",

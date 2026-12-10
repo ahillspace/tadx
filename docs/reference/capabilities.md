@@ -67,6 +67,10 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `datasource.schema` | cli | ship | ready | implemented | `tadx content datasource schema` |
 | `datasource.structure` | cli | ship | ready | implemented | `tadx content datasource structure` |
 | `datasource.update` | cli | ship | ready | implemented | `tadx content datasource update` |
+| `desktop.install` | cli | ship | ready | implemented | `tadx desktop install` |
+| `desktop.pair` | cli | ship | ready | implemented | `tadx desktop pair` |
+| `desktop.serve` | cli | ship | ready | implemented | `tadx desktop serve` |
+| `desktop.uninstall` | cli | ship | ready | implemented | `tadx desktop uninstall` |
 | `doctor.run` | cli | ship | ready | implemented | `tadx doctor` |
 | `env.profile.add` | cli | ship | ready | implemented | `tadx env add` |
 | `env.profile.get` | cli | ship | ready | implemented | `tadx env get` |
@@ -1722,6 +1726,114 @@ Rename one exact published datasource or replace its owner, or preview the opera
 - Validation or blocker: Contract-verified bounded rename and owner replacement with preview, no-op, drift, and uncertain outcome
 - Blocker ID: None
 - Command binding: `tadx content datasource update`
+
+### `desktop.install`
+
+Install the Tableau Desktop directory manifest and per-user login helper.
+
+- Surface: tadx desktop install
+- Operation type: change
+- Owner: cli
+- Selectors: Existing repository directory, publisher contact and optional manual startup
+- Products and availability: Local; Windows and macOS login startup
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: Yes
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Per-user installation, exact-origin signed pane requests and original command policy checks
+- Artifact effect: Writes the standalone manifest, installation record and optional user login entry
+- Upstream operation: Tableau Desktop workspace extension manifest
+- Evidence: internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go
+- Validation or blocker: Local manifest, pairing and loopback service tests
+- Blocker ID: None
+- Command binding: `tadx desktop install`
+
+### `desktop.pair`
+
+Pair the Tableau Desktop directory with a browser profile.
+
+- Surface: tadx desktop pair
+- Operation type: change
+- Owner: cli
+- Selectors: P-256 public key displayed in the extension
+- Products and availability: Local; Windows and macOS login startup
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: Yes
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Per-user installation, exact-origin signed pane requests and original command policy checks
+- Artifact effect: Records the authorized public key
+- Upstream operation: Tableau Desktop workspace extension manifest
+- Evidence: internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go
+- Validation or blocker: Local manifest, pairing and loopback service tests
+- Blocker ID: None
+- Command binding: `tadx desktop pair`
+
+### `desktop.serve`
+
+Serve the installed Tableau Desktop directory on loopback.
+
+- Surface: tadx desktop serve
+- Operation type: change
+- Owner: cli
+- Selectors: Current Desktop directory installation
+- Products and availability: Local; Windows and macOS login startup
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: Yes
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Per-user installation, exact-origin signed pane requests and original command policy checks
+- Artifact effect: Runs the local helper and delegates bounded requests to their original TADX operations
+- Upstream operation: Tableau Desktop workspace extension manifest
+- Evidence: internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go
+- Validation or blocker: Local manifest, pairing and loopback service tests
+- Blocker ID: None
+- Command binding: `tadx desktop serve`
+
+### `desktop.uninstall`
+
+Remove the installed Tableau Desktop directory and its login entry.
+
+- Surface: tadx desktop uninstall
+- Operation type: change
+- Owner: cli
+- Selectors: Current Desktop directory installation
+- Products and availability: Local; Windows and macOS login startup
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: Yes
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Per-user installation, exact-origin signed pane requests and original command policy checks
+- Artifact effect: Removes the recorded manifest, pairing and owned login entry
+- Upstream operation: Tableau Desktop workspace extension manifest
+- Evidence: internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go
+- Validation or blocker: Local manifest, pairing and loopback service tests
+- Blocker ID: None
+- Command binding: `tadx desktop uninstall`
 
 ### `doctor.run`
 

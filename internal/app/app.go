@@ -144,6 +144,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		BatchOptions:          capability.BatchOptions(),
 		BatchTargets:          batchTargetResolver{runtime: runtime},
 		ConfigPath:            &runtime.configPath,
+		Desktop:               desktopCommands(options, &runtime.configPath),
 		MutationsEnabled:      false,
 		MutationPolicy:        registryMutationPolicy{},
 		Policy:                runtime.policyDependencies(),
