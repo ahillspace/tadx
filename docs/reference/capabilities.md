@@ -89,6 +89,7 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `job.inspect` | cli | ship | ready | implemented | `tadx job inspect` |
 | `job.wait` | cli | ship | ready | implemented | `tadx job wait` |
 | `last` | cli | ship | ready | implemented | `tadx last` |
+| `lineage.inspect` | cli | ship | ready | implemented | `tadx catalog lineage inspect` |
 | `lineage.pull` | cli | ship | ready | implemented | `tadx catalog lineage pull` |
 | `mutation.set` | cli | ship | ready | implemented | `tadx mutation set` |
 | `mutation.status` | cli | ship | ready | implemented | `tadx mutation status` |
@@ -2320,6 +2321,33 @@ Display one globally saved full result and timestamp without re-execution.
 - Validation or blocker: No-network saved result display
 - Blocker ID: None
 - Command binding: `tadx last`
+
+### `lineage.inspect`
+
+Show the upstream, downstream, and contained items Tableau reports for a workbook, published data source, or flow.
+
+- Surface: tadx catalog lineage inspect
+- Operation type: inspect
+- Owner: cli
+- Selectors: Environment, content kind and exact REST LUID
+- Products and availability: Cloud / Server with Metadata API access
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: No
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Verify the Metadata root against the selected REST LUID. Preserve partial graph coverage.
+- Artifact effect: None
+- Upstream operation: Bounded, single-hop Metadata API lineage reads
+- Evidence: docs/evidence/lineage-metadata-contract.md
+- Validation or blocker: Contract-tested workbook containment, upstream data sources and partial reads
+- Blocker ID: None
+- Command binding: `tadx catalog lineage inspect`
 
 ### `lineage.pull`
 

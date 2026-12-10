@@ -77,6 +77,17 @@ type previewTicket struct {
 	expires time.Time
 }
 
+// transferItem projects a saved worker result onto the selected artifact.
+type transferItem struct {
+	Selector  string `json:"selector,omitempty"`
+	Name      string `json:"name,omitempty"`
+	State     string `json:"state"`
+	Message   string `json:"message,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	Path      string `json:"path,omitempty"`
+	LUID      string `json:"luid,omitempty"`
+}
+
 type groupResult struct {
 	Kind        string         `json:"kind"`
 	Count       int            `json:"count"`
@@ -84,6 +95,9 @@ type groupResult struct {
 	Result      map[string]any `json:"result,omitempty"`
 	Message     string         `json:"message,omitempty"`
 	OperationID string         `json:"operationId,omitempty"`
+	Items       []transferItem `json:"items,omitempty"`
+	Watching    bool           `json:"watching,omitempty"`
+	Action      string         `json:"action,omitempty"`
 }
 type operationResult struct {
 	Groups      []groupResult `json:"groups"`
@@ -157,6 +171,23 @@ func completePreview(doc map[string]any, count int) bool {
 		return true
 	}
 	return count == 1 && single(doc)
+}
+
+// Download goes straight from the current site selection and workspace to pull.
+// Every other action must use its reviewed, single-use confirmation.
+func (o *Operations) Download(ctx context.Context, s Selection) (any, error) {
+	if s.Action != "download" {
+		return nil, errors.New("choose a site item to download")
+	}
+	if !o.executing.TryLock() {
+		return nil, errors.New("another extension operation is being submitted")
+	}
+	defer o.executing.Unlock()
+	p, err := o.prepare(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	return operationResult{Groups: executeGroups(ctx, o.dir.run, p.groups)}, nil
 }
 
 func (o *Operations) Confirm(ctx context.Context, ticket string) (any, error) {
@@ -396,9 +427,8 @@ func executeGroups(ctx context.Context, run Run, groups []commandGroup) []groupR
 				commandCtx = g.confirmation(ctx)
 			}
 			doc, err := run(commandCtx, g.args(false))
-			r.Result = doc
-			r.OperationID = findReceipt(doc, 0)
-			r.State = resultState(doc)
+			r = transferStatus(doc)
+			r.Kind, r.Count = g.kind, g.count
 			if err != nil {
 				r.Message = err.Error()
 				failure, _ := doc["error"].(map[string]any)
@@ -416,6 +446,11 @@ func executeGroups(ctx context.Context, run Run, groups []commandGroup) []groupR
 						r.State = "failed"
 					}
 				}
+			}
+			// A worker can have accepted a request even when submission
+			// lost acknowledgement. Inspect its receipt before inferring failure.
+			if err != nil && r.State == "unknown" && r.OperationID != "" {
+				r.Watching = true
 			}
 			proceed = err == nil && (r.State == "succeeded" || r.State == "pending")
 		}
@@ -463,6 +498,8 @@ func resultState(doc map[string]any) string {
 		return "pending"
 	case "succeeded", "success", "completed", "complete", "finished", "moved", "deleted", "published", "pulled", "downloaded":
 		return "succeeded"
+	case "skipped":
+		return "skipped"
 	case "error", "failed", "canceled", "cancelled":
 		return "failed"
 	case "interrupted", "unknown", "indeterminate":
@@ -486,5 +523,74 @@ func (o *Operations) Inspect(ctx context.Context, id string) (any, error) {
 	if findReceipt(doc, 0) != id {
 		return nil, errors.New("the CLI did not return the requested operation ID")
 	}
-	return doc, nil
+	return transferStatus(doc), nil
+}
+
+// Job inspection and the first no-wait reply use the same CLI snapshots. Send
+// only the status, artifact location and per-item outcome to the pane.
+func transferStatus(doc map[string]any) groupResult {
+	r := groupResult{State: resultState(doc), OperationID: findReceipt(doc, 0)}
+	payload := doc
+	if out, ok := doc["output"].(map[string]any); ok {
+		payload = out
+	}
+	op, _ := doc["operation"].(string)
+	if op == "" {
+		op, _ = payload["operation"].(string)
+	}
+	kind, verb, _ := strings.Cut(op, ".")
+	switch verb {
+	case "pull":
+		r.Action, r.Kind = "download", kind
+	case "publish":
+		r.Action, r.Kind = "upload", kind
+	}
+	failure, _ := doc["error"].(map[string]any)
+	r.Message, _ = failure["summary"].(string)
+	// A saved error can include an artifact produced before a later step failed.
+	switch failure["outcome"] {
+	case "partial":
+		r.State = "partial"
+	case "unknown":
+		r.State = "unknown"
+	case "not_attempted", "not_applied":
+		r.State = "failed"
+	}
+	tracking, _ := doc["tracking"].(map[string]any)
+	pending, _ := payload["pending"].(float64)
+	r.Watching = r.State == "pending" || (r.State == "partial" && (tracking["worker_alive"] == true || (tracking == nil && pending > 0)))
+	items, batch := payload["items"].([]any)
+	if !batch {
+		item := transferItem{State: r.State}
+		if projectedArtifact(payload, &item) {
+			r.Items = []transferItem{item}
+		}
+		return r
+	}
+	for _, row := range items {
+		entry, _ := row.(map[string]any)
+		item := transferItem{State: resultState(entry)}
+		item.Selector, _ = entry["selector"].(string)
+		if fail, ok := entry["error"].(map[string]any); ok {
+			item.Message, _ = fail["summary"].(string)
+		}
+		detail, _ := entry["result"].(map[string]any)
+		projectedArtifact(detail, &item)
+		r.Items = append(r.Items, item)
+	}
+	return r
+}
+
+func projectedArtifact(doc map[string]any, item *transferItem) bool {
+	a, ok := doc["artifact"].(map[string]any)
+	if !ok {
+		return false
+	}
+	item.Name, _ = a["name"].(string)
+	item.LUID, _ = a["source_luid"].(string)
+	item.Workspace, _ = a["workspace"].(string)
+	if p, _ := a["path"].(string); relativeItemPath(p) {
+		item.Path = p
+	}
+	return true
 }

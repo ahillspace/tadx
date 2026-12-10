@@ -120,7 +120,7 @@ func (d *Directory) cachedKind(ctx context.Context, root Root, kind, generatedAt
 			continue
 		}
 		item := Item{Key: directoryKey(root, kind, "", row.LUID), Name: row.Name, Kind: kind, LUID: row.LUID, Project: row.Project,
-			State: state, Detail: row.Description, Updated: row.Updated, Observation: observed, Actions: []string{"download"}}
+			State: state, Detail: row.Description, Updated: row.Updated, Observation: observed, Actions: []string{"download", "lineage"}}
 		if row.URL != "" && row.URL == strings.TrimSpace(row.URL) && !strings.Contains(row.URL, `\`) {
 			origin, err := artifact.NormalizeServerOrigin(row.URL)
 			if err == nil && origin == serverOrigin {
@@ -156,10 +156,9 @@ func connectProjects(view *InventoryView) {
 	}
 	for i := range view.Items {
 		item := &view.Items[i]
-		name := fmt.Sprintf("Unknown project (%s)", item.Project)
+		name := "Unknown project"
 		if item.Project == "" {
 			item.Project = unknown
-			name = "Unknown project"
 		}
 		if at, exists := byID[item.Project]; !exists || at < 0 {
 			byID[item.Project] = len(view.Projects)

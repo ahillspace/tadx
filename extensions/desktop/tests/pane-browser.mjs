@@ -16,7 +16,7 @@ before(async () => {
       res.writeHead(200, {'Content-Type': 'text/javascript'});
       return res.end('export const request = (method, params) => window.fixtureRequest(method, params);');
     }
-    if (!['index.html', 'pane.js', 'pane.css'].includes(file)) {
+    if (!['index.html', 'pane.js', 'artifacts.js', 'pane.css'].includes(file)) {
       res.writeHead(404);
       return res.end();
     }
@@ -54,7 +54,7 @@ function fixture() {
     kind: 'workbook',
     project: 'weekly',
     state: 'Cached',
-    actions: ['download']
+    actions: ['download', 'lineage']
   };
   const other = {
     key: 'remote-orders',
@@ -63,10 +63,11 @@ function fixture() {
     kind: 'datasource',
     project: 'weekly',
     state: 'Cached',
-    actions: ['download', 'openRemote']
+    actions: ['download', 'lineage', 'openRemote']
   };
   const local = {
     key: 'local-sales',
+    luid: 'r-sales',
     name: 'Weekly sales',
     kind: 'workbook',
     state: 'dirty',
@@ -96,9 +97,34 @@ function fixture() {
         groups: [{kind: 'workbook', count: params.keys.length, state: 'preview', result: {intent: params.action}}]
       };
     if (method === 'confirm')
-      return {groups: [{kind: 'workbook', count: 1, state: 'pending', operationId: 'op-example'}]};
-    if (method === 'inspect') return {status: 'succeeded'};
-    if (method === 'open') return {message: 'Opened the selected file in the system preview.'};
+      return {groups: [{kind: 'workbook', count: 1, state: 'pending', watching: true, operationId: 'op-example'}]};
+    if (method === 'download') {
+      const kinds = params.keys.map(key => key === remote.key ? 'workbook' : 'datasource');
+      return {groups: kinds.map(kind => ({kind, count: 1, state: 'pending', watching: true, operationId: 'op-' + kind}))};
+    }
+    if (method === 'inspect') {
+      if (params.id === 'op-datasource') return {state: 'failed', message: 'The data source is unavailable.'};
+      if (params.id === 'op-workbook') return {state: 'succeeded', items: [{
+        state: 'succeeded', luid: 'r-sales', path: local.path, workspace: folder.id, name: remote.name
+      }]};
+      return {state: 'succeeded'};
+    }
+    if (method === 'open' && params.action === 'openMetadata')
+      return {kind: 'workbook', project: 'Trading', site: 'Retail', sources: ['Orders'], file: 'sales.twb'};
+    if (method === 'open') return {message: 'Sent the workbook to Tableau Desktop.'};
+    if (method === 'lineage') {
+      if (flags.failure) throw new Error('Lineage is unavailable for this item.');
+      return {root: 'root', complete: false, nodes: [
+        {id: 'root', name: 'Weekly sales', kind: 'workbook'},
+        {id: '1', name: 'Orders', kind: 'datasource'},
+        {id: '2', name: 'Targets', kind: 'embedded_datasource'},
+        {id: '3', name: 'Sales ledger', kind: 'table'}
+      ], edges: [
+        {from: '1', to: 'root', relationship: 'upstream'},
+        {from: 'root', to: '2', relationship: 'contains'},
+        {from: '3', to: 'root', relationship: 'upstream'}
+      ]};
+    }
     throw new Error('unexpected ' + method);
   };
   return {log, flags, call};
@@ -122,8 +148,8 @@ test('docked tree selects an exact local item, opens its managed payload and ret
   await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
   await p.getByRole('heading', {name: 'Weekly sales'}).waitFor();
   assert.equal(await p.getByRole('button', {name: 'Download…'}).isVisible(), false);
-  await p.getByRole('button', {name: 'Open payload'}).click();
-  await p.getByText('Opened the selected file in the system preview.', {exact: true}).waitFor();
+  await p.getByRole('button', {name: 'Open workbook'}).click();
+  await p.getByText('Sent the workbook to Tableau Desktop.', {exact: true}).waitFor();
   assert.deepEqual(
       log.at(-1), ['open', {source: 'workspace', id: 'authoring', action: 'openPayload', keys: ['local-sales']}]);
   await p.getByRole('button', {name: 'Inventory', exact: true}).click();
@@ -154,32 +180,61 @@ test('upload previews a selected project by ID, confirms once, then restores its
     }
   ]);
   await p.getByRole('button', {name: 'Confirm upload', exact: true}).click();
-  await p.getByText('op-example', {exact: true}).waitFor();
+  await p.getByText('Uploading… · Retail', {exact: true}).waitFor();
+  assert.equal(await p.getByText('op-example', {exact: true}).count(), 0);
   assert.deepEqual(log.filter(([m]) => m === 'confirm'), [['confirm', {ticket: 'example-ticket'}]]);
   await p.reload();
   await p.getByRole('button', {name: 'Activity', exact: true}).click();
-  await p.getByRole('button', {name: 'Check Operation'}).click();
-  await p.getByText('succeeded', {exact: true}).first().waitFor();
-  assert.deepEqual(log.at(-1), ['inspect', {id: 'op-example'}]);
+  await p.getByText('Uploaded · Retail', {exact: true}).waitFor();
+  await p.locator('#detail').getByRole('heading', {name: 'Weekly sales'}).waitFor();
+  assert.ok(log.some(([method, p]) => method === 'inspect' && p.id === 'op-example'));
+  assert.equal(await p.locator('#detail').getByText('op-example').count(), 0);
 });
 
-test('site bulk download retains explicit selections through filtering and supports a read-only preview', async t => {
-  const {p, log, flags} = await visit(t, 350);
-  flags.previewOnly = true;
+test('bulk downloads run without preview and show named success and failure automatically', async t => {
+  const {p, log} = await visit(t, 350);
   await p.getByRole('button', {name: 'Retail', exact: true}).click();
-  await p.getByRole('button', {name: 'Bulk Actions'}).click();
+  await p.getByRole('button', {name: 'Download several…'}).click();
   await p.getByLabel('Weekly sales', {exact: true}).check();
-  await p.getByRole('searchbox', {name: 'Filter items'}).fill('Orders');
+  await p.locator('#detail').getByRole('searchbox', {name: 'Filter items'}).fill('Orders');
   await p.getByLabel('Orders', {exact: true}).check();
   await p.getByRole('button', {name: 'Continue', exact: true}).click();
   await p.getByLabel('Destination workspace').selectOption('authoring');
-  await p.getByRole('button', {name: 'Preview', exact: true}).click();
-  await p.getByText('Site consent is disabled.').waitFor();
-  assert.equal(await p.getByRole('button', {name: 'Confirm download'}).count(), 0);
-  const params = log.find(([method]) => method === 'preview')[1];
+  await p.getByRole('button', {name: 'Download', exact: true}).click();
+  await p.getByText('Downloaded · Authoring', {exact: true}).waitFor();
+  await p.getByText('Failed · Authoring', {exact: true}).waitFor();
+  await p.getByText('The data source is unavailable.').waitFor();
+  await p.getByRole('button', {name: 'Reveal folder'}).click();
+  assert.deepEqual(log.at(-1), ['open', {source: 'workspace', id: 'authoring', action: 'reveal', keys: ['local-sales']}]);
+  await p.getByRole('button', {name: 'Back to item'}).click();
+  await p.getByRole('button', {name: 'Inventory', exact: true}).click();
+  await p.getByRole('button', {name: 'Activity', exact: true}).click();
+  await p.getByText('Downloaded · Authoring', {exact: true}).waitFor();
+  assert.equal(await p.locator('#detail').getByRole('heading', {name: 'Orders'}).count(), 1);
+  assert.equal(await p.getByText('op-workbook', {exact: true}).count(), 0);
+  assert.ok(!log.some(([method]) => method === 'preview' || method === 'confirm'));
+  const submissions = log.filter(([method]) => method === 'download');
+  assert.equal(submissions.length, 1);
+  const params = submissions[0][1];
   assert.deepEqual(params.keys, ['remote-sales', 'remote-orders']);
   assert.equal(params.workspace, 'authoring');
   assert.equal(params.includeExtract, true);
+});
+
+test('a single workbook downloads directly to the chosen workspace', async t => {
+  const {p, log} = await visit(t, 350);
+  await p.getByRole('button', {name: 'Expand Retail', exact: true}).click();
+  await p.getByRole('button', {name: 'Expand Trading', exact: true}).click();
+  await p.getByRole('button', {name: 'Expand Weekly', exact: true}).click();
+  await p.getByRole('button', {name: 'Expand Workbooks', exact: true}).click();
+  await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
+  await p.getByRole('button', {name: 'Download…', exact: true}).click();
+  await p.getByRole('button', {name: 'Download', exact: true}).click();
+  await p.getByText('Downloaded · Authoring', {exact: true}).waitFor();
+  await p.getByRole('button', {name: 'Open workbook'}).click();
+  assert.deepEqual(log.at(-1), ['open', {source: 'workspace', id: 'authoring', action: 'openPayload', keys: ['local-sales']}]);
+  assert.equal(log.filter(([method]) => method === 'download').length, 1);
+  assert.ok(!log.some(([method]) => method === 'preview' || method === 'lineage' || method === 'confirm'));
 });
 
 test('changed local data needs acknowledgment and only the exact local copy is targeted', async t => {
@@ -203,14 +258,14 @@ test('failed workspace read and explicit cache refresh stay distinct from an emp
   flags.failure = true;
   await p.getByRole('button', {name: 'Expand Authoring'}).click();
   await p.getByRole('alert').filter({hasText: 'Workspace is unavailable.'}).waitFor();
-  assert.equal(await p.getByText('No managed items.').count(), 0);
+  assert.equal(await p.getByText('This workspace has no items.').count(), 0);
   flags.failure = false;
   await p.getByRole('button', {name: 'Reload Inventory'}).click();
   await p.getByRole('button', {name: 'Expand Workbooks'}).waitFor();
   await p.getByRole('button', {name: 'Retail', exact: true}).click();
   assert.equal(log.some(([m]) => m === 'refresh'), false);
-  await p.getByRole('button', {name: 'Refresh Site Cache'}).click();
-  await p.getByText('Site cache refreshed.').waitFor();
+  await p.getByRole('button', {name: 'Refresh from Tableau'}).click();
+  await p.getByText('Site inventory refreshed.').waitFor();
   assert.deepEqual(log.at(-1), ['refresh', {id: 'retail'}]);
 });
 
@@ -226,27 +281,73 @@ test('keyboard users can expand, select and return to a source without switching
   await p.keyboard.press('ArrowLeft');
   assert.equal(await source.evaluate(node => node === document.activeElement), true);
   await p.keyboard.press('Enter');
-  await p.getByRole('button', {name: 'Refresh Site Cache'}).waitFor();
+  await p.getByRole('button', {name: 'Refresh from Tableau'}).waitFor();
   assert.deepEqual(log.map(([method]) => method), ['roots', 'inventory']);
 });
 
-test('Tableau action buttons keep their dimensions at the documented Windows and Mac type sizes', async t => {
+test('action pills stay legible at Windows and Mac type sizes', async t => {
   for (const [platform, points] of [['Win32', 10], ['MacIntel', 12]]) {
     const {p} = await visit(t, 350);
     await p.addInitScript(value => Object.defineProperty(navigator, 'platform', {get: () => value}), platform);
     await p.reload();
     await p.getByRole('button', {name: 'Retail', exact: true}).click();
-    const metrics = await p.getByRole('button', {name: 'Bulk Actions'}).evaluate(button => {
+    const metrics = await p.getByRole('button', {name: 'Download several…'}).evaluate(button => {
       const css = getComputedStyle(button);
       return {
         height: button.getBoundingClientRect().height, radius: css.borderRadius,
-        minWidth: css.minWidth, padding: css.paddingInlineStart, size: parseFloat(css.fontSize),
+        size: parseFloat(css.fontSize),
       };
     });
     assert.equal(metrics.height, 24);
-    assert.equal(metrics.radius, '1px');
-    assert.equal(metrics.minWidth, '84px');
-    assert.equal(metrics.padding, '24px');
+    assert.ok(parseFloat(metrics.radius) >= metrics.height / 2);
     assert.ok(Math.abs(metrics.size - points * 96 / 72) < 0.01);
   }
+});
+
+test('workbook preview connects its sources, stays optional, and preserves download options when resizing', async t => {
+  const {p, log, flags} = await visit(t, 350);
+  await p.getByRole('button', {name: 'Expand Retail', exact: true}).click();
+  await p.getByLabel('Filter items', {exact: true}).fill('Weekly sales');
+  await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
+  assert.equal(log.some(([name]) => name === 'lineage'), false);
+  const detail = p.locator('#detail');
+  assert.doesNotMatch(await detail.innerText(), /LUID|r-sales|Observed|Environment/);
+  await detail.getByRole('button', {name: 'Download…'}).click();
+  await p.getByLabel('Destination workspace').selectOption('spare');
+  await detail.getByRole('button', {name: 'Preview', exact: true}).click();
+  const graph = detail.getByRole('figure', {name: 'Lineage diagram'});
+  await graph.getByRole('heading', {name: 'Data sources in this workbook'}).waitFor();
+  assert.deepEqual(log.at(-1), ['lineage', {id: 'retail', key: 'remote-sales'}]);
+  assert.match(await graph.innerText(), /Orders\s+Published data source/);
+  assert.match(await graph.innerText(), /Targets\s+Embedded data source/);
+  await graph.getByRole('heading', {name: 'Inputs'}).waitFor();
+  await detail.getByText('Some relationships could not be loaded.').waitFor();
+  for (const width of [340, 480, 619, 620, 710, 960, 619, 350]) {
+    await p.setViewportSize({width, height: 690});
+    assert.ok(await graph.isVisible());
+    assert.ok(await detail.evaluate(n => n.scrollWidth <= n.clientWidth));
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await detail.getByRole('button', {name: 'Back to download'}).click();
+  assert.equal(await p.getByLabel('Destination workspace').inputValue(), 'spare');
+  assert.equal(log.some(([name]) => name === 'download'), false);
+  flags.failure = true;
+  await detail.getByRole('button', {name: 'Preview', exact: true}).click();
+  await detail.getByRole('alert').filter({hasText: 'Lineage is unavailable'}).waitFor();
+  flags.failure = false;
+  await detail.getByRole('button', {name: 'Retry preview'}).click();
+  await graph.waitFor();
+});
+
+test('local metadata opens in the pane and returns to the selected workbook', async t => {
+  const {p, log} = await visit(t, 350);
+  await p.getByRole('button', {name: 'Expand Authoring'}).click();
+  await p.getByRole('button', {name: 'Expand Workbooks'}).click();
+  await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
+  await p.getByRole('button', {name: 'Open metadata'}).click();
+  await p.getByRole('heading', {name: 'Published data sources'}).waitFor();
+  assert.match(await p.locator('#detail').innerText(), /Orders/);
+  assert.deepEqual(log.at(-1), ['open', {action: 'openMetadata', source: 'workspace', id: 'authoring', keys: ['local-sales']}]);
+  await p.getByRole('button', {name: 'Back to item'}).click();
+  await p.getByRole('button', {name: 'Reveal folder'}).waitFor();
 });

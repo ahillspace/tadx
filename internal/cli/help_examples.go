@@ -66,6 +66,7 @@ var categoryHelpExamples = []helpExampleSet{
 		"tadx content project move --project Ops/Reports --top-level --preview",
 	}},
 	{"catalog lineage", "Pull requires --kind and an exact --id or --name selector. Depth ranges from 1 to 3.", []string{
+		"tadx catalog lineage inspect --env dev --kind workbook --id <workbook-luid> --full",
 		"tadx catalog lineage pull --env dev --workspace dev --kind workbook --id <workbook-luid> --direction upstream --depth 2",
 	}},
 	{"catalog label", "List requires --type and --target-id. Inspect and delete require the attachment --id.\nUpdate requires --id, or --type and --target-id with --value. Supply at least one label change.", []string{

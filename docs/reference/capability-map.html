@@ -300,13 +300,13 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
       <p class="hero-copy">Every TADX CLI command, what it does, and its execution context.</p>
     </div>
     <div class="source-meta">
-      <p><strong id="sourceTotal">131</strong> TADX CLI commands.<br>Static inventory. Machine authority is not evaluated.</p>
+      <p><strong id="sourceTotal">132</strong> TADX CLI commands.<br>Static inventory. Machine authority is not evaluated.</p>
       <p><a href="capabilities.json">JSON inventory <span aria-hidden="true">↗</span></a></p>
     </div>
   </header>
   <div class="inventory-band">
     <section class="stats" aria-label="Filter TADX CLI commands by registry status">
-      <button class="stat-card implemented" type="button" data-card-filter="state" data-card-value="implemented" aria-pressed="false" title="Filter implemented capabilities"><span class="stat-number" id="implementedCount">131</span><span>Implemented</span></button>
+      <button class="stat-card implemented" type="button" data-card-filter="state" data-card-value="implemented" aria-pressed="false" title="Filter implemented capabilities"><span class="stat-number" id="implementedCount">132</span><span>Implemented</span></button>
       <button class="stat-card planned" type="button" data-card-filter="state" data-card-value="planned" aria-pressed="false" title="Filter planned capabilities"><span class="stat-number" id="plannedCount">0</span><span>Planned</span></button>
       <button class="stat-card blocked" type="button" data-card-filter="blocker" data-card-value="blocked" aria-pressed="false" title="Filter verification-blocked capabilities"><span class="stat-number" id="blockedCount">0</span><span>Blocked</span></button>
     </section>
@@ -320,7 +320,7 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
         <input id="searchInput" type="search" placeholder="Search commands, tasks, or IDs" autocomplete="off" aria-keyshortcuts="/">
         <kbd aria-hidden="true">/</kbd>
       </div>
-      <div class="result-count" role="status"><strong id="matchedCount">0</strong> / <span id="totalCount">131</span> commands shown</div>
+      <div class="result-count" role="status"><strong id="matchedCount">0</strong> / <span id="totalCount">132</span> commands shown</div>
     </div>
     <div class="workspace">
       <aside class="controls" aria-labelledby="filters-heading">
@@ -414,7 +414,7 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
     </details>
   </section>
   <footer class="footer">
-    <div><p>Source: <a href="https://github.com/ahillspace/tadx/tree/main/internal/capability">executable capability registry</a>. <span id="footerTotal">131</span> CLI commands in this snapshot. Self-contained; no external libraries or network requests.</p><p>Use <code>tadx -h</code> for the command index and resource help, such as <code>tadx content workbook -h</code>, for action syntax.</p></div>
+    <div><p>Source: <a href="https://github.com/ahillspace/tadx/tree/main/internal/capability">executable capability registry</a>. <span id="footerTotal">132</span> CLI commands in this snapshot. Self-contained; no external libraries or network requests.</p><p>Use <code>tadx -h</code> for the command index and resource help, such as <code>tadx content workbook -h</code>, for action syntax.</p></div>
     <nav aria-label="Reference links"><a href="https://github.com/ahillspace/tadx/blob/main/docs/reference/capabilities.md">Text reference</a><a href="https://github.com/ahillspace/tadx/blob/main/docs/reference/shorthand.md">Shorthand</a><a href="https://github.com/ahillspace/tadx/blob/main/docs/architecture/tadx-architecture.excalidraw">Architecture</a></nav>
   </footer>
   <p id="copyStatus" class="sr-only" role="status"></p>
@@ -2854,6 +2854,35 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
     "validation": "No-network saved result display",
     "command_path": [
       "last"
+    ],
+    "raw_capable": false
+  },
+  {
+    "id": "lineage.inspect",
+    "surface": "tadx catalog lineage inspect",
+    "outcome": "Show the upstream, downstream, and contained items Tableau reports for a workbook, published data source, or flow.",
+    "type": "inspect",
+    "disposition": "ship",
+    "owner": "cli",
+    "selectors": "Environment, content kind and exact REST LUID",
+    "availability": "Cloud / Server with Metadata API access",
+    "local_write": false,
+    "remote_mutation": false,
+    "administrative": false,
+    "supports_preview": false,
+    "supports_batch": false,
+    "safety_guard": "Verify the Metadata root against the selected REST LUID. Preserve partial graph coverage.",
+    "artifact_effect": "None",
+    "upstream_operation": "Bounded, single-hop Metadata API lineage reads",
+    "evidence": "docs/evidence/lineage-metadata-contract.md",
+    "evidence_level": "contract-verified",
+    "verification": "ready",
+    "implementation": "implemented",
+    "validation": "Contract-tested workbook containment, upstream data sources and partial reads",
+    "command_path": [
+      "catalog",
+      "lineage",
+      "inspect"
     ],
     "raw_capable": false
   },

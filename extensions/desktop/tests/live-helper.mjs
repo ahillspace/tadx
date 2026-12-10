@@ -131,13 +131,14 @@ async function acceptDirectory() {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(url.href);
-    const pairing = page.locator('#pairing input');
+    await page.getByText('Connect with a command', {exact: true}).click();
+    const pairing = page.locator('#pairing code');
     await pairing.waitFor();
-    const key = (await pairing.inputValue()).match(/^tadx desktop pair --key ([A-Za-z0-9_-]+)$/)?.[1];
+    const key = (await pairing.textContent()).match(/ desktop pair --key ([A-Za-z0-9_-]+)$/)?.[1];
     assert.ok(key, 'The pane should supply its pairing command.');
     await cli('desktop', 'pair', '--key', key);
     const button = name => page.getByRole('button', {name, exact: true});
-    await button('Reload Inventory').click();
+    await button('I ran the command').click();
     await button('Fixture site').waitFor();
     await button('Expand Authoring').click();
     await button('Expand Workbooks').click();
@@ -149,7 +150,7 @@ async function acceptDirectory() {
     assert.equal((await rows('Delivery')).length, 0);
     assert.equal((await rows('Authoring')).length, 1);
     await button('Confirm move').click();
-    await page.getByText('succeeded', {exact: true}).waitFor();
+    await page.getByText('Moved · Delivery', {exact: true}).waitFor();
     assert.equal((await rows('Delivery'))[0]?.name, 'Weekly');
     assert.equal((await rows('Authoring')).length, 0);
     await page.reload();

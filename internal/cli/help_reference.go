@@ -475,6 +475,7 @@ func referenceActionNotes(action *cobra.Command) []string {
 		"catalog search":            {"Unique types; default types: database+table. Column requires --table-id.", "--all: <=10000; results can be incomplete."},
 		"catalog audit":             {"Unique checks; default: descriptions+tags. --direct-only: field-owned descriptions, excluding inherited.", "Metadata coverage, not data values; limit: assessed assets."},
 		"content workbook schema":   {"Fields are grouped by embedded or published datasource; --limit applies across groups.", "Exact --datasource resolves field ambiguity. No cache; unsupported metadata remains explicit."},
+		"catalog lineage inspect":   {"Includes one hop in both directions. --full shows up to 100 nodes and 200 relationships."},
 		"catalog lineage pull":      {"--name requires --project; --id excludes both. --overwrite replaces dirty local metadata.", "Saves lineage.json; --fields adds bounded field dependencies for workbook/datasource roots. --full shows nodes/edges."},
 		"catalog label update":      {"Changes an asset attachment, not the shared label definition. Empty message clears it."},
 		"update":                    {"--check: no installation changes; target omitted: auto. Repeat --target up to 32."},

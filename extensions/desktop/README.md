@@ -28,11 +28,12 @@ tadx desktop install --repository "<My Tableau Repository>" --author-email "<pub
 
 In Tableau Desktop 2026.3.1 or later with workspace extensions enabled, use **Extensions > Add Workspace Extension** and select `TADX Workspace Extension.trex` under the repository's **Extensions** directory.
 Open **TADX Workspace Extension** from the toolbar or authoring menu.
-On first use, the pane displays a pairing command.
-Run that command locally, then choose **Reload Inventory**.
-Pairing records the pane's public key and gives it access to the sites and workspaces configured for this user.
-It does not sign in to a Tableau site or change a site's saved consent.
-A fresh browser profile needs to be paired again.
+Choose **Connect to TADX** on first use.
+Compare the code in the pane with the code in the system dialog, then approve the connection.
+The pane opens the inventory automatically.
+If the system dialog is unavailable, expand **Connect with a command** and choose **Copy command**.
+A fresh browser profile needs its own approval.
+Pairing uses the sites and credentials already configured in TADX.
 
 Windows uses the current user's login startup registry entry.
 macOS uses a per-user launchd agent that starts at login and keeps the helper available while idle.
@@ -50,25 +51,28 @@ If an administrator restricts capabilities, the four Desktop commands and the un
 
 | Selection | Actions |
 | --- | --- |
-| Site | Expand to read the cache. Refresh Site Cache fetches current inventory. Bulk Actions downloads selected items. |
-| Site workbook, data source or flow | Download to a registered workspace. Open in Tableau opens the browser when TADX supplies a validated content URL. |
-| Local workspace | Expand to read its items. Bulk Actions uploads selected workbooks, data sources or flows. |
-| Valid local workbook, data source or flow | Upload, open metadata, reveal the folder, move or delete locally. Open payload appears when TADX identifies the file. |
-| Other valid managed file | Local file actions. Missing and invalid files show their reason. |
+| Site | Expand its projects or refresh the inventory. Use **Download several** to choose items. |
+| Site workbook, published data source or flow | **Download** copies the item to a workspace. **Preview** reads its lineage. **Open in Tableau** opens the site when the item has a content link. |
+| Local workspace | Expand its items. Use **Upload several** to choose workbooks, data sources or flows. |
+| Local workbook | **Open workbook** launches the selected TWB or TWBX in Tableau Desktop. **Open metadata** shows its saved details in the pane. **Reveal folder** opens its location. |
+| Other managed items | Read metadata, reveal, move or delete the item. Data sources and flows also support upload. Other payloads offer **Preview file** on macOS or **Show file in Explorer** on Windows. |
 
-Transfers preview all groups before confirmation.
-An upload selects an exact environment, project and create or overwrite mode.
-TADX checks the selected site's saved consent and current policy at submission.
-An upload keeps the destination project, content name and existing Tableau LUID shown in its preview.
-If another item takes that name before publication, review a new preview.
+Choose the destination workspace and select **Download**.
+For a workbook, the options include extracts and referenced published data sources.
+Replacing an existing local copy is opt-in.
+Activity shows each item, its destination and its progress.
+When a download finishes, the file location and available open or reveal actions appear.
+
+**Preview** reads one level of relationships from Tableau Catalog on the selected site.
+A workbook diagram identifies embedded data sources and upstream published sources.
+Other inputs and downstream uses appear when Tableau reports them.
+Partial results are labeled, and you can download independently of Catalog access.
+A downloaded data source is saved to the selected workspace.
+
+Upload, move and delete still show a preview before confirmation.
+Uploads require a destination site, project, publish mode and the site's saved consent.
+TADX checks that the reviewed destination still matches before publishing.
 A local deletion requires a new preview if any file in the artifact folder changes.
-Transfer receipts retain accepted operation IDs for **Check Operation**.
-Opening local files uses Quick Look on macOS.
-Windows selects the file in Explorer, where the installed preview handler and Preview pane determine whether a preview appears.
-
-Browsing several site inventories does not connect the selected items to an open workbook.
-Downloading a published data source creates a managed workspace item.
-The extension never imports that item into the active workbook.
 
 ## Local service
 
@@ -85,14 +89,16 @@ The extension does not use the Desktop External Client API.
 ## Visual reference and validation
 
 The UI uses Tableau's documented Benton Sans Book face when locally available, 10 pt on Windows and 12 pt on macOS, with a system fallback.
-Action buttons follow Tableau's 24 px height, 1 px corner radius and 84 px minimum width.
-The 21 px tree rows and neutral surfaces follow Tableau’s published Data pane screenshot. [Data pane reference](https://help.tableau.com/current/pro/desktop/en-us/datafields_dwfeatures.htm)
-The pane loads no external font files. [Tableau typography](https://tableau.github.io/extensions-api/docs/Style_Guidelines/ux_fonts/) · [Tableau controls](https://tableau.github.io/extensions-api/docs/Interaction_Guidelines/ux_controls_ui_patterns/#buttons)
+Field-style icons distinguish workbooks, data sources, flows, lineage and Pulse definitions.
+Action buttons use the rounded shape of Tableau shelf pills.
+The docked view uses a single column and a wide pop-out keeps the inventory next to the selection.
+The first-run connection view uses the full pane width.
+The pane loads its fonts locally. [Tableau typography](https://tableau.github.io/extensions-api/docs/Style_Guidelines/ux_fonts/)
 
-The Windows reference machine has Tableau Desktop 2026.3.1 build `20263.26.1110.1931` and the Segoe UI family.
-The Windows font registry and Tableau’s standalone font files supplied no Benton Sans match on that machine, so the pane has a Segoe UI fallback.
-The reference check established installation metadata.
-Exact native pane rendering, manifest acceptance, host-to-loopback behavior and two-window behavior need a visible Studio session.
+Windows testing on Tableau Desktop 2026.3.1 build `20263.26.1110.1931` identified the workbook registrations for TWB and TWBX.
+The pane uses the registered Tableau executable to launch the selected workbook.
+On macOS it opens a new instance of the registered or running Tableau Desktop application.
+Continuous resizing and workbook window behavior inside the native Tableau host still need interactive verification.
 The extension has no custom-scheme launcher.
 The authenticated data routes reject opaque origins.
 

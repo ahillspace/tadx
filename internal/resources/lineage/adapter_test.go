@@ -29,7 +29,7 @@ func TestAdapterRetainsPartialGraphAndProviderCause(t *testing.T) {
 			{MetadataID: "meta-ds", Kind: "published_datasource", RESTLUID: "ds-1"},
 		}, Edges: []tableaumetadata.Edge{{FromMetadataID: "meta-ds", ToMetadataID: "meta-flow", Relationship: "upstream"}},
 	}, err: providerErr}
-	graph, err := resourcelineage.NewAdapter(client).Capture(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1", Direction: "upstream", Depth: 1})
+	graph, err := resourcelineage.NewAdapter(client).CaptureLineage(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1", Direction: "upstream", Depth: 1})
 	if !errors.Is(err, providerErr) {
 		t.Fatalf("error = %v, want provider cause", err)
 	}
@@ -51,7 +51,7 @@ func TestAdapterNormalizesAndSortsLineageDeterministically(t *testing.T) {
 		Edges:    []tableaumetadata.Edge{{FromMetadataID: "meta-flow", ToMetadataID: " z ", Relationship: " downstream "}},
 		Warnings: []string{" warning-b ", "warning-a", "warning-a"}, RequestIDs: []string{"request-2", "request-1"},
 	}}
-	graph, err := resourcelineage.NewAdapter(client).Capture(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1", Direction: "both", Depth: 1})
+	graph, err := resourcelineage.NewAdapter(client).CaptureLineage(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1", Direction: "both", Depth: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestAdapterTruncatesGraphAndMarksItIncomplete(t *testing.T) {
 	}
 	nodes[0].RESTLUID = "flow-1"
 	client := &captureClient{result: tableaumetadata.Capture{RootRESTLUID: "flow-1", RootMetadataID: nodes[0].MetadataID, Complete: true, Nodes: nodes}}
-	graph, err := resourcelineage.NewAdapter(client).Capture(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1"})
+	graph, err := resourcelineage.NewAdapter(client).CaptureLineage(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestAdapterRejectsConflictsAndUnknownEdgeEndpoints(t *testing.T) {
 		{RootRESTLUID: "flow-1", RootMetadataID: "root", Nodes: []tableaumetadata.Node{{MetadataID: "root", Kind: "flow", RESTLUID: "flow-1"}}, Edges: []tableaumetadata.Edge{{FromMetadataID: "root", ToMetadataID: "missing", Relationship: "downstream"}}},
 	}
 	for _, capture := range tests {
-		if _, err := resourcelineage.NewAdapter(&captureClient{result: capture}).Capture(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1"}); err == nil {
+		if _, err := resourcelineage.NewAdapter(&captureClient{result: capture}).CaptureLineage(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1"}); err == nil {
 			t.Fatalf("expected error for %#v", capture)
 		}
 	}

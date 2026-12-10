@@ -148,11 +148,7 @@ func (d *Directory) roots(ctx context.Context, source string) ([]Root, error) {
 			root := Root{ID: entry.Alias, Name: entry.Alias, Site: entry.SiteContentURL, Default: entry.Default, Problem: strings.Join(entry.Violations, " ")}
 			// Use a sanitized configured endpoint for identity. Keep any configured path
 			// prefix, since two environments can otherwise appear interchangeable.
-			u, err := url.Parse(entry.ServerURL)
-			origin, originErr := artifact.NormalizeServerOrigin(entry.ServerURL)
-			if err == nil && originErr == nil && u.RawQuery == "" && u.Fragment == "" && !strings.Contains(entry.ServerURL, `\`) {
-				root.Server = origin + u.EscapedPath()
-			}
+			root.Server = siteEndpoint(entry.ServerURL)
 			if root.Problem == "" && (entry.Status == "invalid" || root.Server == "") {
 				root.Problem = "Invalid site configuration."
 			}
@@ -179,6 +175,15 @@ func (d *Directory) roots(ctx context.Context, source string) ([]Root, error) {
 		seen[root.ID] = true
 	}
 	return roots, nil
+}
+
+func siteEndpoint(server string) string {
+	u, err := url.Parse(server)
+	origin, originErr := artifact.NormalizeServerOrigin(server)
+	if err != nil || originErr != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(server, `\`) {
+		return ""
+	}
+	return origin + u.EscapedPath()
 }
 
 func (d *Directory) RequireRoot(ctx context.Context, source, id string) (Root, error) {

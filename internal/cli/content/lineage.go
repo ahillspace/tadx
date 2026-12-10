@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
+	inspect "github.com/ahillspace/tadx/actions/lineage"
 	lineagepull "github.com/ahillspace/tadx/actions/lineage/pull"
 	"github.com/ahillspace/tadx/internal/cli/clierr"
 	"github.com/spf13/cobra"
@@ -14,13 +15,37 @@ type LineagePuller interface {
 	PullLineage(context.Context, lineagepull.Input) (lineagepull.Output, error)
 }
 
+type LineageInspector interface {
+	InspectLineage(context.Context, inspect.InspectInput) (inspect.Inspection, error)
+}
+
 type lineageBatchPreparer interface {
 	PrepareLineagePull(context.Context, lineagepull.Input) (lineagepull.Input, batchinput.Target, error)
 }
 
 // NewLineage creates the lineage resource for the catalog command tree.
-func NewLineage(puller LineagePuller, renderer Renderer) *cobra.Command {
+func NewLineage(puller LineagePuller, inspector LineageInspector, renderer Renderer) *cobra.Command {
 	command := &cobra.Command{Use: "lineage", Short: "Capture bounded Tableau lineage"}
+	if inspector != nil {
+		var in inspect.InspectInput
+		c := &cobra.Command{Use: "inspect", Short: "Show the upstream, downstream and contained items reported by Tableau.", Annotations: map[string]string{"tadx.capability": "lineage.inspect"}, Args: noContentArgs("lineage.inspect"), RunE: func(c *cobra.Command, _ []string) error {
+			if err := in.Validate(); err != nil {
+				return err
+			}
+			out, err := inspector.InspectLineage(c.Context(), in)
+			if err != nil {
+				return clierr.WithOutput(out, err)
+			}
+			return renderer.Render(out)
+		}}
+		c.Flags().StringVar(&in.Environment, "environment", "", "exact environment alias")
+		c.Flags().StringVar(&in.Kind, "kind", "", "content type: workbook, datasource, or flow")
+		c.Flags().StringVar(&in.LUID, "id", "", "authoritative REST LUID")
+		command.AddCommand(c)
+	}
+	if puller == nil {
+		return command
+	}
 	var input lineagepull.Input
 	var luid, name, projectPath string
 	pull := &cobra.Command{Use: "pull", Short: "Pull bounded lineage without a native artifact.", Annotations: map[string]string{"tadx.capability": "lineage.pull"}, Args: func(command *cobra.Command, args []string) error {

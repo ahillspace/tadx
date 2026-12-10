@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 )
@@ -30,6 +29,9 @@ func (o *Operations) Open(ctx context.Context, s Selection) (any, error) {
 		return nil, err
 	}
 	item := items[0]
+	if s.Action == "openMetadata" {
+		return readItemMetadata(item)
+	}
 	target := item.URL
 	if s.Action != "openRemote" {
 		target, err = localTarget(s.Action, item)
@@ -43,7 +45,16 @@ func (o *Operations) Open(ctx context.Context, s Selection) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	message, err := hostOpen(s.Action, target)
+	action := s.Action
+	if action == "openPayload" && item.Kind == "workbook" {
+		switch strings.ToLower(filepath.Ext(target)) {
+		case ".twb", ".twbx":
+			action = "openWorkbook"
+		default:
+			return nil, errors.New("This file is not a Tableau workbook (.twb or .twbx).")
+		}
+	}
+	message, err := hostOpen(action, target)
 	if err != nil {
 		return nil, err
 	}
@@ -69,12 +80,9 @@ func localTarget(action string, it Item) (string, error) {
 	if action == "reveal" {
 		return dir, nil
 	}
-	relative := path.Join(it.Path, "metadata.json")
-	if action == "openPayload" {
-		relative = it.Canonical
-		if !relativeItemPath(relative) || !strings.HasPrefix(relative, it.Path+"/") {
-			return "", errors.New("the selected item has no valid payload path")
-		}
+	relative := it.Canonical
+	if action != "openPayload" || !relativeItemPath(relative) || !strings.HasPrefix(relative, it.Path+"/") {
+		return "", errors.New("the selected item has no valid payload path")
 	}
 	file, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(relative)))
 	if err != nil || !insideDirectory(dir, file) {

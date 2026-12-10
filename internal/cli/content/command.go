@@ -87,6 +87,7 @@ type Dependencies struct {
 	FlowDeleter         FlowDeleter
 	FlowUpdater         FlowUpdater
 	LineagePuller       LineagePuller
+	LineageInspector    LineageInspector
 	Renderer            Renderer
 	BatchTargets        batchinput.Resolver
 	MutationsEnabled    bool

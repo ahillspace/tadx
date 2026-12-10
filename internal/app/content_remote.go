@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
+	"github.com/ahillspace/tadx/actions/lineage"
 	lineagepull "github.com/ahillspace/tadx/actions/lineage/pull"
 	projectops "github.com/ahillspace/tadx/actions/project"
 	workbookops "github.com/ahillspace/tadx/actions/workbook"
@@ -49,7 +50,7 @@ func (c *remoteContentCommands) dependencies() *contentcli.Dependencies {
 		WorkbookStructure: structure.New(structure.Workbook, structureService{}), DatasourceStructure: structure.New(structure.Datasource, structureService{}),
 		ProjectLister: c, ProjectInspector: c, ProjectCreator: c, ProjectUpdater: c, ProjectDeleter: c, ProjectMover: c,
 		FlowLister: c, FlowInspector: c, FlowPuller: c, FlowPublisher: c, FlowMover: c, FlowDeleter: c, FlowUpdater: c,
-		LineagePuller: c,
+		LineagePuller: c, LineageInspector: c,
 	}
 }
 
@@ -475,13 +476,22 @@ func (c *remoteContentCommands) DeleteWorkbook(ctx context.Context, input workbo
 	return workbookops.Delete(ctx, connection.workbooks, workbookMutationAdapter{connection.workbooks}, input, preview)
 }
 
+func (c *remoteContentCommands) InspectLineage(ctx context.Context, in lineage.InspectInput) (lineage.Inspection, error) {
+	connection, err := c.connect(ctx, in.Environment, false)
+	if err != nil {
+		return lineage.Inspection{}, remoteSetupError("lineage.inspect", in.Environment, "", connection.environment, err)
+	}
+	in.Environment = connection.environment.Alias
+	return lineage.Inspect(ctx, connection.lineage, in, connection.environment.SiteContentURL, connection.environment.URL)
+}
+
 func (c *remoteContentCommands) PullLineage(ctx context.Context, input lineagepull.Input) (lineagepull.Output, error) {
 	input, _, connection, err := c.resolveLineagePull(ctx, input)
 	if err != nil {
 		return lineagepull.Output{}, err
 	}
 	resolver := lineageResolver{workbooks: connection.workbooks, flows: connection.flows, datasources: connection.datasources, projects: connection.projects}
-	return lineagepull.Execute(ctx, resolver, lineageReader{connection.lineage}, lineageArtifactWriter{artifact.NewLineageManager(c.runtime.now)}, input)
+	return lineagepull.Execute(ctx, resolver, connection.lineage, lineageArtifactWriter{artifact.NewLineageManager(c.runtime.now)}, input)
 }
 
 func (c *remoteContentCommands) PrepareLineagePull(ctx context.Context, input lineagepull.Input) (lineagepull.Input, batchinput.Target, error) {
@@ -494,7 +504,7 @@ func (c *remoteContentCommands) PrepareLineagePull(ctx context.Context, input li
 	}
 	resolved.Preview = true
 	resolver := lineageResolver{workbooks: connection.workbooks, flows: connection.flows, datasources: connection.datasources, projects: connection.projects}
-	out, err := lineagepull.Execute(ctx, resolver, lineageReader{connection.lineage}, lineageArtifactWriter{artifact.NewLineageManager(c.runtime.now)}, resolved)
+	out, err := lineagepull.Execute(ctx, resolver, connection.lineage, lineageArtifactWriter{artifact.NewLineageManager(c.runtime.now)}, resolved)
 	if err != nil {
 		return input, batchinput.Target{}, err
 	}
@@ -658,7 +668,7 @@ func (r flowPullReader) DownloadFlow(ctx context.Context, luid string) (flowops.
 
 func (r flowPullReader) CaptureLineage(ctx context.Context, input flowops.PullLineageRequest) (flowops.PullLineage, error) {
 	progress.SetLabel(ctx, "Reading flow metadata")
-	graph, err := r.lineage.Capture(ctx, resourcelineage.Request{Kind: input.Kind, RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth})
+	graph, err := r.lineage.CaptureLineage(ctx, resourcelineage.Request{Kind: input.Kind, RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth})
 	return flowPullLineage(graph), err
 }
 
@@ -814,13 +824,6 @@ func (r lineageResolver) ResolveLineageResource(ctx context.Context, kind string
 	default:
 		return lineagepull.Resource{}, errors.New("unsupported lineage resource kind")
 	}
-}
-
-type lineageReader struct{ adapter *resourcelineage.Adapter }
-
-func (r lineageReader) CaptureLineage(ctx context.Context, input lineagepull.CaptureRequest) (lineagepull.Graph, error) {
-	graph, err := r.adapter.Capture(ctx, resourcelineage.Request{Kind: input.Kind, RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth, Fields: input.Fields})
-	return lineagepull.Graph{RootMetadataID: graph.RootMetadataID, Direction: graph.Direction, Depth: graph.Depth, Fields: graph.Fields, Complete: graph.Complete, Failure: graph.Failure, Nodes: graph.Nodes, Edges: graph.Edges, Warnings: graph.Warnings, RequestIDs: graph.RequestIDs}, err
 }
 
 type lineageArtifactWriter struct{ manager *artifact.LineageManager }

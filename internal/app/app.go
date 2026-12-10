@@ -626,7 +626,7 @@ func (r pullReader) DownloadPublishedDatasource(ctx context.Context, luid string
 
 func (r pullReader) CaptureWorkbookLineage(ctx context.Context, input workbookops.LineageRequest) (workbookops.LineageCapture, error) {
 	progress.SetLabel(ctx, "Reading workbook metadata")
-	graph, err := r.lineage.Capture(ctx, resourcelineage.Request{Kind: "workbook", RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth})
+	graph, err := r.lineage.CaptureLineage(ctx, resourcelineage.Request{Kind: "workbook", RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth})
 	nodes := make([]workbookops.LineageNode, len(graph.Nodes))
 	for index, node := range graph.Nodes {
 		nodes[index] = workbookops.LineageNode{MetadataID: node.MetadataID, Kind: node.Kind, RESTLUID: node.RESTLUID, Name: node.Name}

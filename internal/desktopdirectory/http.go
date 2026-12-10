@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -35,9 +36,10 @@ type dispatchFunc func(context.Context, string, json.RawMessage) (any, error)
 
 // The public pane contains only static application assets. Each inventory or
 // operation request requires the key paired from the Tableau browser profile.
-func newHandler(assets fs.FS, paired func() ([]byte, error), dispatch dispatchFunc) http.Handler {
+func newHandler(assets fs.FS, paired func() ([]byte, error), connect func(context.Context, string, string) error, dispatch dispatchFunc) http.Handler {
 	var mu sync.Mutex
 	nonces := make(map[string]int64)
+	prompt := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
@@ -58,7 +60,7 @@ func newHandler(assets fs.FS, paired func() ([]byte, error), dispatch dispatchFu
 			}
 			// Expose only embedded browser assets, never the Go package or a directory listing.
 			switch asset {
-			case "index.html", "pane.css", "pane.js", "connection.js", "tableau.extensions.js":
+			case "index.html", "pane.css", "pane.js", "artifacts.js", "connection.js", "tableau.extensions.js":
 			default:
 				http.NotFound(w, r)
 				return
@@ -98,27 +100,54 @@ func newHandler(assets fs.FS, paired func() ([]byte, error), dispatch dispatchFu
 			http.Error(w, "Invalid request body.", http.StatusRequestEntityTooLarge)
 			return
 		}
-		pubData, e := paired()
-		if e != nil && !errors.Is(e, fs.ErrNotExist) {
-			http.Error(w, "Could not read the paired pane.", 500)
+		var req envelope
+		if e := json.Unmarshal(data, &req); e != nil || len(req.Nonce) != 32 || len(req.Params) == 0 {
+			http.Error(w, "Invalid pane request.", 400)
 			return
+		}
+		// Enrollment proves possession of the proposed key. The native dialog
+		// authorizes that key separately before any inventory access is possible.
+		var pubData []byte
+		var candidate struct {
+			Key string `json:"key"`
+		}
+		if req.Method == "connect" {
+			if e := json.Unmarshal(req.Params, &candidate); e != nil || len(candidate.Key) != base64.RawURLEncoding.EncodedLen(65) {
+				http.Error(w, "Invalid pane key.", 400)
+				return
+			}
+			pubData, e = base64.RawURLEncoding.Strict().DecodeString(candidate.Key)
+			if e != nil {
+				http.Error(w, "Invalid pane key.", 400)
+				return
+			}
+		} else {
+			pubData, e = paired()
+			if e != nil && !errors.Is(e, fs.ErrNotExist) {
+				http.Error(w, "Could not read the paired pane.", 500)
+				return
+			}
 		}
 		pub, e := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pubData)
 		signature, se := base64.RawURLEncoding.DecodeString(r.Header.Get("X-TADX-Proof"))
 		sum := sha256.Sum256(data)
 		if e != nil || se != nil || len(signature) != 64 || !ecdsa.Verify(pub, sum[:], new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])) {
-			http.Error(w, "Pair this pane with TADX.", 401)
-			return
-		}
-		var req envelope
-		if e := json.Unmarshal(data, &req); e != nil || len(req.Nonce) != 32 || len(req.Params) == 0 {
-			http.Error(w, "Invalid pane request.", 400)
+			http.Error(w, "Connect this pane to TADX.", 401)
 			return
 		}
 		now := time.Now().Unix()
 		if req.Issued < now-60 || req.Issued > now+60 {
 			http.Error(w, "Pane request expired.", 403)
 			return
+		}
+		if req.Method == "connect" {
+			select {
+			case prompt <- struct{}{}:
+				defer func() { <-prompt }()
+			default:
+				http.Error(w, "A connection request is already open. Close it and try again.", http.StatusConflict)
+				return
+			}
 		}
 		mu.Lock()
 		for n, expires := range nonces {
@@ -140,7 +169,16 @@ func newHandler(assets fs.FS, paired func() ([]byte, error), dispatch dispatchFu
 			http.Error(w, "Too many pane requests.", 429)
 			return
 		}
-		result, e := dispatch(r.Context(), req.Method, req.Params)
+		var result any
+		if req.Method == "connect" {
+			// Bind the displayed comparison to this signed request. A fresh
+			// click produces a fresh code, even in the same Tableau profile.
+			code := strings.ToUpper(hex.EncodeToString(sum[:4]))
+			e = connect(r.Context(), candidate.Key, code[:4]+"-"+code[4:])
+			result = map[string]string{"status": "connected"}
+		} else {
+			result, e = dispatch(r.Context(), req.Method, req.Params)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if e != nil {
 			w.WriteHeader(400)
@@ -174,6 +212,7 @@ func ServeInstalled(parent context.Context, state string, assets fs.FS, command 
 			Source string `json:"source"`
 			ID     string `json:"id"`
 			Ticket string `json:"ticket"`
+			Key    string `json:"key"`
 		}
 		if e := json.Unmarshal(b, &p); e != nil {
 			return nil, errors.New("invalid request parameters")
@@ -187,14 +226,19 @@ func ServeInstalled(parent context.Context, state string, assets fs.FS, command 
 			return d.Refresh(ctx, p.ID)
 		case "inspect":
 			return ops.Inspect(ctx, p.ID)
+		case "lineage":
+			return d.Lineage(ctx, p.ID, p.Key)
 		case "confirm":
 			return ops.Confirm(ctx, p.Ticket)
-		case "preview", "open":
+		case "preview", "download", "open":
 			var s Selection
 			dec := json.NewDecoder(strings.NewReader(string(b)))
 			dec.DisallowUnknownFields()
 			if e := dec.Decode(&s); e != nil {
 				return nil, errors.New("invalid item selection")
+			}
+			if method == "download" {
+				return ops.Download(ctx, s)
 			}
 			if method == "preview" {
 				return ops.Preview(ctx, s)
@@ -205,11 +249,21 @@ func ServeInstalled(parent context.Context, state string, assets fs.FS, command 
 		}
 	}
 	paired := func() ([]byte, error) { return os.ReadFile(filepath.Join(state, "pane.pub")) }
+	connect := func(ctx context.Context, key, code string) error {
+		if err := approveConnection(ctx, code); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := run(ctx, []string{"desktop", "pair", "--key", key})
+		return err
+	}
 	listener, e := net.Listen("tcp4", listenAddress)
 	if e != nil {
 		return e
 	}
-	srv := &http.Server{Handler: newHandler(assets, paired, dispatch), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	srv := &http.Server{Handler: newHandler(assets, paired, connect, dispatch), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {

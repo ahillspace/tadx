@@ -61,6 +61,8 @@ func applyHelpValues(root *cobra.Command) {
 		case "admin group create", "admin group update":
 			choices("external-user-enabled", "true", "false")
 			note("minimum-site-role", "accepted roles depend on the Tableau site and version")
+		case "catalog lineage inspect":
+			choices("kind", "workbook", "datasource", "flow")
 		case "catalog lineage pull":
 			choices("kind", "workbook", "datasource", "published_datasource", "flow")
 			choices("direction", "upstream", "downstream", "both")
@@ -321,6 +323,8 @@ func applyHelpRequirements(command *cobra.Command, path string) {
 	case "content project move":
 		group("exactly-one", "id", "project-id", "project")
 		group("exactly-one", "parent-id", "parent", "top-level")
+	case "catalog lineage inspect":
+		required("kind", "id")
 	case "catalog lineage pull":
 		required("kind")
 		group("exactly-one", "id", "name")

@@ -161,7 +161,9 @@ Do not modify auto-generated documentation by hand.
 
 These placement decisions are separate from the category-neutral help rules above.
 `content` retains workbook, datasource, flow, and project operations.
-`catalog lineage` owns lineage capture, and `catalog label` owns labels attached to assets.
+`catalog lineage inspect` reads one level of upstream, downstream, and contained items for a workbook, published data source, or flow.
+`--full` includes the graph, with up to 100 nodes and 200 relationships.
+`catalog lineage pull` saves a graph to a workspace, and `catalog label` owns labels attached to assets.
 Shared label value and category definitions remain under `admin`.
 Keep `cache` for local cached observations and `catalog` for upstream Tableau metadata, tagging, lineage, and asset labels.
 

@@ -134,7 +134,7 @@ func (r datasourcePullReader) DownloadDatasource(ctx context.Context, luid strin
 
 func (r datasourcePullReader) CaptureLineage(ctx context.Context, input datasourceops.LineageRequest) (datasourceops.Lineage, error) {
 	progress.SetLabel(ctx, "Reading datasource metadata")
-	graph, err := r.lineage.Capture(ctx, resourcelineage.Request{Kind: input.Kind, RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth})
+	graph, err := r.lineage.CaptureLineage(ctx, resourcelineage.Request{Kind: input.Kind, RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth})
 	nodes := make([]datasourceops.LineageNode, len(graph.Nodes))
 	copy(nodes, graph.Nodes)
 	edges := make([]datasourceops.LineageEdge, len(graph.Edges))

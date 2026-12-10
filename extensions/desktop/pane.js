@@ -1,18 +1,13 @@
 import {request} from './connection.js';
+import {icon, kind, lineageDiagram} from './artifacts.js';
 
 const $ = id => document.getElementById(id);
-const kind = {
-  workbook: ['Workbook', 'Workbooks'],
-  datasource: ['Data source', 'Data sources'],
-  flow: ['Flow', 'Flows'],
-  'pulse-definition': ['Pulse definition', 'Pulse definitions'],
-  lineage: ['Lineage', 'Lineage'],
-};
 const actions = {
   download: 'Download…',
+  lineage: 'Preview',
   upload: 'Upload…',
   openRemote: 'Open in Tableau',
-  openPayload: 'Open payload',
+  openPayload: /^Win/i.test(navigator.platform) ? 'Show file in Explorer' : 'Preview file',
   openMetadata: 'Open metadata',
   reveal: 'Reveal folder',
   move: 'Move local…',
@@ -24,30 +19,6 @@ const verbs = {
   move: 'Move',
   delete: 'Delete'
 };
-const shapes = {
-  site: 'M2 2.5h13v12H2z M2 7h13 M5 5h.1 M8 5h.1 M5 10h7',
-  workspace: 'M1.5 5V3h5l2 2h7v9h-14z M2 7h13',
-  folder: 'M1.5 4h5l2 2h7v8h-14z',
-  workbook: 'M2 2.5h11v12H2z M5 2.5v12 M14 5h2v10 M7.5 7H11 M7.5 10H11',
-  datasource: 'M3 4.5c0-3 12-3 12 0s-12 3-12 0z M3 4.5v8c0 3 12 3 12 0v-8 M3 8.5c0 3 12 3 12 0',
-  flow: 'M1 7h4v4H1z M12 2h4v4h-4z M12 12h4v4h-4z M5 9h3V4h4 M8 9v5h4',
-  file: 'M4 2h7l3 3v11H4z M10 2v4h4 M6 10h6',
-  reload: 'M14.5 6a6 6 0 1 0 .2 5 M14.5 2.5v4h-4',
-  choose: 'M1 4h5l2 2h7v3 M1 4v10h7 M10 12h6 M13 9l3 3-3 3',
-  activity: 'M9 2a7 7 0 1 0 0 14 7 7 0 1 0 0-14z M9 4v5l4 2',
-  chevron: 'm6 3 6 6-6 6',
-};
-function icon(name) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 18 18');
-  svg.setAttribute('class', 'icon');
-  svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', shapes[name] ?? shapes.file);
-  svg.append(path);
-  return svg;
-}
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -80,10 +51,11 @@ function group(...buttons) {
   node.append(...buttons);
   return node;
 }
-function heading(title, subtitle) {
+function heading(title, subtitle, symbol) {
   const h = el('div', 'heading');
   const label = el('h2', '', title);
   label.tabIndex = -1;
+  if (symbol) label.prepend(icon(symbol));
   h.append(label);
   if (subtitle) h.append(el('p', '', subtitle));
   return h;
@@ -138,12 +110,6 @@ function rowKey(source, id, ...parts) {
   return JSON.stringify([source, id, ...parts]);
 }
 const sorted = (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
-const localState = {
-  clean: 'Unchanged locally',
-  dirty: 'Changed locally',
-  missing: 'Missing',
-  invalid: 'Invalid'
-};
 const state = {
   roots: null,
   rootError: '',
@@ -155,22 +121,118 @@ const state = {
   view: {type: 'item'},
   busy: false,
 };
-const receiptKey = 'tadx.desktop.operation-ids.v1';
-let receipts = [];
-try {
-  const stored = JSON.parse(localStorage.getItem(receiptKey) || '[]');
-  if (Array.isArray(stored))
-    receipts = stored.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 256).slice(0, 100);
-} catch { /* Host storage is optional. In-memory receipts remain available. */
-}
-function saveReceipts(groups) {
-  const ids = groups.map(g => g.operationId).filter(id => typeof id === 'string' && id);
-  receipts = [...new Set([...ids, ...receipts])].slice(0, 100);
+const receiptKey = 'tadx.desktop.transfers.v2';
+function storedReceipts() {
   try {
-    localStorage.setItem(receiptKey, JSON.stringify(receipts));
-  } catch { /* The helper retains accepted operations. */
+    // Older panes stored only IDs. Inspect those receipts for any recorded names.
+    const saved = JSON.parse(localStorage.getItem(receiptKey) ??
+        localStorage.getItem('tadx.desktop.operation-ids.v1') ?? '[]');
+    if (!Array.isArray(saved)) return [];
+    return saved.slice(0, 100).flatMap(value => {
+      const r = typeof value === 'string' ? {id: value} : value;
+      if (!r || typeof r !== 'object') return [];
+      const tracked = typeof r.id === 'string' && r.id.length > 0 && r.id.length <= 128;
+      if (!tracked && !(r.key && ['failed', 'skipped', 'unknown'].includes(r.status?.state))) return [];
+      return [{key: tracked ? r.id : r.key, id: tracked ? r.id : undefined, action: r.action,
+        kind: r.kind, destination: r.destination, workspace: r.workspace,
+        selection: Array.isArray(r.selection) ? r.selection.filter(i => typeof i?.name === 'string').slice(0, 100) : [],
+        status: tracked ? {state: 'pending'} : r.status, restored: tracked, watching: tracked}];
+    });
+  } catch {
+    return [];
   }
-  $('activity').hidden = !receipts.length;
+}
+let receipts = storedReceipts();
+let watchTimer;
+let checkingTransfers = false;
+function scheduleTransfers(delay = 1000) {
+  if (!watchTimer && !checkingTransfers && receipts.some(entry => entry.watching)) {
+    watchTimer = setTimeout(checkTransfers, delay);
+  }
+}
+async function checkTransfers() {
+  watchTimer = undefined;
+  if (!state.roots || state.busy) {
+    scheduleTransfers(2500);
+    return;
+  }
+  checkingTransfers = true;
+  const workspaces = new Set();
+  let changed = false;
+  try {
+    for (const entry of receipts.filter(r => r.watching)) {
+      try {
+        const status = await request('inspect', {id: entry.id});
+        if (entry.restored || entry.checkError || JSON.stringify(entry.status) !== JSON.stringify(status)) changed = true;
+        entry.status = status;
+        entry.action ||= status.action;
+        entry.kind ||= status.kind;
+        entry.workspace ||= status.items?.find(i => i.workspace)?.workspace;
+        entry.watching = Boolean(status.watching);
+        entry.restored = false;
+        entry.checkError = '';
+        entry.failures = 0;
+        if (!entry.watching && entry.action === 'download' && entry.workspace &&
+            ['succeeded', 'partial'].includes(status.state)) workspaces.add(entry.workspace);
+      } catch (err) {
+        // Keep the accepted receipt and last known status. A check never repeats a transfer.
+        const detail = errorText(err);
+        if (entry.checkError !== detail || entry.failures === 2) changed = true;
+        entry.checkError = detail;
+        entry.failures = (entry.failures || 0) + 1;
+        entry.watching = entry.failures < 3;
+      }
+    }
+    for (const id of workspaces) await refreshWorkspace(id);
+    if (changed && ['activity', 'result'].includes(state.view.type) && !state.busy) renderDetail();
+  } finally {
+    checkingTransfers = false;
+    scheduleTransfers(2500);
+  }
+}
+async function refreshWorkspace(id) {
+  if (!rootFor('workspace', id)) return;
+  state.cache.delete(scopeKey('workspace', id));
+  await load('workspace', id);
+}
+function recordTransfers(editor, result) {
+  const p = editor.params;
+  const destination = rootFor('workspace', p.workspace)?.name || rootFor('site', p.environment)?.name ||
+      (p.source === 'workspace' ? rootFor('workspace', p.id)?.name : undefined);
+  const entries = result.groups.map(status => ({
+    key: status.operationId || crypto.randomUUID(), id: status.operationId, action: p.action, kind: status.kind,
+    workspace: p.workspace, destination,
+    selection: editor.items.filter(i => i.kind === status.kind)
+        .map(i => ({name: i.name, selector: p.action === 'download' ? i.luid : i.path})),
+    status, watching: Boolean(status.operationId && status.watching)
+  }));
+  if (p.action === 'download' || p.action === 'upload') {
+    // Another Tableau window may have submitted transfers since this pane opened.
+    const known = new Set(receipts.map(r => r.key));
+    receipts = [...entries, ...storedReceipts().filter(r => !known.has(r.key)), ...receipts].slice(0, 100);
+    try {
+      // Accepted work is always checked against the CLI record. A group that
+      // never received a receipt can retain its submission failure or skipped state.
+      const saved = receipts.map(({key, id, action, kind, workspace, destination, selection, status}) => ({
+        key, id, action, kind, workspace, destination, selection,
+        status: id ? undefined : {state: status.state, message: status.message}
+      }));
+      localStorage.setItem(receiptKey, JSON.stringify(saved));
+    } catch { /* The helper retains accepted operations. */ }
+    $('activity').hidden = !receipts.length;
+    scheduleTransfers();
+  }
+  return entries;
+}
+async function finishSubmission(editor, result) {
+  const entries = recordTransfers(editor, result);
+  showView({type: 'result', action: editor.params.action, entries});
+  const {action, id, workspace} = editor.params;
+  if (action === 'move' || action === 'delete') await refreshWorkspace(id);
+  if (workspace && (action === 'move' ||
+      (action === 'download' && entries.some(r => !r.watching && ['succeeded', 'partial'].includes(r.status.state))))) {
+    await refreshWorkspace(workspace);
+  }
 }
 const rootsFor = source => state.roots?.[source === 'site' ? 'sites' : 'workspaces'] || [];
 const rootFor = (source, id) => rootsFor(source).find(root => root.id === id);
@@ -206,6 +268,7 @@ async function load(source, id, refresh = false) {
 }
 async function reload() {
   if (state.loading || state.busy) return;
+  state.view.controller?.abort();
   state.loading = true;
   state.rootError = '';
   const loaded = [...state.cache.keys()].map(key => JSON.parse(key));
@@ -230,6 +293,7 @@ async function reload() {
   } finally {
     state.loading = false;
     $('reload').disabled = false;
+    $('activity').hidden = !state.roots || !receipts.length;
     renderTree();
     renderDetail();
   }
@@ -243,7 +307,7 @@ function directoryTree(data) {
     const key = JSON.stringify([item.project || '', item.kind]);
     let g = groups.get(key);
     if (!g) {
-      g = {type: 'kind', id: key, name: kind[item.kind]?.[1] || item.kind, children: []};
+      g = {type: 'kind', id: key, name: kind[item.kind]?.[1] || item.kind, symbol: item.kind, children: []};
       groups.set(key, g);
       (projects.get(item.project) || root).children.push(g);
     }
@@ -330,7 +394,7 @@ function renderTree() {
             state.expanded.delete('closed:' + key);
           setExpanded(key, !open);
         };
-        container.append(treeRow(n.name, 'folder', key, toggle, toggle, Boolean(open), '', false));
+        container.append(treeRow(n.name, n.symbol || 'folder', key, toggle, toggle, Boolean(open), '', false));
         if (open) {
           const children = el('div', 'children');
           childrenInto(children, n.children, source, id, key);
@@ -390,8 +454,8 @@ function renderTree() {
         if (!children.length && (query || !entry.data.warnings?.length)) {
           nest.append(message(
               query                 ? 'No matching items.' :
-                  source === 'site' ? 'No cached items.' :
-                                      'No managed items.'));
+                  source === 'site' ? 'No items in the saved site inventory.' :
+                                      'This workspace has no items.'));
         }
         childrenInto(nest, children, source, id, key);
       }
@@ -403,6 +467,7 @@ function renderTree() {
   }
 }
 function showView(view) {
+  state.view.controller?.abort();
   state.view = view;
   document.body.classList.add('with-detail');
   renderDetail();
@@ -410,6 +475,7 @@ function showView(view) {
   $('detail').querySelector('h2')?.focus({preventScroll: true});
 }
 function directoryBack() {
+  state.view.controller?.abort();
   document.body.classList.remove('with-detail');
   state.view = {type: 'item'};
   renderDetail();
@@ -468,66 +534,133 @@ function renderItem(target, view) {
     return;
   }
   if (!item) {
-    target.append(heading(root.name, source === 'site' ? 'Configured site' : 'Registered workspace'), band('Details'));
-    target.append(props(
-        source === 'site' ? [['Server', root.server], ['Site', root.site || 'Default site']] :
-                            [['Workspace', root.name], ['Availability', root.problem ? 'Unavailable' : 'Available']]));
+    target.append(heading(root.name, source === 'site' ? 'Tableau site' : 'Local workspace', source));
+    if (source === 'site' && root.site && root.site !== root.name) target.append(props([['Site', root.site]]));
     if (root.problem) target.append(message(root.problem, true));
     const buttons = [];
     if (source === 'site' && !root.problem) {
-      buttons.push(button('Refresh Site Cache', () => operation('Refreshing site cache…', async () => {
+      buttons.push(button('Refresh from Tableau', () => operation('Refreshing site inventory…', async () => {
         await load(source, id, true);
         const refreshed = cached(source, id);
         if (refreshed.error) throw new Error(refreshed.error);
-        view.notice = 'Site cache refreshed.';
+        view.notice = 'Site inventory refreshed.';
       })));
     }
     if (!root.problem) {
-      buttons.push(button('Bulk Actions', async () => {
+      buttons.push(button(source === 'site' ? 'Download several…' : 'Upload several…', async () => {
         showView({type: 'bulk', source, id, keys: new Set(), filter: '', page: 0});
         await load(source, id);
       }));
     }
     if (entry?.error) target.append(message(entry.error, true));
     for (const warning of entry?.data?.warnings || []) target.append(message(warning));
-    if (buttons.length) target.append(band('Actions'), group(...buttons));
+    if (buttons.length) target.append(group(...buttons));
   } else {
     const projects = new Map(entry.data.projects.map(p => [p.id, p]));
-    target.append(heading(item.name, kind[item.kind]?.[0] || item.kind), band('Details'));
-    target.append(props(
-        source === 'site' ?
-            [
-              ['Environment', root.name], ['Server', root.server], ['Site', root.site || 'Default site'],
-              ['Project', projectPath(projects, item.project)], ['LUID', item.luid], ['State', item.state],
-              ['Observed', item.observation], ['Updated', item.updated]
-            ] :
-            [
-              ['Workspace', root.name], ['Path', item.path], ['File', item.file],
-              ['State', localState[item.state] || item.state], ['LUID', item.luid], ['Source site', item.sourceSite],
-              ['Source environment', item.sourceEnvironment], ['Source server', item.sourceServer],
-              ['Source site ID', item.sourceSiteLuid]
-            ]));
-    if (item.detail) target.append(message(item.detail));
+    target.append(heading(item.name, kind[item.kind]?.[0] || item.kind, item.kind));
     const buttons = [];
     for (const action of Object.keys(actions)) {
       if (!item.actions?.includes(action)) continue;
-      buttons.push(button(actions[action], () => {
-        if (Object.hasOwn(verbs, action))
+      const label = action === 'openPayload' && item.kind === 'workbook' ? 'Open workbook' : actions[action];
+      const control = button(label, () => {
+        if (Object.hasOwn(verbs, action)) {
           startEdit(action, source, id, [item]);
-        else
+        } else if (action === 'lineage') {
+          showLineage(item, source, id, view);
+        } else if (action === 'openMetadata') {
+          showMetadata(item, id);
+        } else {
           operation('Opening…', async () => {
             const result = await request('open', {source, id, action, keys: [item.key]});
             view.notice = result.message;
           });
-      }));
+        }
+      });
+      if (action === 'download' || label === 'Open workbook') control.classList.add('primary');
+      buttons.push(control);
     }
-    if (buttons.length) target.append(band('Actions'), group(...buttons));
+    if (buttons.length) target.append(group(...buttons));
+    const details = source === 'site' ?
+        [['Site', root.name], ['Project', projectPath(projects, item.project)], ['Updated', displayDate(item.updated)]] :
+        [['Workspace', root.name], ['Source site', item.sourceSite || item.sourceEnvironment],
+         ['Local changes', item.state === 'dirty' ? 'Modified since download' : undefined]];
+    target.append(props(details));
+    if (item.detail && source === 'site') target.append(message(item.detail));
+    if (item.state === 'missing') target.append(message('The file is missing from this workspace.'));
+    if (item.state === 'invalid') target.append(message('TADX could not read this item. Check its files in the workspace.'));
   }
   if (view.notice) target.append(message(view.notice));
 }
+function displayDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return '';
+  const options = {dateStyle: 'medium'};
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) options.timeZone = 'UTC';
+  return date.toLocaleDateString(undefined, options);
+}
+
+async function showLineage(item, source, id, backView) {
+  const v = {type: 'lineage', item, source, id, backView, controller: new AbortController()};
+  showView(v);
+  try {
+    v.graph = await request('lineage', {id, key: item.key}, v.controller.signal);
+  } catch (e) {
+    v.error = errorText(e);
+  }
+  if (state.view === v) renderDetail();
+}
+
+function renderLineage(target, v) {
+  target.append(heading(v.item.name, 'Lineage preview', v.item.kind));
+  if (v.backView?.type !== 'edit' && v.item.actions.includes('download'))
+    target.append(group(button('Download…', () => startEdit('download', v.source, v.id, [v.item]), 'primary')));
+  if (!v.graph) {
+    if (v.error) target.append(group(button('Retry preview', () => showLineage(v.item, v.source, v.id, v.backView))));
+    else target.append(message('Reading lineage from Tableau…'));
+    return;
+  }
+  const diagram = lineageDiagram(v.graph);
+  if (diagram) target.append(diagram);
+  else if (v.graph.complete) target.append(message('Tableau reported no related items.'));
+  if (v.graph.notice || !v.graph.complete)
+    target.append(message(v.graph.notice || 'Some relationships could not be loaded.'));
+}
+
+async function showMetadata(item, id) {
+  const v = {type: 'metadata', item};
+  showView(v);
+  try {
+    v.metadata = await request('open', {action: 'openMetadata', source: 'workspace', id, keys: [item.key]});
+  } catch (e) {
+    v.error = errorText(e);
+  }
+  if (state.view === v) renderDetail();
+}
+
+function renderMetadata(target, v) {
+  target.append(heading(v.item.name, 'Metadata', 'metadata'));
+  const m = v.metadata;
+  if (!m) {
+    if (!v.error) target.append(message('Reading metadata…'));
+    return;
+  }
+  target.append(props([
+    ['Type', kind[m.kind]?.[0] || m.kind], ['Source site', m.site], ['Project', m.project],
+    ['Downloaded', displayDate(m.downloaded)], ['File', m.file],
+    ['Lineage for', kind[m.resource]?.[0]], ['Items in lineage', m.nodeCount],
+  ]));
+  if (m.sources?.length) {
+    target.append(band('Published data sources'));
+    const list = el('ul', 'metadata-sources');
+    for (const name of m.sources) list.append(el('li', '', name));
+    target.append(list);
+  }
+}
+
 function bulkView(target, v) {
   const source = rootFor(v.source, v.id);
-  target.append(heading('Bulk Actions', source.name));
+  target.append(heading(v.source === 'site' ? 'Select items to download' : 'Select items to upload', source.name));
   const entry = cached(v.source, v.id);
   if (entry?.error) {
     target.append(message(entry.error, true));
@@ -578,7 +711,8 @@ function bulkView(target, v) {
         for (const input of rows.querySelectorAll('input')) input.disabled = !input.checked && v.keys.size >= 100;
       });
       row.firstChild.disabled = !v.keys.has(item.key) && v.keys.size >= 100;
-      const where = v.source === 'site' ? projectPath(projects, item.project) : item.path;
+      row.firstChild.after(icon(item.kind));
+      const where = v.source === 'site' ? projectPath(projects, item.project) : '';
       li.append(row, el('span', 'subtext', [kind[item.kind]?.[0] || item.kind, where].filter(Boolean).join(' · ')));
       rows.append(li);
     }
@@ -608,7 +742,7 @@ function startEdit(action, source, id, items, bulk) {
   if (action === 'download' || action === 'upload') params.overwrite = false;
   if (action === 'download' || action === 'move') {
     const choices = rootsFor('workspace').filter(r => !r.problem && (action !== 'move' || r.id !== id));
-    params.workspace = choices.find(r => r.default)?.id || '';
+    params.workspace = choices.find(r => r.default)?.id || (choices.length === 1 ? choices[0].id : '');
   }
   if (action === 'download' && items.some(i => i.kind === 'workbook')) {
     params.includeExtract = true;
@@ -656,7 +790,7 @@ function editView(target, v) {
     if (entry?.data && !paths.length) {
       body.append(message('No destination projects are cached.'));
       body.append(button(
-          'Refresh Site Cache', () => operation('Refreshing site cache…', () => load('site', p.environment, true))));
+          'Refresh from Tableau', () => operation('Refreshing site inventory…', () => load('site', p.environment, true))));
     }
     if (paths.length) {
       const project = picker('Destination project', [], p.project, id => {
@@ -686,7 +820,7 @@ function editView(target, v) {
     ready = Boolean(p.environment) && paths.some(([id]) => id === p.project);
   }
   if (p.action === 'download') {
-    body.append(check('Replace existing local artifacts', p.overwrite, v => {
+    body.append(check('Replace existing local files', p.overwrite, v => {
       p.overwrite = v;
     }));
     if ('includeExtract' in p)
@@ -703,6 +837,19 @@ function editView(target, v) {
     }));
     ready = p.includeChanges;
   }
+  if (p.action === 'download') {
+    const download = button('Download', () => operation('Starting download…', async () => {
+      await finishSubmission(v, await request('download', p));
+    }));
+    download.className = 'primary';
+    download.disabled = !ready;
+    const buttons = [download];
+    if (v.items.length === 1 && v.items[0].actions.includes('lineage')) {
+      buttons.push(button('Preview', () => showLineage(v.items[0], p.source, p.id, v)));
+    }
+    target.append(group(...buttons));
+    return;
+  }
   const preview = button('Preview', () => operation('Preparing preview…', async () => {
     const result = await request('preview', p);
     showView({type: 'preview', editor: v, result});
@@ -710,26 +857,72 @@ function editView(target, v) {
   preview.disabled = !ready;
   target.append(group(preview));
 }
-function rawResult(target, result, open = false) {
-  if (result == null) return;
-  const detail = el('details');
-  detail.open = open;
-  detail.append(el('summary', '', 'CLI details'), el('pre', '', JSON.stringify(result, (key, value) => key === 'help' ? undefined : value, 2)));
-  target.append(detail);
-}
-function presentGroup(target, g) {
-  const card = el('article', 'receipt');
-  const title = kind[g.kind]?.[g.count === 1 ? 0 : 1] || g.kind;
-  card.append(el('h3', '', g.count + ' ' + title), el('p', '', g.state));
-  if (g.message) card.append(message(g.message));
-  const warnings = [g.result?.warnings, g.result?.plan?.warnings].filter(Array.isArray).flat();
-  for (const warning of new Set(warnings)) {
-    if (typeof warning === 'string') card.append(message(warning));
+
+function transferView(target, entry) {
+  const status = entry.status;
+  const reported = status.items || [];
+  const items = entry.selection.length ? entry.selection : reported;
+  const labels = {
+    download: ['Downloading…', 'Downloaded'], upload: ['Uploading…', 'Uploaded'],
+    move: ['Moving…', 'Moved'], delete: ['Deleting…', 'Deleted']
+  };
+  const [inProgress, done] = labels[entry.action] || ['In progress…', 'Completed'];
+  const stateText = {pending: inProgress, succeeded: done, partial: 'Partially completed',
+    failed: 'Failed', skipped: 'Not started', unknown: 'Outcome unknown'};
+  const distinct = items.length ? items : [{name: 'Previous transfer'}];
+  const bySelector = new Map(reported.filter(r => r.selector).map(r => [r.selector, r]));
+  for (const item of distinct) {
+    const row = bySelector.get(item.selector) || (items === reported ? item :
+        (distinct.length === 1 && reported.length === 1 && !reported[0].selector ? reported[0] : undefined));
+    const card = el('article', 'receipt');
+    const title = item.name || row?.name || kind[entry.kind]?.[0] || 'Item';
+    const name = el('h3', '', title);
+    if (entry.kind) name.prepend(icon(entry.kind), ' ');
+    card.append(name);
+    // An interrupted job's last snapshot may still contain unfinished rows.
+    let stateName = row?.state || status.state;
+    if (stateName === 'pending' && !entry.watching && status.state === 'unknown') stateName = 'unknown';
+    if (!row && status.state === 'partial') stateName = 'unknown';
+    const summary = entry.restored ? (entry.checkError ? 'Status unavailable' : 'Checking status…') :
+        stateText[stateName] || 'Outcome unknown';
+    card.append(el('p', '', [summary, entry.destination || entry.workspace].filter(Boolean).join(' · ')));
+    if (row?.message || status.message) card.append(message(row?.message || status.message, stateName === 'failed'));
+    if (!entry.checkError && stateName === 'failed' && entry.action === 'download') {
+      card.append(el('p', 'subtext', 'Return to the item to review the download options.'));
+    }
+    if (entry.action === 'download' && row?.path && row.workspace === entry.workspace) {
+      const local = cached('workspace', row.workspace)?.data?.items.find(i =>
+          i.path === row.path && i.luid === row.luid && i.kind === entry.kind);
+      const location = el('details');
+      location.append(el('summary', '', 'File location'), el('p', 'subtext', row.path));
+      card.append(location);
+      if (local) {
+        const controls = [];
+        if (local.kind === 'workbook' && local.actions.includes('openPayload')) {
+          controls.push(button('Open workbook', () => openTransferFile(local, row.workspace, 'openPayload')));
+        }
+        if (local.actions.includes('reveal')) controls.push(button('Reveal folder', () => openTransferFile(local, row.workspace, 'reveal')));
+        if (controls.length) card.append(group(...controls));
+      }
+    }
+    target.append(card);
   }
-  if (g.operationId)
-    card.append(el('code', '', g.operationId), group(button('Check Operation', () => inspect(g.operationId))));
-  rawResult(card, g.result);
-  target.append(card);
+  if (entry.checkError) {
+    target.append(message('Could not update this transfer. ' + entry.checkError, true));
+    if (!entry.watching) target.append(group(button('Refresh status', () => {
+      entry.failures = 0;
+      entry.watching = true;
+      entry.checkError = '';
+      renderDetail();
+      scheduleTransfers(0);
+    })));
+  }
+}
+function openTransferFile(item, workspace, action) {
+  void operation('Opening…', async () => {
+    const result = await request('open', {source: 'workspace', id: workspace, action, keys: [item.key]});
+    state.view.notice = result.message;
+  });
 }
 function previewView(target, v) {
   const {params, items} = v.editor;
@@ -742,20 +935,27 @@ function previewView(target, v) {
     const projects = cached('site', params.environment)?.data?.projects || [];
     rows.push(
         ['Destination site', site.name],
-        ['Project', projectPath(new Map(projects.map(p => [p.id, p])), params.project)],
-        ['Project ID', params.project]);
+        ['Project', projectPath(new Map(projects.map(p => [p.id, p])), params.project)]);
   }
   if (params.action === 'delete') rows.push(['Workspace path', items[0]?.path]);
   if (params.action === 'upload')
     rows.push(['Publish mode', params.overwrite ? 'Overwrite matching content' : 'Create new content']);
-  if (params.action === 'download') rows.push(['Replace local copy', params.overwrite ? 'Yes' : 'No']);
-  if ('includeExtract' in params)
-    rows.push(
-        ['Include extracts', params.includeExtract ? 'Yes' : 'No'],
-        ['Include published sources', params.includePds ? 'Yes' : 'No']);
   if ('includeChanges' in params) rows.push(['Include local changes', params.includeChanges ? 'Yes' : 'No']);
   target.append(props(rows));
-  for (const g of v.result.groups) presentGroup(target, g);
+  for (const g of v.result.groups) {
+    if (g.message) target.append(message(g.message, g.state === 'failed'));
+    const documents = g.result?.items?.map(i => i.result) || [g.result];
+    for (const doc of documents) {
+      if (doc?.plan?.target) {
+        const plan = doc.plan;
+        const name = plan.workbook_name || plan.datasource_name || plan.flow_name || plan.filename;
+        if (name) target.append(props([['Publish as', name], ['Project', plan.target.project_path]]));
+      }
+      for (const warning of [...(doc?.warnings || []), ...(doc?.plan?.warnings || [])]) {
+        if (typeof warning === 'string') target.append(message(warning));
+      }
+    }
+  }
   if (v.result.restriction) target.append(message(v.result.restriction));
   if (v.result.ticket) {
     const confirm = button('Confirm ' + params.action, () => operation('Submitting…', async () => {
@@ -764,24 +964,10 @@ function previewView(target, v) {
       // cannot be resubmitted.
       v.result.ticket = '';
       const result = await request('confirm', {ticket});
-      saveReceipts(result.groups);
-      showView({type: 'result', action: params.action, result});
-      const updated = new Set();
-      if (params.source === 'workspace') updated.add(params.id);
-      if (params.workspace) updated.add(params.workspace);
-      for (const id of updated) {
-        state.cache.delete(scopeKey('workspace', id));
-        await load('workspace', id);
-      }
+      await finishSubmission(v.editor, result);
     }));
     target.append(group(confirm));
   }
-}
-function inspect(id) {
-  void operation('Checking operation…', async () => {
-    const result = await request('inspect', {id});
-    showView({type: 'receipt', id, result});
-  });
 }
 function renderDetail() {
   const target = $('detail');
@@ -795,19 +981,21 @@ function renderDetail() {
   } else {
     let parent = {type: 'item'};
     let label = 'Back to item';
-    if (v.type === 'preview') {
+    if (v.type === 'lineage' && v.backView?.type === 'edit') {
+      parent = v.backView;
+      label = 'Back to download';
+    } else if (v.type === 'preview') {
       parent = v.editor;
       label = 'Back to options';
     } else if (v.type === 'edit' && v.bulk) {
       parent = v.bulk;
       label = 'Back to selection';
-    } else if (v.type === 'receipt') {
-      parent = {type: 'activity'};
-      label = 'Back to Activity';
     }
     target.append(navigateBack(label, () => showView(parent), 'back-item'));
   }
   if (v.type === 'item') renderItem(target, v);
+  if (v.type === 'lineage') renderLineage(target, v);
+  if (v.type === 'metadata') renderMetadata(target, v);
   if (v.type === 'choose') {
     target.append(heading('Choose Workspace'));
     const choices = rootsFor('workspace').filter(r => !r.problem);
@@ -821,25 +1009,13 @@ function renderDetail() {
   if (v.type === 'bulk') bulkView(target, v);
   if (v.type === 'edit') editView(target, v);
   if (v.type === 'preview') previewView(target, v);
-  if (v.type === 'result') {
-    target.append(heading(verbs[v.action] + ' result'));
-    for (const g of v.result.groups) presentGroup(target, g);
-  }
-  if (v.type === 'activity') {
-    target.append(heading('Activity'));
-    for (const id of receipts) {
-      const entry = el('article', 'receipt');
-      entry.append(el('code', '', id), group(button('Check Operation', () => inspect(id))));
-      target.append(entry);
-    }
-    if (!receipts.length) target.append(message('No accepted operations.'));
-  }
-  if (v.type === 'receipt') {
-    target.append(
-        heading('Operation', v.id), message(v.result.status || v.result.state || 'Current operation details'));
-    const entry = el('div', 'receipt');
-    rawResult(entry, v.result, true);
-    target.append(entry, group(button('Check Operation', () => inspect(v.id))));
+  if (v.type === 'result' || v.type === 'activity') {
+    target.append(heading(v.type === 'activity' ? 'Activity' : verbs[v.action]));
+    const entries = v.type === 'activity' ? receipts : v.entries;
+    if (!state.roots) return;
+    for (const entry of entries) transferView(target, entry);
+    if (!entries.length) target.append(message('No transfers yet.'));
+    if (v.notice) target.append(message(v.notice));
   }
   if (v.error) target.append(message(v.error, true));
   if (state.busy) {
@@ -902,7 +1078,7 @@ $('reload').append(icon('reload'));
 $('reload').onclick = reload;
 $('activity').className = 'icon-button';
 $('activity').append(icon('activity'));
-$('activity').hidden = !receipts.length;
+$('activity').hidden = true;
 $('activity').onclick = () => showView({type: 'activity'});
 document.documentElement.classList.toggle('mac', /Mac/.test(navigator.platform || ''));
-void reload();
+void reload().then(() => scheduleTransfers());

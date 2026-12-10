@@ -2435,6 +2435,35 @@
     "raw_capable": false
   },
   {
+    "id": "lineage.inspect",
+    "surface": "tadx catalog lineage inspect",
+    "outcome": "Show the upstream, downstream, and contained items Tableau reports for a workbook, published data source, or flow.",
+    "type": "inspect",
+    "disposition": "ship",
+    "owner": "cli",
+    "selectors": "Environment, content kind and exact REST LUID",
+    "availability": "Cloud / Server with Metadata API access",
+    "local_write": false,
+    "remote_mutation": false,
+    "administrative": false,
+    "supports_preview": false,
+    "supports_batch": false,
+    "safety_guard": "Verify the Metadata root against the selected REST LUID. Preserve partial graph coverage.",
+    "artifact_effect": "None",
+    "upstream_operation": "Bounded, single-hop Metadata API lineage reads",
+    "evidence": "docs/evidence/lineage-metadata-contract.md",
+    "evidence_level": "contract-verified",
+    "verification": "ready",
+    "implementation": "implemented",
+    "validation": "Contract-tested workbook containment, upstream data sources and partial reads",
+    "command_path": [
+      "catalog",
+      "lineage",
+      "inspect"
+    ],
+    "raw_capable": false
+  },
+  {
     "id": "lineage.pull",
     "surface": "tadx catalog lineage pull",
     "outcome": "Capture bounded content and physical lineage, including embedded datasource structure; optional --fields adds field dependencies for workbook or datasource roots.",

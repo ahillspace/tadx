@@ -77,7 +77,7 @@ func TestPreviewPathRequiresLocalArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	it := Item{Root: root, Path: "artifact", Canonical: "artifact/metadata.json"}
-	if _, err := localTarget("openMetadata", it); err != nil {
+	if _, err := localTarget("openPayload", it); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range []string{"../outside", "/etc/passwd", "C:/Windows", "other/file", "artifact/../../other"} {
@@ -106,5 +106,90 @@ func TestConfirmRequiresAllItemPreviews(t *testing.T) {
 	batch["items"] = []any{good, map[string]any{"status": "succeeded", "result": map[string]any{"status": "published"}}}
 	if completePreview(batch, 2) {
 		t.Fatal("accepted a submitted result as a preview")
+	}
+}
+
+func TestDownloadUsesCurrentSelectionWithoutPreview(t *testing.T) {
+	root := t.TempDir()
+	var pulls [][]string
+	run := func(_ context.Context, args []string) (map[string]any, error) {
+		if len(args) > 2 && args[2] == "pull" {
+			pulls = append(pulls, args)
+			return inventoryDoc(t, `{"status":"running","operation_id":"receipt","check_status":"internal command"}`), nil
+		}
+		switch args[0] {
+		case "env":
+			return inventoryDoc(t, `{"environments":[{"alias":"reports","server_url":"https://example.test","site_content_url":"sales"}],"page":{"more_available":false}}`), nil
+		case "workspace":
+			doc := inventoryDoc(t, `{"workspaces":[{"name":"Local","id":"fixture","available":true,"manifest_valid":true}],"page":{"more_available":false}}`)
+			doc["workspaces"].([]any)[0].(map[string]any)["root"] = root
+			return doc, nil
+		case "cache":
+			return inventoryDoc(t, `{"status":"ready","generation":{}}`), nil
+		case "content":
+			doc := inventoryDoc(t, `{"page":{"more_available":false},"source":{"coverage":"complete","mode":"cache"}}`)
+			doc[args[1]+"s"] = []any{}
+			if args[1] == "workbook" {
+				doc["workbooks"] = []any{map[string]any{"luid": "sales-1", "name": "Sales"}}
+			}
+			return doc, nil
+		default:
+			t.Fatalf("unexpected command %v", args)
+			return nil, nil
+		}
+	}
+	d := NewDirectory(run)
+	raw, err := d.Inventory(t.Context(), "site", "reports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := raw.(InventoryView).Items[0]
+	ops := NewOperations(d, nil)
+	s := Selection{Action: "download", Source: "site", ID: "reports", Keys: []string{row.Key}, Workspace: "Local"}
+	result, err := ops.Download(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.(operationResult).Groups[0]
+	want := []string{"content", "workbook", "pull", "--environment", "reports", "--workspace", "Local", "--id", "sales-1", "--include-extract=true", "--no-wait"}
+	if len(pulls) != 1 || !slices.Equal(pulls[0], want) || got.OperationID != "receipt" || !got.Watching || got.Result != nil {
+		t.Fatalf("pull %v, result %#v", pulls, got)
+	}
+	for _, change := range []func(*Selection){
+		func(s *Selection) { s.Action = "upload" },
+		func(s *Selection) { s.Action = "delete" },
+		func(s *Selection) { s.Workspace = "Other" },
+		func(s *Selection) { s.Keys = []string{"stale"} },
+	} {
+		invalid := s
+		change(&invalid)
+		if _, err := ops.Download(t.Context(), invalid); err == nil {
+			t.Fatalf("accepted %#v", invalid)
+		}
+	}
+	if len(pulls) != 1 {
+		t.Fatal("submitted an invalid selection")
+	}
+}
+
+func TestInspectReportsEachDownloadAndItsVerifiedLocation(t *testing.T) {
+	doc := inventoryDoc(t, `{"status":"partial_failure","operation":"workbook.pull","operation_id":"fixture","tracking":{"phase":"failed","worker_alive":false},"items":[{"selector":"one","status":"succeeded","result":{"status":"pulled","artifact":{"kind":"workbook","workspace":"Local","source_luid":"one","name":"Sales","path":"artifacts/workbook/sales","canonical_path":"private"}}},{"selector":"two","status":"failed","error":{"summary":"The workbook could not be downloaded.","corrective_action":"internal command"}}]}`)
+	ops := NewOperations(NewDirectory(func(ctx context.Context, args []string) (map[string]any, error) {
+		if !slices.Equal(args, []string{"job", "inspect", "--operation-id", "fixture"}) {
+			t.Fatal(args)
+		}
+		return doc, nil
+	}), nil)
+	raw, err := ops.Inspect(t.Context(), "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := raw.(groupResult)
+	if r.State != "partial" || r.Watching || r.Kind != "workbook" || r.Action != "download" || len(r.Items) != 2 || r.Items[0].Path != "artifacts/workbook/sales" || r.Items[0].Workspace != "Local" || r.Items[1].State != "failed" || r.Items[1].Message != "The workbook could not be downloaded." {
+		t.Fatalf("%#v", r)
+	}
+	doc["tracking"].(map[string]any)["worker_alive"] = true
+	if !transferStatus(doc).Watching {
+		t.Fatal("stopped watching a mixed batch that is still running")
 	}
 }

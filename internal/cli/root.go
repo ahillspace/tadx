@@ -359,15 +359,15 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 			StatusUse: deps.CacheStatusUse, StatusShort: deps.CacheStatusShort,
 		}))
 	}
-	if (deps.Catalog != nil || deps.ContentLabels != nil || (deps.Content != nil && deps.Content.LineagePuller != nil)) && (selection.Wants("catalog") || selection.Wants("lineage") || selection.Wants("content.label")) {
+	if (deps.Catalog != nil || deps.ContentLabels != nil || (deps.Content != nil && (deps.Content.LineagePuller != nil || deps.Content.LineageInspector != nil))) && (selection.Wants("catalog") || selection.Wants("lineage") || selection.Wants("content.label")) {
 		node := catalogcli.NewGroup()
 		if deps.Catalog != nil && selection.Wants("catalog") {
 			catalog := *deps.Catalog
 			catalog.Renderer = deps.Renderer
 			node = catalogcli.New(catalog, selected...)
 		}
-		if deps.Content != nil && deps.Content.LineagePuller != nil && selection.Wants("lineage") {
-			node.AddCommand(contentcli.NewLineage(deps.Content.LineagePuller, deps.Renderer))
+		if deps.Content != nil && (deps.Content.LineagePuller != nil || deps.Content.LineageInspector != nil) && selection.Wants("lineage") {
+			node.AddCommand(contentcli.NewLineage(deps.Content.LineagePuller, deps.Content.LineageInspector, deps.Renderer))
 		}
 		if deps.ContentLabels != nil && selection.Wants("content.label") {
 			labels := *deps.ContentLabels
