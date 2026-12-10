@@ -18,7 +18,7 @@ type Dependencies struct {
 type Renderer interface{ Render(any) error }
 
 func New(d Dependencies, out Renderer) *cobra.Command {
-	root := &cobra.Command{Use: "desktop", Short: "Manage the Tableau Desktop workspace directory."}
+	root := &cobra.Command{Use: "desktop", Short: "Manage the TADX Workspace Extension."}
 	var repo, email, key string
 	var manual bool
 	command := func(name, short string, fn func(context.Context) (any, error)) *cobra.Command {
@@ -40,15 +40,15 @@ func New(d Dependencies, out Renderer) *cobra.Command {
 		root.AddCommand(c)
 		return c
 	}
-	install := command("install", "Install the directory manifest and enable the current user’s login helper.", func(ctx context.Context) (any, error) { return d.Install(ctx, repo, email, manual) })
+	install := command("install", "Install the TADX Workspace Extension manifest and enable the current user’s login helper.", func(ctx context.Context) (any, error) { return d.Install(ctx, repo, email, manual) })
 	install.Flags().StringVar(&repo, "repository", "", "existing My Tableau Repository directory")
 	install.Flags().StringVar(&email, "author-email", "", "publisher contact required by the Desktop manifest")
 	install.Flags().BoolVar(&manual, "no-startup", false, "install the manifest and start the helper manually")
 	_ = install.MarkFlagRequired("repository")
-	command("uninstall", "Remove the installed directory, login entry and pane pairing.", d.Uninstall)
+	command("uninstall", "Remove the TADX Workspace Extension, login entry and pane pairing.", d.Uninstall)
 	pair := command("pair", "Authorize the public key displayed in the Tableau pane.", func(ctx context.Context) (any, error) { return d.Pair(ctx, key) })
 	pair.Flags().StringVar(&key, "key", "", "public pairing key displayed in the Tableau pane")
 	_ = pair.MarkFlagRequired("key")
-	command("serve", "Run the installed directory helper on the local loopback interface.", d.Serve)
+	command("serve", "Run the TADX Workspace Extension helper on the local loopback interface.", d.Serve)
 	return root
 }

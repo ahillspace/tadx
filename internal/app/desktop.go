@@ -76,7 +76,7 @@ func runDesktopCommand(ctx context.Context, args []string, options Options) (map
 	code := Run(ctx, append(args, "--full", "--json"), &buf, options)
 	var result map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
-		return nil, errors.New("TADX returned an unreadable directory result")
+		return nil, errors.New("TADX returned an unreadable extension result")
 	}
 	if code != 0 {
 		if info, ok := result["error"].(map[string]any); ok {

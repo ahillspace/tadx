@@ -1,11 +1,11 @@
-# TADX directory for Tableau Desktop
+# TADX Workspace Extension
 
 The side pane lists the sites configured in TADX and the workspaces registered on this computer.
 A site contains cached projects, workbooks, data sources and flows.
 A local workspace contains its managed files.
 Select an item for its available actions.
-The docked pane opens details in place and returns to the selected row with **Directory**.
-A wider pane shows the directory beside the selection.
+The docked pane opens details in place and returns to the selected row with **Inventory**.
+A wider pane shows the inventory beside the selection.
 
 ## Install and open the pane
 
@@ -26,11 +26,11 @@ An executable built with that contact accepts the install command with only the 
 tadx desktop install --repository "<My Tableau Repository>" --author-email "<publisher contact>"
 ```
 
-In Tableau Desktop 2026.3.1 or later with workspace extensions enabled, use **Extensions > Add Workspace Extension** and select the TADX manifest under the repository's **Extensions** directory.
-Open **TADX** from the toolbar or authoring menu.
+In Tableau Desktop 2026.3.1 or later with workspace extensions enabled, use **Extensions > Add Workspace Extension** and select `TADX Workspace Extension.trex` under the repository's **Extensions** directory.
+Open **TADX Workspace Extension** from the toolbar or authoring menu.
 On first use, the pane displays a pairing command.
 Run that command locally, then choose **Reload Inventory**.
-Pairing records the pane's public key and gives it access to this user's TADX directory.
+Pairing records the pane's public key and gives it access to the sites and workspaces configured for this user.
 It does not sign in to a Tableau site or change a site's saved consent.
 A fresh browser profile needs to be paired again.
 
@@ -41,11 +41,12 @@ Installation also requests an immediate helper start.
 For manual startup, install with `--no-startup` and run `tadx desktop serve` in a terminal.
 The helper uses the TADX configuration selected at installation.
 
-To remove the registration and pairing, run `tadx desktop uninstall`.
+To replace an earlier installation that uses a different manifest name, run `tadx desktop uninstall` before installing again.
+Uninstall also removes the login entry and pairing.
 TADX checks the recorded manifest before removing it.
 If an administrator restricts capabilities, the four Desktop commands and the underlying operations must be allowed under that policy.
 
-## Use the directory
+## Browse sites and workspaces
 
 | Selection | Actions |
 | --- | --- |
@@ -67,19 +68,19 @@ Windows selects the file in Explorer, where the installed preview handler and Pr
 
 Browsing several site inventories does not connect the selected items to an open workbook.
 Downloading a published data source creates a managed workspace item.
-The directory never imports that item into the active workbook.
+The extension never imports that item into the active workbook.
 
 ## Local service
 
 Desktop opens a standalone workspace manifest pointing to the helper's documented localhost page.
-The binary embeds the directory assets and listens only on the IPv4 loopback interface.
+The binary embeds the extension assets and listens only on the IPv4 loopback interface.
 This delivery route gives the pane and its API one origin and does not put authentication material in a workbook or manifest.
 Static assets contain no inventory.
 Each data request requires the exact Host and Origin and a fresh signature from the paired browser profile.
 The browser stores its non-exportable private key in IndexedDB.
 TADX stores only the public key on disk.
 The CLI performs the original TADX operations in process and retains ownership of credentials and mutation policy.
-The directory does not use the Desktop External Client API.
+The extension does not use the Desktop External Client API.
 
 ## Visual reference and validation
 
@@ -95,7 +96,7 @@ Exact native pane rendering, manifest acceptance, host-to-loopback behavior and 
 The extension has no custom-scheme launcher.
 The authenticated data routes reject opaque origins.
 
-Run the directory tests with the Go toolchain and the existing Playwright dev dependency from the VS Code extension.
+Run the extension tests with the Go toolchain and the existing Playwright dev dependency from the VS Code extension.
 The browser acceptance runner uses temporary workspaces, a fresh browser profile and a manual-start installation.
 It requires a free loopback port 18764 and a local policy allowing the tested operations.
 

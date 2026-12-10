@@ -5,7 +5,7 @@ It builds one executable and creates a runtime for each invocation.
 Supported transfers can run in a detached instance of the same executable; no resident service is required.
 Tableau MCP remains a separate integration for analytical queries, rendered views, and Pulse values and insights.
 The separately packaged VS Code extension consumes the CLI to present inventory and selected artifact operations.
-The [Tableau Desktop directory](../../extensions/desktop/README.md) presents the same inventory through an optional per-user loopback helper embedded in TADX.
+The [TADX Workspace Extension](../../extensions/desktop/README.md) presents the same inventory through an optional per-user loopback helper embedded in TADX.
 
 The documentation below describes the implemented source architecture.
 Each guide links directly to its implementation owners and states the limits of its coverage.

@@ -161,7 +161,7 @@ func completePreview(doc map[string]any, count int) bool {
 
 func (o *Operations) Confirm(ctx context.Context, ticket string) (any, error) {
 	if !o.executing.TryLock() {
-		return nil, errors.New("another directory operation is being submitted")
+		return nil, errors.New("another extension operation is being submitted")
 	}
 	defer o.executing.Unlock()
 	p, err := o.take(ticket)
@@ -231,7 +231,7 @@ func (o *Operations) prepare(ctx context.Context, s Selection) (operationPlan, e
 			return p, errors.New("select one local item")
 		}
 	default:
-		return p, errors.New("unsupported directory operation")
+		return p, errors.New("unsupported extension operation")
 	}
 	if s.Source != rootKind {
 		return p, errors.New("the operation is unavailable for this inventory")

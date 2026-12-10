@@ -17,7 +17,7 @@ import (
 
 const (
 	runRegistryPath = `Software\Microsoft\Windows\CurrentVersion\Run`
-	runValue        = "TADX Tableau Desktop Directory"
+	legacyRunValue  = "TADX Tableau Desktop Directory"
 )
 
 func startupCommand(executable string) (string, error) {
@@ -38,14 +38,14 @@ func startupCommand(executable string) (string, error) {
 
 // Set or remove only the expected named value. The installer holds its
 // per-user state lock across this operation and records the original path.
-func setRunEntry(key registry.Key, enable bool, value string) (created bool, err error) {
-	got, typ, err := key.GetStringValue(runValue)
+func setRunEntry(key registry.Key, name string, enable bool, value string) (created bool, err error) {
+	got, typ, err := key.GetStringValue(name)
 	switch {
 	case errors.Is(err, registry.ErrNotExist):
 		if !enable {
 			return false, nil
 		}
-		if err := key.SetStringValue(runValue, value); err != nil {
+		if err := key.SetStringValue(name, value); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -56,17 +56,17 @@ func setRunEntry(key registry.Key, enable bool, value string) (created bool, err
 	case typ != registry.SZ || got != value:
 		return false, errors.New("a different registry value uses the Desktop startup name")
 	case !enable:
-		return false, key.DeleteValue(runValue)
+		return false, key.DeleteValue(name)
 	default:
 		return false, nil
 	}
 }
 
-func configureStartup(ctx context.Context, enable bool, executable string) error {
+func configureStartup(ctx context.Context, enable bool, i installation) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	value, err := startupCommand(executable)
+	value, err := startupCommand(i.Executable)
 	if err != nil {
 		return err
 	}
@@ -82,18 +82,22 @@ func configureStartup(ctx context.Context, enable bool, executable string) error
 		return fmt.Errorf("open the current user's login entries: %w", err)
 	}
 	defer key.Close()
-	created, err := setRunEntry(key, enable, value)
+	name := extensionName
+	if i.Manifest == legacyManifestName {
+		name = legacyRunValue
+	}
+	created, err := setRunEntry(key, name, enable, value)
 	if err != nil || !enable {
 		return err
 	}
 
 	// Run directly under this user's account. The service lifetime is independent
 	// of this installer and the installation marker controls its shutdown.
-	cmd := exec.Command(executable, "desktop", "serve")
+	cmd := exec.Command(i.Executable, "desktop", "serve")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	if err := cmd.Start(); err != nil {
 		if created {
-			_, removeErr := setRunEntry(key, false, value)
+			_, removeErr := setRunEntry(key, name, false, value)
 			return errors.Join(err, removeErr)
 		}
 		return err

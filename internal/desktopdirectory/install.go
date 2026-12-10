@@ -25,7 +25,9 @@ import (
 	"github.com/ahillspace/tadx/internal/lock"
 )
 
-const manifestName = "org.tadx.desktop.directory.trex"
+const extensionName = "TADX Workspace Extension"
+const manifestName = extensionName + ".trex"
+const legacyManifestName = "org.tadx.desktop.directory.trex"
 const markerName = "installation.json"
 
 // PublisherEmail may be set by the packager at link time. The public source tree
@@ -38,6 +40,7 @@ type installation struct {
 	Repository string `json:"repository"`
 	Executable string `json:"executable"`
 	Digest     string `json:"manifest_sha256"`
+	Manifest   string `json:"manifest,omitempty"`
 	Manual     bool   `json:"manual"`
 }
 
@@ -75,7 +78,7 @@ func manifest(contact string) ([]byte, error) {
       <authoring-menu><label resource-id="name"/><on-click><side-pane/></on-click></authoring-menu>
     </entry-points>
   </workspace-extension>
-  <resources><resource id="name"><text locale="en_US">TADX</text></resource></resources>
+  <resources><resource id="name"><text locale="en_US">` + extensionName + `</text></resource></resources>
 </manifest>
 `), nil
 }
@@ -105,7 +108,11 @@ func readInstallation(state string) (installation, error) {
 		return i, err
 	}
 	err = json.Unmarshal(b, &i)
-	if err == nil && (i.ID == "" || !filepath.IsAbs(i.Repository) || !filepath.IsAbs(i.Executable) || !filepath.IsAbs(i.Config) || len(i.Digest) != 64) {
+	if i.Manifest == "" {
+		// Earlier installations used one fixed filename and did not record it.
+		i.Manifest = legacyManifestName
+	}
+	if err == nil && (i.ID == "" || !filepath.IsAbs(i.Repository) || !filepath.IsAbs(i.Executable) || !filepath.IsAbs(i.Config) || len(i.Digest) != 64 || (i.Manifest != manifestName && i.Manifest != legacyManifestName)) {
 		err = errors.New("invalid Desktop installation record")
 	}
 	return i, err
@@ -178,8 +185,8 @@ func Install(ctx context.Context, state, repo, contact string, manual bool, conf
 		return nil, err
 	}
 	if fresh {
-		i = installation{ID: rand.Text(), Config: configPath, Repository: repo, Executable: exe, Digest: digest(data), Manual: manual}
-	} else if i.Config != configPath || i.Repository != repo || i.Executable != exe || i.Digest != digest(data) || i.Manual != manual {
+		i = installation{ID: rand.Text(), Config: configPath, Repository: repo, Executable: exe, Manifest: manifestName, Digest: digest(data), Manual: manual}
+	} else if i.Manifest != manifestName || i.Config != configPath || i.Repository != repo || i.Executable != exe || i.Digest != digest(data) || i.Manual != manual {
 		return nil, errors.New("a different Desktop installation exists; uninstall it before installing here")
 	}
 	dir := filepath.Join(repo, "Extensions")
@@ -190,7 +197,7 @@ func Install(ctx context.Context, state, repo, contact string, manual bool, conf
 	if err != nil || !entry.IsDir() {
 		return nil, errors.New("Extensions must be a directory inside the Tableau repository")
 	}
-	target := filepath.Join(dir, manifestName)
+	target := filepath.Join(dir, i.Manifest)
 	exists, err := inspectManifest(target, i.Digest)
 	if err != nil {
 		return nil, err
@@ -213,7 +220,7 @@ func Install(ctx context.Context, state, repo, contact string, manual bool, conf
 		}
 	}
 	if !manual {
-		if err = configureStartup(ctx, true, exe); err != nil {
+		if err = configureStartup(ctx, true, i); err != nil {
 			return nil, fmt.Errorf("manifest installed; login startup incomplete: %w", err)
 		}
 	}
@@ -233,7 +240,7 @@ func Pair(ctx context.Context, state, key string) (any, error) {
 	}
 	defer l.Release()
 	if _, err = readInstallation(state); err != nil {
-		return nil, errors.New("install the Desktop directory before pairing")
+		return nil, errors.New("install the TADX Workspace Extension before pairing")
 	}
 	if err = saveState(filepath.Join(state, "pane.pub"), b); err != nil {
 		return nil, err
@@ -259,13 +266,13 @@ func Uninstall(ctx context.Context, state string) (any, error) {
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	target := filepath.Join(dir, manifestName)
+	target := filepath.Join(dir, i.Manifest)
 	exists, err := inspectManifest(target, i.Digest)
 	if err != nil {
 		return nil, err
 	}
 	if !i.Manual {
-		if err = configureStartup(ctx, false, i.Executable); err != nil {
+		if err = configureStartup(ctx, false, i); err != nil {
 			return nil, err
 		}
 	}
@@ -288,7 +295,7 @@ func Uninstall(ctx context.Context, state string) (any, error) {
 func installedContext(parent context.Context, state string) (context.Context, context.CancelFunc, string, error) {
 	i, err := readInstallation(state)
 	if err != nil {
-		return nil, nil, "", errors.New("install the Desktop directory before starting the helper")
+		return nil, nil, "", errors.New("install the TADX Workspace Extension before starting the helper")
 	}
 	ctx, cancel := context.WithCancel(parent)
 	go func() {

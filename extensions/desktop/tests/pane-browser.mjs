@@ -116,6 +116,7 @@ async function visit(t, width) {
 
 test('docked tree selects an exact local item, opens its managed payload and returns to selection', async t => {
   const {p, log} = await visit(t, 350);
+  assert.equal(await p.title(), 'TADX Workspace Extension');
   await p.getByRole('button', {name: 'Expand Authoring', exact: true}).click();
   await p.getByRole('button', {name: 'Expand Workbooks', exact: true}).click();
   await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
@@ -125,7 +126,7 @@ test('docked tree selects an exact local item, opens its managed payload and ret
   await p.getByText('Opened the selected file in the system preview.', {exact: true}).waitFor();
   assert.deepEqual(
       log.at(-1), ['open', {source: 'workspace', id: 'authoring', action: 'openPayload', keys: ['local-sales']}]);
-  await p.getByRole('button', {name: 'Directory', exact: true}).click();
+  await p.getByRole('button', {name: 'Inventory', exact: true}).click();
   assert.equal(
       await p.getByRole('button', {name: 'Weekly sales', exact: true}).evaluate(n => n === document.activeElement),
       true);

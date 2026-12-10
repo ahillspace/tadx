@@ -40,29 +40,29 @@ func TestWindowsStartupEntryInDisposableUserKey(t *testing.T) {
 	if _, err := startupCommand(`C:\Tools\has"quote.exe`); err == nil {
 		t.Fatal("accepted a quoted path")
 	}
-	if added, err := setRunEntry(key, true, value); !added || err != nil {
+	if added, err := setRunEntry(key, extensionName, true, value); !added || err != nil {
 		t.Fatalf("new entry: %v %v", added, err)
 	}
-	if added, err := setRunEntry(key, true, value); added || err != nil {
+	if added, err := setRunEntry(key, extensionName, true, value); added || err != nil {
 		t.Fatalf("identical entry: %v %v", added, err)
 	}
-	if _, err := setRunEntry(key, false, value); err != nil {
+	if _, err := setRunEntry(key, extensionName, false, value); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := key.GetStringValue(runValue); !errors.Is(err, registry.ErrNotExist) {
+	if _, _, err := key.GetStringValue(extensionName); !errors.Is(err, registry.ErrNotExist) {
 		t.Fatalf("entry still exists: %v", err)
 	}
 	for _, kind := range []string{"string", "expand"} {
 		if kind == "expand" {
-			err = key.SetExpandStringValue(runValue, value)
+			err = key.SetExpandStringValue(extensionName, value)
 		} else {
-			err = key.SetStringValue(runValue, "another app")
+			err = key.SetStringValue(extensionName, "another app")
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, enable := range []bool{true, false} {
-			if _, err := setRunEntry(key, enable, value); err == nil {
+			if _, err := setRunEntry(key, extensionName, enable, value); err == nil {
 				t.Fatal("changed foreign " + kind + " value")
 			}
 		}

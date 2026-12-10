@@ -10,14 +10,14 @@ import (
 	"path/filepath"
 )
 
-func configureStartup(ctx context.Context, enable bool, executable string) error {
+func configureStartup(ctx context.Context, enable bool, i installation) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 	file := filepath.Join(home, "Library", "LaunchAgents", agentLabel+".plist")
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	return configureLaunchAgent(ctx, enable, executable, file, domain, func(ctx context.Context, args ...string) ([]byte, error) {
+	return configureLaunchAgent(ctx, enable, i.Executable, file, domain, func(ctx context.Context, args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "/bin/launchctl", args...)
 		b, err := cmd.Output()
 		var exit *exec.ExitError

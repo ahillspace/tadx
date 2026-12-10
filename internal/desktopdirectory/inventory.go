@@ -279,7 +279,7 @@ func (d *Directory) Resolve(ctx context.Context, source, id, action string, keys
 	}
 	for _, row := range rows {
 		if row.Key == "" {
-			return nil, errors.New("A selected item is unavailable. Reload the directory.")
+			return nil, errors.New("A selected item is unavailable. Reload the inventory.")
 		}
 	}
 	return rows, nil
@@ -310,7 +310,7 @@ func (d *Directory) local(ctx context.Context, root Root) (InventoryView, error)
 		return InventoryView{}, err
 	}
 	if status.Workspace.Name != root.Name || root.Identity != status.Workspace.ID || filepath.Clean(status.Workspace.Root) != filepath.Clean(root.Root) {
-		return InventoryView{}, errors.New("The workspace registration changed. Reload the directory.")
+		return InventoryView{}, errors.New("The workspace registration changed. Reload the inventory.")
 	}
 	view := emptyInventory()
 	view.Warnings = append(view.Warnings, status.Warnings...)

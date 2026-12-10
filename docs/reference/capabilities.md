@@ -1729,7 +1729,7 @@ Rename one exact published datasource or replace its owner, or preview the opera
 
 ### `desktop.install`
 
-Install the Tableau Desktop directory manifest and per-user login helper.
+Install the TADX Workspace Extension manifest and per-user login helper.
 
 - Surface: tadx desktop install
 - Operation type: change
@@ -1756,7 +1756,7 @@ Install the Tableau Desktop directory manifest and per-user login helper.
 
 ### `desktop.pair`
 
-Pair the Tableau Desktop directory with a browser profile.
+Pair the TADX Workspace Extension with a browser profile.
 
 - Surface: tadx desktop pair
 - Operation type: change
@@ -1783,12 +1783,12 @@ Pair the Tableau Desktop directory with a browser profile.
 
 ### `desktop.serve`
 
-Serve the installed Tableau Desktop directory on loopback.
+Serve the installed TADX Workspace Extension on loopback.
 
 - Surface: tadx desktop serve
 - Operation type: change
 - Owner: cli
-- Selectors: Current Desktop directory installation
+- Selectors: Current TADX Workspace Extension installation
 - Products and availability: Local; Windows and macOS login startup
 - Product disposition: ship
 - Evidence level: local-contract
@@ -1810,12 +1810,12 @@ Serve the installed Tableau Desktop directory on loopback.
 
 ### `desktop.uninstall`
 
-Remove the installed Tableau Desktop directory and its login entry.
+Remove the installed TADX Workspace Extension and its login entry.
 
 - Surface: tadx desktop uninstall
 - Operation type: change
 - Owner: cli
-- Selectors: Current Desktop directory installation
+- Selectors: Current TADX Workspace Extension installation
 - Products and availability: Local; Windows and macOS login startup
 - Product disposition: ship
 - Evidence level: local-contract

@@ -201,7 +201,7 @@ func ServeInstalled(parent context.Context, state string, assets fs.FS, command 
 			}
 			return ops.Open(ctx, s)
 		default:
-			return nil, errors.New("unknown directory operation")
+			return nil, errors.New("unknown extension operation")
 		}
 	}
 	paired := func() ([]byte, error) { return os.ReadFile(filepath.Join(state, "pane.pub")) }

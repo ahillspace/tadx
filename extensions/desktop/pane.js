@@ -791,7 +791,7 @@ function renderDetail() {
   const caret = focusLabel && active.type === 'search' ? active.selectionStart : null;
   target.replaceChildren();
   if (v.type === 'item' || v.type === 'activity' || v.type === 'choose') {
-    target.append(navigateBack('Directory', directoryBack, 'back'));
+    target.append(navigateBack('Inventory', directoryBack, 'back'));
   } else {
     let parent = {type: 'item'};
     let label = 'Back to item';

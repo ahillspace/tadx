@@ -107,11 +107,11 @@ tadx content workbook pull --help
 
 Read [Getting started](docs/getting-started.md) for authentication checks, workspaces, caches, previews, Pulse authoring, and maintenance.
 
-## Tableau Desktop workspace extension
+## TADX Workspace Extension
 
 Browse configured sites and registered local workspaces in a docked or popped-out Tableau Desktop pane.
 Select an item to download, upload or manage its local copy using the same TADX operations as the VS Code extension.
-See [Desktop setup and supported actions](extensions/desktop/README.md).
+See [Workspace extension setup and supported actions](extensions/desktop/README.md).
 
 ## VS Code extension
 
