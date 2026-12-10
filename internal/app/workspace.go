@@ -334,6 +334,9 @@ func (a *workspaceRuntime) ResolveArtifact(ctx context.Context, input workspacea
 	if err != nil {
 		return workspaceaction.ArtifactTarget{}, mapArtifactResolutionError("workspace.artifact.delete", workspace.Name, input.LUID, err)
 	}
+	if preview, ok := ctx.Value(desktopDeletePreviewKey{}).(*artifact.DeleteRequest); ok {
+		*preview = artifact.DeleteRequest{Workspace: workspace.Root, ExpectedWorkspaceID: workspace.ID, Expected: item}
+	}
 	target := deleteArtifact(item)
 	target.WorkspaceID = workspace.ID
 	return target, nil
@@ -385,7 +388,14 @@ func (a *workspaceRuntime) DeleteArtifact(ctx context.Context, request workspace
 	if err != nil {
 		return workspaceaction.ArtifactTarget{}, err
 	}
-	item, err := artifact.Delete(ctx, artifact.DeleteRequest{Workspace: workspace.Root, ExpectedWorkspaceID: request.Expected.WorkspaceID, Expected: artifactItem(request.Expected)})
+	target := artifact.DeleteRequest{Workspace: workspace.Root, ExpectedWorkspaceID: request.Expected.WorkspaceID, Expected: artifactItem(request.Expected)}
+	if reviewed, ok := ctx.Value(desktopDeleteConfirmationKey{}).(artifact.DeleteRequest); ok {
+		if reviewed.Workspace != target.Workspace || reviewed.Expected.Path != target.Expected.Path {
+			return workspaceaction.ArtifactTarget{}, errors.New("the deletion target changed after the preview")
+		}
+		target = reviewed
+	}
+	item, err := artifact.Delete(ctx, target)
 	return deleteArtifact(item), err
 }
 

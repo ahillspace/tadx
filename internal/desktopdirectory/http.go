@@ -151,7 +151,7 @@ func newHandler(assets fs.FS, paired func() ([]byte, error), dispatch dispatchFu
 	})
 }
 
-func ServeInstalled(parent context.Context, state string, assets fs.FS, command func(context.Context, []string, string) (map[string]any, error)) error {
+func ServeInstalled(parent context.Context, state string, assets fs.FS, command func(context.Context, []string, string) (map[string]any, error), preview PreviewCommand) error {
 	ctx, cancel, config, err := installedContext(parent, state)
 	if err != nil {
 		return err
@@ -160,7 +160,7 @@ func ServeInstalled(parent context.Context, state string, assets fs.FS, command 
 	prepareStartupConsole()
 	run := func(ctx context.Context, args []string) (map[string]any, error) { return command(ctx, args, config) }
 	d := NewDirectory(run)
-	ops := NewOperations(d)
+	ops := NewOperations(d, preview)
 	// A single execution at a time matches the editor's operation handling.
 	gate := make(chan struct{}, 1)
 	dispatch := func(ctx context.Context, method string, b json.RawMessage) (any, error) {

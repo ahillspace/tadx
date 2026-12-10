@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,24 +25,32 @@ type Selection struct {
 	IncludeChanges bool     `json:"includeChanges,omitempty"`
 }
 
+// Confirmation carries the CLI-owned expectations for one preview into the
+// request that executes it. It captures facts, never the preview request context.
+type Confirmation func(context.Context) context.Context
+
+type PreviewCommand func(ctx context.Context, action, kind string, count int, run func(context.Context) (map[string]any, error)) (map[string]any, Confirmation, error)
+
 // The pane confirms an immutable preview by its single-use ticket. It cannot
 // provide replacement arguments when confirming a previously viewed operation.
 type Operations struct {
 	dir       *Directory
+	preview   PreviewCommand
 	mu        sync.Mutex
 	executing sync.Mutex
 	tickets   map[string]previewTicket
 }
 
-func NewOperations(d *Directory) *Operations {
-	return &Operations{dir: d, tickets: make(map[string]previewTicket)}
+func NewOperations(d *Directory, preview PreviewCommand) *Operations {
+	return &Operations{dir: d, preview: preview, tickets: make(map[string]previewTicket)}
 }
 
 type commandGroup struct {
-	kind     string
-	count    int
-	command  []string
-	transfer bool
+	kind         string
+	count        int
+	command      []string
+	transfer     bool
+	confirmation Confirmation
 }
 
 func (g commandGroup) args(preview bool) []string {
@@ -64,7 +71,7 @@ type operationPlan struct {
 	items     []itemIdentity
 }
 type rootIdentity struct{ id, identity, server, site, dir string }
-type itemIdentity struct{ kind, luid, path, canonical, state, fingerprint string }
+type itemIdentity struct{ kind, name, luid, path, canonical, state, fingerprint string }
 type previewTicket struct {
 	plan    operationPlan
 	expires time.Time
@@ -96,11 +103,16 @@ func (o *Operations) Preview(ctx context.Context, s Selection) (any, error) {
 			return nil, err
 		}
 	}
-	for _, g := range p.groups {
+	for i, g := range p.groups {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		doc, err := o.dir.run(ctx, g.args(true))
+		doc, confirmation, err := o.preview(ctx, s.Action, g.kind, g.count, func(ctx context.Context) (map[string]any, error) {
+			return o.dir.run(ctx, g.args(true))
+		})
+		if err == nil && (s.Action == "upload" || s.Action == "delete") && confirmation == nil {
+			err = errors.New("the CLI did not retain the target from the preview")
+		}
 		r := groupResult{Kind: g.kind, Count: g.count, State: "preview", Result: doc}
 		if err != nil || !completePreview(doc, g.count) {
 			r.State = "failed"
@@ -113,6 +125,7 @@ func (o *Operations) Preview(ctx context.Context, s Selection) (any, error) {
 			return result, nil
 		}
 		result.Groups = append(result.Groups, r)
+		p.groups[i].confirmation = confirmation
 	}
 	if result.Restriction == "" {
 		result.Ticket, err = o.save(p)
@@ -161,7 +174,7 @@ func (o *Operations) Confirm(ctx context.Context, ticket string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Equal(p.roots, fresh.roots) || !slices.Equal(p.items, fresh.items) || !reflect.DeepEqual(p.groups, fresh.groups) {
+	if !slices.Equal(p.roots, fresh.roots) || !slices.Equal(p.items, fresh.items) {
 		return nil, errors.New("the selected item or destination changed; preview the selection again")
 	}
 	if p.selection.Action == "upload" {
@@ -259,7 +272,7 @@ func (o *Operations) prepare(ctx context.Context, s Selection) (operationPlan, e
 		}
 	}
 	for _, item := range items {
-		p.items = append(p.items, itemIdentity{kind: item.Kind, luid: item.LUID, path: item.Path, canonical: item.Canonical, state: item.State, fingerprint: item.Fingerprint})
+		p.items = append(p.items, itemIdentity{kind: item.Kind, name: item.Name, luid: item.LUID, path: item.Path, canonical: item.Canonical, state: item.State, fingerprint: item.Fingerprint})
 	}
 	p.groups, err = operationGroups(s, items)
 	s.Keys = slices.Clone(s.Keys)
@@ -378,7 +391,11 @@ func executeGroups(ctx context.Context, run Run, groups []commandGroup) []groupR
 			r.State = "skipped"
 			r.Message = "This group was not submitted."
 		} else {
-			doc, err := run(ctx, g.args(false))
+			commandCtx := ctx
+			if g.confirmation != nil {
+				commandCtx = g.confirmation(ctx)
+			}
+			doc, err := run(commandCtx, g.args(false))
 			r.Result = doc
 			r.OperationID = findReceipt(doc, 0)
 			r.State = resultState(doc)

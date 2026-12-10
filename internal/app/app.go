@@ -74,7 +74,6 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		}
 		return runPublicationWorker(context.Background(), args[1], args[2], options)
 	}
-	ctx = ensurePublicationScopes(ctx)
 	definitions := capability.All()
 	renderOptions := &cli.RenderOptions{HintConfig: func() string { return options.ConfigPath }}
 	renderOptions.JSON = hasJSONFlag(args)
@@ -213,6 +212,11 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	selected, _, findErr := root.Find(args)
 	if selected != nil {
 		capture.operation = selected.Annotations[cli.CapabilityAnnotation]
+		// A publication and its worker share these checks. A long-running
+		// command such as desktop serve must not share them across invocations.
+		if nativePublication(capture.operation) {
+			ctx = ensurePublicationScopes(ctx)
+		}
 		if options.publicationExecution != nil && options.publicationExecution.operation != "" && capture.operation != options.publicationExecution.operation {
 			capture.enabled = false
 			return fail(publicationWorkerError("identity", "The saved publication command no longer matches its recorded operation; no action was started.", nil), renderOptions)

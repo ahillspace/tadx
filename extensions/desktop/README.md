@@ -57,7 +57,10 @@ If an administrator restricts capabilities, the four Desktop commands and the un
 
 Transfers preview all groups before confirmation.
 An upload selects an exact environment, project and create or overwrite mode.
-TADX rechecks execution policy, saved site consent and the selected local or remote item.
+TADX checks the selected site's saved consent and current policy at submission.
+An upload keeps the destination project, content name and existing Tableau LUID shown in its preview.
+If another item takes that name before publication, review a new preview.
+A local deletion requires a new preview if any file in the artifact folder changes.
 Transfer receipts retain accepted operation IDs for **Check Operation**.
 Opening local files uses Quick Look on macOS.
 Windows selects the file in Explorer, where the installed preview handler and Preview pane determine whether a preview appears.

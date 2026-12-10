@@ -45,7 +45,7 @@ func TestBulkStopsAndKeepsUnknownReceipt(t *testing.T) {
 }
 
 func TestPreviewTicketIsConsumedOnce(t *testing.T) {
-	o := NewOperations(nil)
+	o := NewOperations(nil, nil)
 	key, err := o.save(operationPlan{})
 	if err != nil {
 		t.Fatal(err)
