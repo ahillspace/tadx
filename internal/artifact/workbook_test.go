@@ -280,6 +280,41 @@ func TestWorkbookManagerReadExposesSourceProvenance(t *testing.T) {
 	}
 }
 
+func TestWorkbookManagerReadRequiresOneExactPublishedDatasourceURLForName(t *testing.T) {
+	workspace := createWorkspace(t)
+	manager := artifact.NewWorkbookManager(time.Now)
+	metadata := validMetadata("Sales", "wb-1")
+	metadata.Portability = artifact.PortabilitySourceSiteBound
+	metadata.PublishedDatasources = []artifact.PublishedDatasourceRef{
+		{LUID: "ds-1", Name: "Published Sales", ContentURL: "Sales"},
+		{LUID: "ds-2", Name: "Other Orders", ContentURL: "Orders"},
+		{LUID: "ds-3", Name: "Latest Orders", ContentURL: "Orders"},
+	}
+	const definition = `<workbook><datasources>
+<datasource caption="table_sales" name="sqlproxy.1"><connection class="sqlproxy" dbname="Sales"/></datasource>
+<datasource caption="table_orders" name="sqlproxy.2"><connection class="sqlproxy" dbname="Orders"/></datasource>
+<datasource caption="Published Sales" name="sqlproxy.3"><connection class="sqlproxy" dbname="sales"/></datasource>
+</datasources></workbook>`
+	result, err := manager.Pull(t.Context(), artifact.WorkbookPull{
+		Workspace: workspace, Filename: "Sales.twb", PayloadPath: artifact.PayloadFile(t, []byte(definition)), Metadata: metadata,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workbook, err := manager.Read(t.Context(), result.ArtifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []artifact.WorkbookDatasource{
+		{Caption: "table_sales", ContentURL: "Sales", PublishedName: "Published Sales"},
+		{Caption: "table_orders", ContentURL: "Orders"},
+		{Caption: "Published Sales", ContentURL: "sales"},
+	}
+	if !reflect.DeepEqual(workbook.Datasources, want) {
+		t.Fatalf("datasources = %#v, want %#v", workbook.Datasources, want)
+	}
+}
+
 func TestWorkbookManagerPreservesEmptyDefaultSiteProvenance(t *testing.T) {
 	workspace := createWorkspace(t)
 	manager := artifact.NewWorkbookManager(time.Now)

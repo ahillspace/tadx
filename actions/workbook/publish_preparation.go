@@ -4,7 +4,10 @@ import "github.com/ahillspace/tadx/internal/value"
 
 // Destination is the exact mutation state selected by this publication plan.
 func (p PublishPlan) Destination() value.PublishDestination {
-	return value.PublishDestination{Environment: p.Target.Environment, Site: p.Target.Site, ProjectLUID: p.Target.ProjectLUID, Name: p.WorkbookName, ExistingLUID: p.Target.ExistingLUID}
+	return value.PublishDestination{
+		Environment: p.Target.Environment, Site: p.Target.Site, ProjectLUID: p.Target.ProjectLUID,
+		Name: p.WorkbookName, ExistingLUID: p.Target.ExistingLUID, DatasourceBindingIdentity: datasourceBindingIdentity(p.DatasourceBindings),
+	}
 }
 
 // ExpectDestination pins an accepted destination before fresh action planning.

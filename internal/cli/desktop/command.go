@@ -45,9 +45,9 @@ func New(d Dependencies, out Renderer) *cobra.Command {
 	install.Flags().StringVar(&email, "author-email", "", "publisher contact required by the Desktop manifest")
 	install.Flags().BoolVar(&manual, "no-startup", false, "install the manifest and start the helper manually")
 	_ = install.MarkFlagRequired("repository")
-	command("uninstall", "Remove the TADX Workspace Extension, login entry and pane pairing.", d.Uninstall)
-	pair := command("pair", "Authorize the public key displayed in the Tableau pane.", func(ctx context.Context) (any, error) { return d.Pair(ctx, key) })
-	pair.Flags().StringVar(&key, "key", "", "public pairing key displayed in the Tableau pane")
+	command("uninstall", "Remove the TADX Workspace Extension, login entry and authorization.", d.Uninstall)
+	pair := command("pair", "Authorize a public key for an older installation.", func(ctx context.Context) (any, error) { return d.Pair(ctx, key) })
+	pair.Flags().StringVar(&key, "key", "", "public key from a legacy Tableau pane")
 	_ = pair.MarkFlagRequired("key")
 	command("serve", "Run the TADX Workspace Extension helper on the local loopback interface.", d.Serve)
 	return root

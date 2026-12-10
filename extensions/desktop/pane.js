@@ -1,10 +1,12 @@
 import {request} from './connection.js';
 import {icon, kind, lineageDiagram} from './artifacts.js';
+import {projectPicker} from './projects.js';
+import {fieldBrowser} from './fields.js';
 
 const $ = id => document.getElementById(id);
 const actions = {
   download: 'Download…',
-  lineage: 'Preview',
+  lineage: 'Details',
   upload: 'Upload…',
   openRemote: 'Open in Tableau',
   openPayload: /^Win/i.test(navigator.platform) ? 'Show file in Explorer' : 'Preview file',
@@ -117,6 +119,7 @@ const state = {
   cache: new Map(),
   expanded: new Set(),
   limits: new Map(),
+  inventoryScroll: 0,
   selection: null,
   view: {type: 'item'},
   busy: false,
@@ -203,7 +206,7 @@ function recordTransfers(editor, result) {
     key: status.operationId || crypto.randomUUID(), id: status.operationId, action: p.action, kind: status.kind,
     workspace: p.workspace, destination,
     selection: editor.items.filter(i => i.kind === status.kind)
-        .map(i => ({name: i.name, selector: p.action === 'download' ? i.luid : i.path})),
+        .map(i => ({name: p.publishName?.trim() || i.name, selector: p.action === 'download' ? i.luid : i.path})),
     status, watching: Boolean(status.operationId && status.watching)
   }));
   if (p.action === 'download' || p.action === 'upload') {
@@ -226,7 +229,7 @@ function recordTransfers(editor, result) {
 }
 async function finishSubmission(editor, result) {
   const entries = recordTransfers(editor, result);
-  showView({type: 'result', action: editor.params.action, entries});
+  showView({type: 'result', action: editor.params.action, entries, editor});
   const {action, id, workspace} = editor.params;
   if (action === 'move' || action === 'delete') await refreshWorkspace(id);
   if (workspace && (action === 'move' ||
@@ -359,7 +362,9 @@ function treeRow(label, symbol, key, onChoose, toggle, expanded, note, active) {
   return row;
 }
 function renderTree() {
+  const directory = $('directory');
   const list = $('sources');
+  if (directory.clientHeight && list.firstElementChild) state.inventoryScroll = directory.scrollTop;
   const prior = document.activeElement?.dataset;
   const query = $('filter').value.trim().toLowerCase();
   list.replaceChildren();
@@ -411,7 +416,7 @@ function renderTree() {
   for (const [source, title] of [['site', 'Sites'], ['workspace', 'Local workspaces']]) {
     const head = el('div', 'band');
     head.append(el('h2', '', title));
-    if (source === 'workspace') head.append(iconButton('Choose Workspace', 'choose', () => showView({type: 'choose'})));
+    if (source === 'workspace') head.append(button('New workspace', () => showView({type: 'newWorkspace', name: ''}), 'workspace-create'));
     list.append(head);
     const group = el('div', 'group');
     list.append(group);
@@ -465,8 +470,11 @@ function renderTree() {
     const attr = prior.key ? 'data-key' : 'data-toggle';
     list.querySelector('[' + attr + '="' + CSS.escape(prior.key || prior.toggle) + '"]')?.focus({preventScroll: true});
   }
+  directory.scrollTop = state.inventoryScroll;
 }
 function showView(view) {
+  const directory = $('directory');
+  if (directory.clientHeight) state.inventoryScroll = directory.scrollTop;
   state.view.controller?.abort();
   state.view = view;
   document.body.classList.add('with-detail');
@@ -480,7 +488,8 @@ function directoryBack() {
   state.view = {type: 'item'};
   renderDetail();
   const selected = $('sources').querySelector('.selected .row-name');
-  (selected || $('filter')).focus();
+  $('directory').scrollTop = state.inventoryScroll;
+  (selected || $('filter')).focus({preventScroll: true});
 }
 function navigateBack(label, click, className) {
   const back = button('', click, className);
@@ -547,7 +556,7 @@ function renderItem(target, view) {
       })));
     }
     if (!root.problem) {
-      buttons.push(button(source === 'site' ? 'Download several…' : 'Upload several…', async () => {
+      buttons.push(button(source === 'site' ? 'Download multiple items' : 'Upload multiple items', async () => {
         showView({type: 'bulk', source, id, keys: new Set(), filter: '', page: 0});
         await load(source, id);
       }));
@@ -561,12 +570,13 @@ function renderItem(target, view) {
     const buttons = [];
     for (const action of Object.keys(actions)) {
       if (!item.actions?.includes(action)) continue;
+      if (action === 'lineage' && !['workbook', 'datasource'].includes(item.kind)) continue;
       const label = action === 'openPayload' && item.kind === 'workbook' ? 'Open workbook' : actions[action];
       const control = button(label, () => {
         if (Object.hasOwn(verbs, action)) {
           startEdit(action, source, id, [item]);
         } else if (action === 'lineage') {
-          showLineage(item, source, id, view);
+          showSiteDetails(item, id);
         } else if (action === 'openMetadata') {
           showMetadata(item, id);
         } else {
@@ -580,16 +590,56 @@ function renderItem(target, view) {
       buttons.push(control);
     }
     if (buttons.length) target.append(group(...buttons));
+    const showLocalLineage = source === 'workspace' && item.actions?.includes('openMetadata');
+    const provenance = item.sourceSite ? ['Source site', item.sourceSite] : ['Source environment', item.sourceEnvironment];
     const details = source === 'site' ?
-        [['Site', root.name], ['Project', projectPath(projects, item.project)], ['Updated', displayDate(item.updated)]] :
-        [['Workspace', root.name], ['Source site', item.sourceSite || item.sourceEnvironment],
+        [['Site', root.site || 'Default site'], ['Environment', root.name], ['Server', root.server],
+         ['Project', projectPath(projects, item.project)], ['Tableau ID', item.luid], ['Updated', displayDate(item.updated)],
+         ['Inventory status', item.state], ['Last observed', displayDate(item.observation)]] :
+        [['Workspace', root.name], ...(showLocalLineage ? [] : [provenance]),
          ['Local changes', item.state === 'dirty' ? 'Modified since download' : undefined]];
     target.append(props(details));
     if (item.detail && source === 'site') target.append(message(item.detail));
+    if (showLocalLineage) renderItemLineage(target, view, 'localLineage', id, item, provenance);
+    if (source === 'site' && item.actions?.includes('lineage')) renderItemLineage(target, view, 'lineage', id, item);
     if (item.state === 'missing') target.append(message('The file is missing from this workspace.'));
     if (item.state === 'invalid') target.append(message('TADX could not read this item. Check its files in the workspace.'));
   }
   if (view.notice) target.append(message(view.notice));
+}
+
+function renderItemLineage(target, view, method, id, item, provenance) {
+  const section = el('section');
+  const title = band('Lineage');
+  title.id = 'item-lineage-heading';
+  section.setAttribute('aria-labelledby', title.id);
+  section.append(title);
+  if (provenance?.[1]) section.append(props([provenance]));
+  target.append(section);
+  if (!view.lineage) {
+    const lineage = view.lineage = {};
+    view.controller = new AbortController();
+    void request(method, {id, key: item.key}, view.controller.signal).then(graph => {
+      lineage.graph = graph;
+    }, error => {
+      lineage.error = errorText(error);
+    }).finally(() => {
+      if (state.view === view && view.lineage === lineage) renderDetail();
+    });
+  }
+  const {graph, error} = view.lineage;
+  if (graph) {
+    const diagram = lineageDiagram(graph);
+    if (diagram) section.append(diagram);
+    else if (graph.complete) section.append(message(method === 'lineage' ? 'Tableau reported no related items.' :
+        'No related items were recorded.'));
+    if (graph.notice || !graph.complete) section.append(message(graph.notice || 'Some relationships could not be loaded.'));
+  } else if (error) {
+    section.append(message(error, true), group(button('Retry lineage', () => {
+      view.lineage = undefined;
+      renderDetail();
+    })));
+  } else section.append(message(method === 'lineage' ? 'Reading lineage from Tableau…' : 'Reading saved lineage…'));
 }
 function displayDate(value) {
   if (!value) return '';
@@ -600,31 +650,50 @@ function displayDate(value) {
   return date.toLocaleDateString(undefined, options);
 }
 
-async function showLineage(item, source, id, backView) {
-  const v = {type: 'lineage', item, source, id, backView, controller: new AbortController()};
+async function showSiteDetails(item, id) {
+  const v = {type: 'siteDetails', item, id, controller: new AbortController()};
   showView(v);
   try {
-    v.graph = await request('lineage', {id, key: item.key}, v.controller.signal);
+    v.details = await request('details', {id, key: item.key}, v.controller.signal);
   } catch (e) {
     v.error = errorText(e);
   }
   if (state.view === v) renderDetail();
 }
 
-function renderLineage(target, v) {
-  target.append(heading(v.item.name, 'Lineage preview', v.item.kind));
-  if (v.backView?.type !== 'edit' && v.item.actions.includes('download'))
-    target.append(group(button('Download…', () => startEdit('download', v.source, v.id, [v.item]), 'primary')));
-  if (!v.graph) {
-    if (v.error) target.append(group(button('Retry preview', () => showLineage(v.item, v.source, v.id, v.backView))));
-    else target.append(message('Reading lineage from Tableau…'));
+function renderSiteDetails(target, v) {
+  target.append(heading(v.item.name, kind[v.item.kind]?.[0], v.item.kind), band('Fields'));
+  if (!v.details) {
+    if (v.error) target.append(group(button('Retry details', () => showSiteDetails(v.item, v.id))));
+    else target.append(message('Reading field details from Tableau…'));
     return;
   }
-  const diagram = lineageDiagram(v.graph);
-  if (diagram) target.append(diagram);
-  else if (v.graph.complete) target.append(message('Tableau reported no related items.'));
-  if (v.graph.notice || !v.graph.complete)
-    target.append(message(v.graph.notice || 'Some relationships could not be loaded.'));
+  if (v.details.notice) target.append(message(v.details.notice));
+  if (!v.details.groups.some(group => group.fields.length)) {
+    target.append(message('Tableau returned no fields.'));
+    return;
+  }
+  v.fieldBrowser ??= fieldBrowser(v.details.groups, v.item.kind === 'workbook', props);
+  target.append(v.fieldBrowser);
+}
+
+function renderDownloadChoices(target, editor) {
+  const p = editor.params;
+  const yesNo = value => value ? 'Yes' : 'No';
+  const options = [['Destination workspace', rootFor('workspace', p.workspace)?.name || 'Choose a workspace'],
+    ['Replace existing local files', yesNo(p.overwrite)]];
+  if ('includeExtract' in p) options.push(['Include extracts', yesNo(p.includeExtract)],
+      ['Include referenced published data sources', yesNo(p.includePds)]);
+  target.append(band('Download choices'), props(options), group(downloadButton(editor)));
+}
+
+function downloadButton(editor) {
+  const control = button('Download', () => operation('Starting download…', async () => {
+    await finishSubmission(editor, await request('download', editor.params));
+  }), 'primary');
+  const workspace = rootFor('workspace', editor.params.workspace);
+  control.disabled = !workspace || Boolean(workspace.problem);
+  return control;
 }
 
 async function showMetadata(item, id) {
@@ -646,15 +715,35 @@ function renderMetadata(target, v) {
     return;
   }
   target.append(props([
-    ['Type', kind[m.kind]?.[0] || m.kind], ['Source site', m.site], ['Project', m.project],
-    ['Downloaded', displayDate(m.downloaded)], ['File', m.file],
-    ['Lineage for', kind[m.resource]?.[0]], ['Items in lineage', m.nodeCount],
+    ['Type', kind[m.kind]?.[0] || m.kind], ['Source site', m.site], ['Source environment', m.environment],
+    ['Source server', m.server], ['Project', m.project], ['Tableau ID', m.tableauId], ['Downloaded', displayDate(m.downloaded)],
+    ['File', m.file], ['File type', m.fileType], ['Lineage for', kind[m.resource]?.[0]],
   ]));
-  if (m.sources?.length) {
-    target.append(band('Published data sources'));
-    const list = el('ul', 'metadata-sources');
-    for (const name of m.sources) list.append(el('li', '', name));
-    target.append(list);
+  const portability = {'source-site-bound': 'Uses published data sources on the source site',
+    'self-contained': 'Self-contained'};
+  const dependencies = typeof m.dependenciesAcquired === 'boolean' ? (m.dependenciesAcquired ? 'Yes' : 'No') : undefined;
+  if (m.portability || dependencies !== undefined || m.composition) {
+    target.append(band('Content'), props([
+      ['Portability', portability[m.portability] || m.portability], ['Downloaded dependencies', dependencies],
+      ['Composition', m.composition],
+    ]));
+  }
+  for (const [label, sources] of [['Published data sources', m.sources], ['Parent data sources', m.parentSources]]) {
+    if (sources?.length) {
+      target.append(band(label));
+      const list = el('ul', 'metadata-sources');
+      for (const name of sources) list.append(el('li', '', name));
+      target.append(list);
+    }
+  }
+  if (m.lineageStatus || m.nodeCount !== undefined) {
+    const status = {complete: 'Complete', partial: 'Partial', unavailable: 'Unavailable'};
+    const direction = {upstream: 'Inputs', downstream: 'Used by', both: 'Inputs and used by'};
+    target.append(band('Saved lineage'), props([
+      ['Status', status[m.lineageStatus] || m.lineageStatus], ['Direction', direction[m.lineageDirection]],
+      ['Depth', m.lineageDepth], ['Items', m.nodeCount], ['Relationships', m.edgeCount],
+      ['Includes fields', typeof m.includesFields === 'boolean' ? (m.includesFields ? 'Yes' : 'No') : undefined],
+    ]));
   }
 }
 
@@ -752,6 +841,48 @@ function startEdit(action, source, id, items, bulk) {
   const editor = {type: 'edit', params, items, bulk};
   showView(editor);
 }
+
+function renderNewWorkspace(target, view) {
+  target.append(heading('New workspace'));
+  if (view.created) {
+    const {name, warning} = view.created;
+    target.append(message(warning || `Created ${name}. Reload the inventory to find it.`));
+    target.append(group(button('Reload inventory', reload)));
+    return;
+  }
+  const form = el('form');
+  const fields = el('div', 'form-body');
+  const input = el('input');
+  input.type = 'text';
+  input.maxLength = 128;
+  input.required = true;
+  input.setAttribute('aria-label', 'Workspace name');
+  input.value = view.name;
+  const create = el('button', 'primary', 'Create workspace');
+  create.type = 'submit';
+  create.disabled = !view.name.trim();
+  input.oninput = () => {
+    view.name = input.value;
+    create.disabled = !view.name.trim();
+  };
+  fields.append(field('Workspace name', input));
+  form.append(fields, group(create));
+  form.onsubmit = event => {
+    event.preventDefault();
+    void operation('Creating workspace…', async () => {
+      view.created = await request('createWorkspace', {name: view.name.trim()});
+      const {name, warning} = view.created;
+      state.roots = await request('roots', {});
+      if (!rootFor('workspace', name)) return;
+      state.expanded.add(rowKey('workspace', name));
+      state.selection = {source: 'workspace', id: name};
+      showView({type: 'item', notice: warning || 'Workspace created.'});
+      await load('workspace', name);
+    });
+  };
+  target.append(form);
+}
+
 function editView(target, v) {
   const p = v.params;
   const root = rootFor(p.source, p.id);
@@ -774,50 +905,44 @@ function editView(target, v) {
     body.append(picker('Destination site', choices.map(r => [r.id, r.name]), p.environment, id => {
       p.environment = id;
       p.project = '';
-      v.search = '';
+      delete p.datasourceBindings;
+      v.projectPicker = {};
       if (id) void load('site', id);
       renderDetail();
     }));
     const entry = p.environment && cached('site', p.environment);
     const projects = entry?.data?.projects || [];
-    const byId = new Map(projects.map(pr => [pr.id, pr]));
-    const paths = projects.filter(pr => !pr.unavailable)
-                      .map(pr => [pr.id, projectPath(byId, pr.id)])
-                      .sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]));
+    const selectable = projects.filter(pr => !pr.unavailable);
     if (!choices.length) body.append(message('No destination site is available.'));
     if (entry?.error) body.append(message(entry.error, true));
     if (p.environment && !entry?.data && !entry?.error) body.append(message('Loading cached projects…'));
-    if (entry?.data && !paths.length) {
+    if (entry?.data && !selectable.length) {
       body.append(message('No destination projects are cached.'));
       body.append(button(
           'Refresh from Tableau', () => operation('Refreshing site inventory…', () => load('site', p.environment, true))));
     }
-    if (paths.length) {
-      const project = picker('Destination project', [], p.project, id => {
-        p.project = id;
-        renderDetail();
-      });
-      const select = project.querySelector('select');
-      function filterProjects() {
-        select.replaceChildren(new Option('Select…', ''));
-        const query = (v.search || '').toLowerCase();
-        for (const [id, path] of paths) {
-          if (id === p.project || path.toLowerCase().includes(query)) select.append(new Option(path, id));
-        }
-        select.value = p.project || '';
-      }
-      filterProjects();
-      body.append(filterBox('Filter projects', v.search || '', value => {
-                    v.search = value;
-                    filterProjects();
-                  }), project);
+    if (selectable.length) body.append(projectPicker({
+      projects, selected: p.project, state: v.projectPicker ??= {}, disabled: state.busy,
+      onSelect: id => { p.project = id; renderDetail(); },
+    }));
+    if (v.items.length === 1) {
+      const name = el('input');
+      name.type = 'text';
+      name.setAttribute('aria-label', 'Publish as');
+      name.placeholder = v.items[0].name;
+      name.value = p.publishName || '';
+      name.oninput = () => {
+        if (name.value.trim()) p.publishName = name.value;
+        else delete p.publishName;
+      };
+      body.append(field('Publish as', name));
     }
     body.append(picker(
         'Publish mode', [['create', 'Create new content'], ['overwrite', 'Overwrite matching content']],
         p.overwrite ? 'overwrite' : 'create', mode => {
           p.overwrite = mode === 'overwrite';
         }, false));
-    ready = Boolean(p.environment) && paths.some(([id]) => id === p.project);
+    ready = Boolean(p.environment) && selectable.some(pr => pr.id === p.project);
   }
   if (p.action === 'download') {
     body.append(check('Replace existing local files', p.overwrite, v => {
@@ -838,15 +963,8 @@ function editView(target, v) {
     ready = p.includeChanges;
   }
   if (p.action === 'download') {
-    const download = button('Download', () => operation('Starting download…', async () => {
-      await finishSubmission(v, await request('download', p));
-    }));
-    download.className = 'primary';
-    download.disabled = !ready;
-    const buttons = [download];
-    if (v.items.length === 1 && v.items[0].actions.includes('lineage')) {
-      buttons.push(button('Preview', () => showLineage(v.items[0], p.source, p.id, v)));
-    }
+    const buttons = [downloadButton(v)];
+    buttons.push(button('Preview', () => showView({type: 'downloadChoices', editor: v})));
     target.append(group(...buttons));
     return;
   }
@@ -924,6 +1042,108 @@ function openTransferFile(item, workspace, action) {
     state.view.notice = result.message;
   });
 }
+function renderDatasourceBindings(target, view, dependencies) {
+  const {params} = view.editor;
+  const destination = cached('site', params.environment)?.data;
+  const projects = new Map((destination?.projects || []).map(project => [project.id, project]));
+  const choiceLabel = item => [item.name, projectPath(projects, item.projectId) || item.project].filter(Boolean).join(' · ');
+  const catalog = new Map((destination?.items || []).filter(item => item.kind === 'datasource' && item.luid)
+      .map(item => [item.luid, choiceLabel({...item, projectId: item.project, project: ''})]));
+  view.bindingDraft ??= new Map((params.datasourceBindings || []).map(binding => [binding.source, binding.targetLuid]));
+  view.datasourceSearch ??= new Map();
+  async function updatePreview() {
+    const datasourceBindings = [...view.bindingDraft].map(([source, targetLuid]) => ({source, targetLuid}));
+    const editor = {...view.editor, params: {...params, datasourceBindings}};
+    const result = await request('preview', editor.params);
+    showView({type: 'preview', editor, result, showMappings: true, datasourceSearch: view.datasourceSearch});
+  }
+  target.append(band('Published data sources'));
+  for (const dependency of dependencies) {
+    const section = el('div', 'binding-row');
+    const name = dependency.name || 'Published data source';
+    const searchState = view.datasourceSearch.get(dependency.source) || {query: dependency.name || ''};
+    view.datasourceSearch.set(dependency.source, searchState);
+    const descriptions = {
+      mapped: dependency.target ? `Mapped to ${dependency.target.name}.` : 'An explicit mapping is selected.',
+      available: dependency.target ? `Available on the destination as ${dependency.target.name}.` :
+          'A matching data source is available on the destination.',
+      missing: 'Choose the published copy on the destination site if you need to change this reference.',
+      unknown: 'Tableau will verify this data source when you publish.',
+    };
+    section.append(el('h3', '', name), el('p', 'subtext', descriptions[dependency.status] || descriptions.unknown));
+    const candidates = new Map([...(dependency.candidates || []), dependency.target, ...(searchState.result?.items || [])]
+        .filter(candidate => candidate?.luid).map(candidate => [candidate.luid, candidate]));
+    const labelCounts = new Map();
+    for (const item of candidates.values()) {
+      const label = choiceLabel(item);
+      labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+    }
+    const suggestions = new Map([...candidates].map(([luid, item]) => {
+      const label = choiceLabel(item);
+      return [luid, labelCounts.get(label) > 1 && item.contentUrl ? `${label} · ${item.contentUrl}` : label];
+    }));
+    const label = `Destination data source for ${name}`;
+    const select = el('select');
+    select.setAttribute('aria-label', label);
+    select.size = 4;
+    const selected = () => view.bindingDraft.get(dependency.source) || '';
+    const feedback = el('p', 'subtext');
+    feedback.setAttribute('role', 'status');
+    const filterOptions = value => {
+      const query = value.trim().toLowerCase();
+      const options = new Map(suggestions);
+      if (selected() && !options.has(selected())) {
+        options.set(selected(), catalog.get(selected()) || 'Selected data source');
+      }
+      let omitted = false;
+      if (query || catalog.size <= 8) {
+        for (const [id, label] of catalog) {
+          if (options.has(id) || !label.toLowerCase().includes(query)) continue;
+          if (options.size >= 24) { omitted = true; break; }
+          options.set(id, label);
+        }
+      }
+      select.replaceChildren(new Option('Use the workbook’s existing reference', ''));
+      const matches = [...options].sort((left, right) => left[1].localeCompare(right[1]));
+      for (const [id, text] of matches) select.append(new Option(text, id));
+      select.value = selected();
+      const liveResult = searchState.searched === value.trim() ? searchState.result : null;
+      if (liveResult?.more) feedback.textContent = 'Tableau has more matches. Check the project before selecting a result.';
+      else if (liveResult && !liveResult.items.length) feedback.textContent = 'Tableau found no data source with that exact name on this site.';
+      else if (omitted) feedback.textContent = 'Narrow your search to see more specific matches.';
+      else feedback.textContent = '';
+      feedback.hidden = !feedback.textContent;
+    };
+    filterOptions(searchState.query);
+    select.onchange = () => {
+      if (select.value) view.bindingDraft.set(dependency.source, select.value);
+      else view.bindingDraft.delete(dependency.source);
+      view.bindingsChanged = true;
+      target.querySelector('[data-update-preview]').hidden = false;
+      const confirm = target.querySelector('[data-confirm-preview]');
+      if (confirm) confirm.disabled = true;
+    };
+    const search = button('Find exact name on Tableau', () => operation('Finding published data sources…', async () => {
+      const name = searchState.query.trim();
+      searchState.result = await request('searchDatasources', {id: params.environment, name});
+      searchState.searched = name;
+    }));
+    search.disabled = !searchState.query.trim();
+    section.append(filterBox(`Find a destination for ${name}`, searchState.query, value => {
+      searchState.query = value;
+      search.disabled = !value.trim();
+      filterOptions(value);
+    }), group(search));
+    section.append(field(label, select), feedback);
+    target.append(section);
+  }
+  const update = button('Update preview', () => operation('Checking data source mappings…', updatePreview), 'primary');
+  const actions = group(update);
+  actions.dataset.updatePreview = '';
+  actions.hidden = !view.bindingsChanged;
+  target.append(actions);
+}
+
 function previewView(target, v) {
   const {params, items} = v.editor;
   target.append(heading(verbs[params.action] + ' preview'));
@@ -939,11 +1159,16 @@ function previewView(target, v) {
   }
   if (params.action === 'delete') rows.push(['Workspace path', items[0]?.path]);
   if (params.action === 'upload')
-    rows.push(['Publish mode', params.overwrite ? 'Overwrite matching content' : 'Create new content']);
+    rows.push(['Publish mode', params.overwrite ? 'Overwrite matching content' : 'Create new content'],
+        ['Requested name', params.publishName?.trim()]);
   if ('includeChanges' in params) rows.push(['Include local changes', params.includeChanges ? 'Yes' : 'No']);
   target.append(props(rows));
   for (const g of v.result.groups) {
     if (g.message) target.append(message(g.message, g.state === 'failed'));
+    if (g.problem === 'nameConflict' && items.length === 1) target.append(group(button('Change publish name', () => {
+      showView(v.editor);
+      target.querySelector('[aria-label="Publish as"]')?.focus();
+    })));
     const documents = g.result?.items?.map(i => i.result) || [g.result];
     for (const doc of documents) {
       if (doc?.plan?.target) {
@@ -956,6 +1181,22 @@ function previewView(target, v) {
       }
     }
   }
+  const actions = [];
+  if (params.action === 'upload' && items.length === 1 && items[0].kind === 'workbook') {
+    const workbook = v.result.groups.find(g => g.kind === 'workbook');
+    if (workbook?.dependencies?.length) {
+      if (v.showMappings || params.datasourceBindings?.length) {
+        renderDatasourceBindings(target, v, workbook.dependencies);
+        if (workbook.dependenciesOmitted) target.append(message('Additional dependencies are outside this preview.'));
+      } else {
+        actions.push(button('Map data sources', () => {
+          v.showMappings = true;
+          renderDetail();
+          target.querySelector('.binding-row input')?.focus();
+        }));
+      }
+    }
+  }
   if (v.result.restriction) target.append(message(v.result.restriction));
   if (v.result.ticket) {
     const confirm = button('Confirm ' + params.action, () => operation('Submitting…', async () => {
@@ -965,9 +1206,12 @@ function previewView(target, v) {
       v.result.ticket = '';
       const result = await request('confirm', {ticket});
       await finishSubmission(v.editor, result);
-    }));
-    target.append(group(confirm));
+    }), 'primary');
+    confirm.dataset.confirmPreview = '';
+    confirm.disabled = Boolean(v.bindingsChanged);
+    actions.unshift(confirm);
   }
+  if (actions.length) target.append(group(...actions));
 }
 function renderDetail() {
   const target = $('detail');
@@ -976,15 +1220,12 @@ function renderDetail() {
   const focusLabel = target.contains(active) && active.getAttribute('aria-label');
   const caret = focusLabel && active.type === 'search' ? active.selectionStart : null;
   target.replaceChildren();
-  if (v.type === 'item' || v.type === 'activity' || v.type === 'choose') {
+  if (v.type === 'item' || v.type === 'activity' || v.type === 'newWorkspace') {
     target.append(navigateBack('Inventory', directoryBack, 'back'));
   } else {
     let parent = {type: 'item'};
     let label = 'Back to item';
-    if (v.type === 'lineage' && v.backView?.type === 'edit') {
-      parent = v.backView;
-      label = 'Back to download';
-    } else if (v.type === 'preview') {
+    if (v.type === 'preview' || v.type === 'downloadChoices') {
       parent = v.editor;
       label = 'Back to options';
     } else if (v.type === 'edit' && v.bulk) {
@@ -994,17 +1235,12 @@ function renderDetail() {
     target.append(navigateBack(label, () => showView(parent), 'back-item'));
   }
   if (v.type === 'item') renderItem(target, v);
-  if (v.type === 'lineage') renderLineage(target, v);
+  if (v.type === 'siteDetails') renderSiteDetails(target, v);
   if (v.type === 'metadata') renderMetadata(target, v);
-  if (v.type === 'choose') {
-    target.append(heading('Choose Workspace'));
-    const choices = rootsFor('workspace').filter(r => !r.problem);
-    target.append(group(...choices.map(r => button(r.name, () => {
-      state.expanded.add(rowKey('workspace', r.id));
-      select('workspace', r.id);
-      void load('workspace', r.id);
-    }))));
-    if (!choices.length) target.append(message('No available workspace is registered.'));
+  if (v.type === 'newWorkspace') renderNewWorkspace(target, v);
+  if (v.type === 'downloadChoices') {
+    target.append(heading('Download preview'), props([['Items', v.editor.items.map(item => item.name).join(', ')]]));
+    renderDownloadChoices(target, v.editor);
   }
   if (v.type === 'bulk') bulkView(target, v);
   if (v.type === 'edit') editView(target, v);
@@ -1014,6 +1250,17 @@ function renderDetail() {
     const entries = v.type === 'activity' ? receipts : v.entries;
     if (!state.roots) return;
     for (const entry of entries) transferView(target, entry);
+    if (v.action === 'upload' && v.editor?.items.length === 1) {
+      const problem = entries.find(entry => entry.status.state === 'failed' && entry.status.problem)?.status.problem;
+      if (['datasourceBinding', 'datasourceUnmapped', 'datasourceConnection'].includes(problem)) {
+        target.append(group(button('Review data source mappings', () => operation('Checking upload options…', async () => {
+          const result = await request('preview', v.editor.params);
+          showView({type: 'preview', editor: v.editor, result, showMappings: true});
+        }))));
+      } else if (problem) {
+        target.append(group(button('Review upload options', () => showView(v.editor))));
+      }
+    }
     if (!entries.length) target.append(message('No transfers yet.'));
     if (v.notice) target.append(message(v.notice));
   }

@@ -44,6 +44,61 @@ func (d *Directory) site(ctx context.Context, root Root) (InventoryView, error) 
 	return view, nil
 }
 
+type datasourceSearchResult struct {
+	Items []datasourceChoice `json:"items"`
+	More  bool               `json:"more,omitempty"`
+}
+
+type datasourceChoice struct {
+	LUID       string `json:"luid"`
+	Name       string `json:"name"`
+	ProjectID  string `json:"projectId,omitempty"`
+	Project    string `json:"project,omitempty"`
+	ContentURL string `json:"contentUrl,omitempty"`
+}
+
+func (d *Directory) searchDatasources(ctx context.Context, id, name string) (datasourceSearchResult, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return datasourceSearchResult{}, errors.New("Enter the published data source name.")
+	}
+	root, err := d.RequireRoot(ctx, "site", id)
+	if err != nil {
+		return datasourceSearchResult{}, err
+	}
+	doc, err := d.run(ctx, []string{"content", "datasource", "list", "--environment", root.ID, "--name=" + name, "--limit", "25"})
+	if err != nil {
+		return datasourceSearchResult{}, err
+	}
+	var rows []struct {
+		LUID        string `json:"luid"`
+		Name        string `json:"name"`
+		ProjectLUID string `json:"project_luid"`
+		ProjectName string `json:"project_name"`
+		ProjectPath string `json:"project_path"`
+		ContentURL  string `json:"content_url"`
+	}
+	if err := decodeFields(doc["datasources"], &rows); err != nil {
+		return datasourceSearchResult{}, err
+	}
+	result := datasourceSearchResult{Items: make([]datasourceChoice, 0, len(rows))}
+	for _, row := range rows {
+		if row.LUID == "" || row.Name == "" {
+			continue
+		}
+		project := row.ProjectPath
+		if project == "" {
+			project = row.ProjectName
+		}
+		result.Items = append(result.Items, datasourceChoice{
+			LUID: row.LUID, Name: row.Name, ProjectID: row.ProjectLUID, Project: project, ContentURL: row.ContentURL,
+		})
+	}
+	page, _ := doc["page"].(map[string]any)
+	result.More, _ = page["more_available"].(bool)
+	return result, nil
+}
+
 // cachedKind reads one resource type. A malformed scope cannot partially supply action targets.
 func (d *Directory) cachedKind(ctx context.Context, root Root, kind, generatedAt string, stale bool, view *InventoryView) error {
 	doc, err := d.run(ctx, []string{"content", kind, "list", "--environment", root.ID, "--cache", "--all"})

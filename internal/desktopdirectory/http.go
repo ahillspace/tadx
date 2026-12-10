@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -34,12 +34,11 @@ type envelope struct {
 
 type dispatchFunc func(context.Context, string, json.RawMessage) (any, error)
 
-// The public pane contains only static application assets. Each inventory or
-// operation request requires the key paired from the Tableau browser profile.
-func newHandler(assets fs.FS, paired func() ([]byte, error), connect func(context.Context, string, string) error, dispatch dispatchFunc) http.Handler {
+// The public pane serves only static assets. The installed manifest authorizes
+// each Tableau window to sign requests with the same installation key.
+func newHandler(assets fs.FS, accessKey []byte, legacyPair func() ([]byte, error), dispatch dispatchFunc) http.Handler {
 	var mu sync.Mutex
 	nonces := make(map[string]int64)
-	prompt := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
@@ -60,7 +59,7 @@ func newHandler(assets fs.FS, paired func() ([]byte, error), connect func(contex
 			}
 			// Expose only embedded browser assets, never the Go package or a directory listing.
 			switch asset {
-			case "index.html", "pane.css", "pane.js", "artifacts.js", "connection.js", "tableau.extensions.js":
+			case "index.html", "pane.css", "pane.js", "artifacts.js", "fields.js", "projects.js", "projects.css", "connection.js", "tableau.extensions.js":
 			default:
 				http.NotFound(w, r)
 				return
@@ -105,49 +104,19 @@ func newHandler(assets fs.FS, paired func() ([]byte, error), connect func(contex
 			http.Error(w, "Invalid pane request.", 400)
 			return
 		}
-		// Enrollment proves possession of the proposed key. The native dialog
-		// authorizes that key separately before any inventory access is possible.
-		var pubData []byte
-		var candidate struct {
-			Key string `json:"key"`
+		authorized, e := verifyPaneRequest(r.Header, data, accessKey, legacyPair)
+		if e != nil {
+			http.Error(w, "Could not verify the Desktop installation.", http.StatusInternalServerError)
+			return
 		}
-		if req.Method == "connect" {
-			if e := json.Unmarshal(req.Params, &candidate); e != nil || len(candidate.Key) != base64.RawURLEncoding.EncodedLen(65) {
-				http.Error(w, "Invalid pane key.", 400)
-				return
-			}
-			pubData, e = base64.RawURLEncoding.Strict().DecodeString(candidate.Key)
-			if e != nil {
-				http.Error(w, "Invalid pane key.", 400)
-				return
-			}
-		} else {
-			pubData, e = paired()
-			if e != nil && !errors.Is(e, fs.ErrNotExist) {
-				http.Error(w, "Could not read the paired pane.", 500)
-				return
-			}
-		}
-		pub, e := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pubData)
-		signature, se := base64.RawURLEncoding.DecodeString(r.Header.Get("X-TADX-Proof"))
-		sum := sha256.Sum256(data)
-		if e != nil || se != nil || len(signature) != 64 || !ecdsa.Verify(pub, sum[:], new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])) {
-			http.Error(w, "Connect this pane to TADX.", 401)
+		if !authorized {
+			http.Error(w, "Open the installed TADX Workspace Extension from Tableau Desktop.", http.StatusUnauthorized)
 			return
 		}
 		now := time.Now().Unix()
 		if req.Issued < now-60 || req.Issued > now+60 {
 			http.Error(w, "Pane request expired.", 403)
 			return
-		}
-		if req.Method == "connect" {
-			select {
-			case prompt <- struct{}{}:
-				defer func() { <-prompt }()
-			default:
-				http.Error(w, "A connection request is already open. Close it and try again.", http.StatusConflict)
-				return
-			}
 		}
 		mu.Lock()
 		for n, expires := range nonces {
@@ -169,16 +138,7 @@ func newHandler(assets fs.FS, paired func() ([]byte, error), connect func(contex
 			http.Error(w, "Too many pane requests.", 429)
 			return
 		}
-		var result any
-		if req.Method == "connect" {
-			// Bind the displayed comparison to this signed request. A fresh
-			// click produces a fresh code, even in the same Tableau profile.
-			code := strings.ToUpper(hex.EncodeToString(sum[:4]))
-			e = connect(r.Context(), candidate.Key, code[:4]+"-"+code[4:])
-			result = map[string]string{"status": "connected"}
-		} else {
-			result, e = dispatch(r.Context(), req.Method, req.Params)
-		}
+		result, e := dispatch(r.Context(), req.Method, req.Params)
 		w.Header().Set("Content-Type", "application/json")
 		if e != nil {
 			w.WriteHeader(400)
@@ -189,14 +149,51 @@ func newHandler(assets fs.FS, paired func() ([]byte, error), connect func(contex
 	})
 }
 
+func verifyPaneRequest(headers http.Header, body, accessKey []byte, legacyPair func() ([]byte, error)) (bool, error) {
+	if len(accessKey) != 0 {
+		proof, err := base64.RawURLEncoding.Strict().DecodeString(headers.Get("X-TADX-Install-Proof"))
+		if err != nil || len(proof) != sha256.Size {
+			return false, nil
+		}
+		mac := hmac.New(sha256.New, accessKey)
+		_, _ = mac.Write(body)
+		return hmac.Equal(proof, mac.Sum(nil)), nil
+	}
+	// An existing legacy installation can continue to use its recorded pane
+	// until the installer replaces its manifest. Never consult it after migration.
+	public, err := legacyPair()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), public)
+	proof, proofErr := base64.RawURLEncoding.Strict().DecodeString(headers.Get("X-TADX-Proof"))
+	if err != nil || proofErr != nil || len(proof) != 64 {
+		return false, nil
+	}
+	sum := sha256.Sum256(body)
+	return ecdsa.Verify(pub, sum[:], new(big.Int).SetBytes(proof[:32]), new(big.Int).SetBytes(proof[32:])), nil
+}
+
 func ServeInstalled(parent context.Context, state string, assets fs.FS, command func(context.Context, []string, string) (map[string]any, error), preview PreviewCommand) error {
-	ctx, cancel, config, err := installedContext(parent, state)
+	ctx, cancel, installed, err := installedContext(parent, state)
 	if err != nil {
 		return err
 	}
 	defer cancel()
+	var accessKey []byte
+	if installed.AuthKey != "" {
+		accessKey, err = decodeInstallationKey(installed.AuthKey)
+		if err != nil {
+			return err
+		}
+	}
 	prepareStartupConsole()
-	run := func(ctx context.Context, args []string) (map[string]any, error) { return command(ctx, args, config) }
+	run := func(ctx context.Context, args []string) (map[string]any, error) {
+		return command(ctx, args, installed.Config)
+	}
 	d := NewDirectory(run)
 	ops := NewOperations(d, preview)
 	// A single execution at a time matches the editor's operation handling.
@@ -213,6 +210,7 @@ func ServeInstalled(parent context.Context, state string, assets fs.FS, command 
 			ID     string `json:"id"`
 			Ticket string `json:"ticket"`
 			Key    string `json:"key"`
+			Name   string `json:"name"`
 		}
 		if e := json.Unmarshal(b, &p); e != nil {
 			return nil, errors.New("invalid request parameters")
@@ -220,14 +218,22 @@ func ServeInstalled(parent context.Context, state string, assets fs.FS, command 
 		switch method {
 		case "roots":
 			return d.Roots(ctx)
+		case "createWorkspace":
+			return d.CreateWorkspace(ctx, p.Name)
 		case "inventory":
 			return d.Inventory(ctx, p.Source, p.ID)
 		case "refresh":
 			return d.Refresh(ctx, p.ID)
+		case "searchDatasources":
+			return d.searchDatasources(ctx, p.ID, p.Name)
 		case "inspect":
 			return ops.Inspect(ctx, p.ID)
 		case "lineage":
 			return d.Lineage(ctx, p.ID, p.Key)
+		case "details":
+			return d.siteDetails(ctx, p.ID, p.Key)
+		case "localLineage":
+			return d.LocalLineage(ctx, p.ID, p.Key)
 		case "confirm":
 			return ops.Confirm(ctx, p.Ticket)
 		case "preview", "download", "open":
@@ -249,21 +255,11 @@ func ServeInstalled(parent context.Context, state string, assets fs.FS, command 
 		}
 	}
 	paired := func() ([]byte, error) { return os.ReadFile(filepath.Join(state, "pane.pub")) }
-	connect := func(ctx context.Context, key, code string) error {
-		if err := approveConnection(ctx, code); err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		_, err := run(ctx, []string{"desktop", "pair", "--key", key})
-		return err
-	}
 	listener, e := net.Listen("tcp4", listenAddress)
 	if e != nil {
 		return e
 	}
-	srv := &http.Server{Handler: newHandler(assets, paired, connect, dispatch), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	srv := &http.Server{Handler: newHandler(assets, accessKey, paired, dispatch), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {

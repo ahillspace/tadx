@@ -224,7 +224,10 @@ func TestRewriteWorkbookDatasourcesRebindsCompleteLiveEndpoint(t *testing.T) {
 func TestRewriteWorkbookDatasourcesPreservesPackageEntries(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "Sales.twbx")
-	source := workbookPackageFixture(t, workbookDatasourceFixture)
+	// Tableau can emit bare ampersands inside its cached datasource CDATA.
+	const cachedColumn = `  <column caption='Sales & Margin' name='[Sales]' />`
+	originalDefinition := strings.Replace(workbookDatasourceFixture, "</datasource>\n]]>", cachedColumn+"\n</datasource>\n]]>", 1)
+	source := workbookPackageFixture(t, originalDefinition)
 	if err := os.WriteFile(path, source, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +266,10 @@ func TestRewriteWorkbookDatasourcesPreservesPackageEntries(t *testing.T) {
 			definition := readZipEntry(t, entry)
 			if !strings.Contains(definition, "dbname='SalesMargin_1'") || strings.Contains(definition, " dbname='SalesMargin' directory='dataserver' port='443'") {
 				t.Fatalf("definition was not rebound:\n%s", definition)
+			}
+			cachedConnection := strings.Replace(fixtureCachedConnection, "dbname='SalesMargin'", "dbname='SalesMargin_1'", 1)
+			if !strings.Contains(definition, cachedConnection) || !strings.Contains(definition, cachedColumn) {
+				t.Fatal("cached datasource connection was not rebound while preserving its column metadata")
 			}
 			continue
 		}

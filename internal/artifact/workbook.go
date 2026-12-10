@@ -385,6 +385,18 @@ func (m *WorkbookManager) Read(ctx context.Context, path string) (WorkbookArtifa
 	if err != nil {
 		return WorkbookArtifact{}, fmt.Errorf("read canonical workbook datasources: %w", err)
 	}
+	publishedNames := make(map[string]string, len(metadata.PublishedDatasources))
+	for _, reference := range metadata.PublishedDatasources {
+		name := reference.Name
+		if _, duplicate := publishedNames[reference.ContentURL]; duplicate {
+			// This URL does not identify one published datasource in the recorded provenance.
+			name = ""
+		}
+		publishedNames[reference.ContentURL] = name
+	}
+	for i := range datasources {
+		datasources[i].PublishedName = publishedNames[datasources[i].ContentURL]
+	}
 	return WorkbookArtifact{Path: directory, PayloadPath: canonical, Filename: metadata.CanonicalPayload, Size: canonicalInfo.Size(), Name: metadata.Name, TableauID: metadata.TableauID, Fingerprint: currentFingerprint, SourceEnvironment: metadata.SourceEnvironment, SourceSite: metadata.SourceSite, SourceProjectName: metadata.SourceProjectName, SourceProjectID: metadata.SourceProjectID, Datasources: datasources}, nil
 }
 

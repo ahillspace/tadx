@@ -789,6 +789,9 @@ func (s *publishService) Execute(ctx context.Context, input workbookops.PublishI
 	}
 	action := workbookops.NewPublish(reader, bridge, bridge)
 	out, err := action.Execute(ctx, input, preview)
+	if err == nil && preview {
+		captureDesktopWorkbookDependencies(ctx, action, out.Plan)
+	}
 	if out.Result != nil && out.Result.Status != "" && lifecycle != nil {
 		var saveErr error
 		out.Result.ReceiptPath, saveErr = lifecycle.record(ctx, out.Result.Status, out.Result.WorkbookLUID, out.Result.TableauRequestID, out.Result.Verification)
@@ -828,7 +831,7 @@ func (r artifactReader) ReadWorkbook(ctx context.Context, path string) (workbook
 func publishDatasources(items []artifact.WorkbookDatasource) []workbookops.PublishDatasource {
 	var datasources []workbookops.PublishDatasource
 	for _, item := range items {
-		datasources = append(datasources, workbookops.PublishDatasource{Caption: item.Caption, ContentURL: item.ContentURL})
+		datasources = append(datasources, workbookops.PublishDatasource{Caption: item.Caption, ContentURL: item.ContentURL, PublishedName: item.PublishedName})
 	}
 	return datasources
 }

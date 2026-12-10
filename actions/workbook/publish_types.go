@@ -54,8 +54,9 @@ type DatasourceBinding struct {
 // PublishDatasource is one published datasource reference in the workbook
 // content that will be uploaded.
 type PublishDatasource struct {
-	Caption    string
-	ContentURL string
+	Caption       string
+	ContentURL    string
+	PublishedName string
 }
 
 // PublishDatasourceBinding reports how one workbook datasource reference binds
@@ -126,6 +127,7 @@ type PublishPlan struct {
 	selection          []string
 	datasources        []PublishDatasource
 	bindings           []DatasourceBinding
+	bindingTargets     map[string]value.Datasource
 }
 
 // PublishRequest is the explicit adapter mutation request.

@@ -42,6 +42,8 @@ async function fixtureWorkbook(workspace) {
     source_project_name: 'Example',
     source_project_id: 'project-fixture',
     pulled_at: '2026-01-01T00:00:00Z',
+    portability: 'source-site-bound',
+    published_datasources: [{luid: 'orders-fixture', name: 'Orders', source_site: 'fixture'}],
     canonical_payload: 'Weekly.twb',
     local_baseline_fingerprint: 'sha256:' + createHash('sha256').update(payload).digest('hex')
   }));
@@ -96,6 +98,7 @@ async function acceptDirectory() {
     assert.equal(url.hostname, 'localhost');
     assert.equal(url.protocol, 'http:');
     assert.ok(url.port);
+    assert.ok(/^#tadx=[A-Za-z0-9_-]{43}$/.test(url.hash), 'The installer must authorize fresh Tableau profiles.');
     await assertPortAvailable(Number(url.port));
     helper =
         spawn(binary, ['--config', config, 'desktop', 'serve'], {cwd: base, env, windowsHide: true, stdio: 'ignore'});
@@ -122,27 +125,45 @@ async function acceptDirectory() {
     ]);
 
     browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH || undefined});
-    const context = await browser.newContext({viewport: {width: 350, height: 680}});
-    // Exercise only this helper. No third-party assets or remote Tableau calls.
-    await context.route(
-        '**/*', route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
-    const page = await context.newPage();
-    page.setDefaultTimeout(10_000);
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.goto(url.href);
-    await page.getByText('Connect with a command', {exact: true}).click();
-    const pairing = page.locator('#pairing code');
-    await pairing.waitFor();
-    const key = (await pairing.textContent()).match(/ desktop pair --key ([A-Za-z0-9_-]+)$/)?.[1];
-    assert.ok(key, 'The pane should supply its pairing command.');
-    await cli('desktop', 'pair', '--key', key);
+    async function openProfile(location) {
+      const context = await browser.newContext({viewport: {width: 350, height: 680}});
+      // Exercise only this helper. No third-party assets or remote Tableau calls.
+      await context.route(
+          '**/*', route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      page.on('pageerror', error => errors.push(error.message));
+      await page.goto(location);
+      return page;
+    }
+    const panes = await Promise.all(Array.from({length: 5}, () => openProfile(url.href)));
+    for (const pane of panes) {
+      await pane.getByRole('button', {name: 'Fixture site', exact: true}).waitFor();
+      assert.equal(await pane.getByRole('button', {name: 'Connect to TADX', exact: true}).count(), 0);
+    }
+    const outside = await openProfile(url.origin);
+    await outside.getByText('Open the installed TADX Workspace Extension from Tableau Desktop.', {exact: true}).waitFor();
+    assert.equal(await outside.getByRole('button', {name: 'Fixture site', exact: true}).count(), 0);
+    const [page] = panes;
     const button = name => page.getByRole('button', {name, exact: true});
-    await button('I ran the command').click();
-    await button('Fixture site').waitFor();
+    await button('New workspace').click();
+    await page.getByRole('textbox', {name: 'Workspace name'}).fill('-Review');
+    await button('Create workspace').click();
+    await page.getByRole('heading', {name: '-Review', exact: true}).waitFor();
+    assert.equal((await cli('workspace', 'list', '--all')).workspaces.some(workspace => workspace.name === '-Review'), true);
+    await button('Inventory').click();
     await button('Expand Authoring').click();
     await button('Expand Workbooks').click();
     await button('Weekly').click();
+    const lineage = page.getByRole('region', {name: 'Lineage', exact: true});
+    await lineage.getByText('Source site', {exact: true}).waitFor();
+    await lineage.getByText('fixture', {exact: true}).waitFor();
+    const related = lineage.getByRole('figure', {name: 'Lineage diagram'}).getByText('Orders');
+    await related.waitFor().catch(async error => {
+      throw new Error('The managed workbook did not show its saved relationship. ' +
+          await page.locator('#detail').innerText(), {cause: error});
+    });
     await button('Move local…').click();
     await page.getByLabel('Destination workspace').selectOption('Delivery');
     await button('Preview').click();
@@ -157,10 +178,12 @@ async function acceptDirectory() {
     await button('Expand Delivery').click();
     await button('Expand Workbooks').click();
     await button('Weekly').waitFor();
-    assert.equal(await pairing.count(), 0);
+    assert.equal(await page.getByRole('button', {name: 'Connect to TADX', exact: true}).count(), 0);
+    await panes[4].reload();
+    await panes[4].getByRole('button', {name: 'Fixture site', exact: true}).waitFor();
     assert.deepEqual(errors, []);
     console.log(
-        'Live helper acceptance passed: manual installation, browser pairing, site and workspace inventory, move preview, confirmed move, and reload.');
+        'Live helper acceptance passed: five independent profiles, rejected ordinary browser access, inventory, workspace creation, lineage, confirmed move, and reload.');
   } finally {
     try {
       await browser?.close();

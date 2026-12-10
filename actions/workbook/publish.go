@@ -140,14 +140,21 @@ func (a *Publisher) Plan(ctx context.Context, input PublishInput) (PublishPlan, 
 		existingLUID = existing[0].LUID
 	}
 	destination := value.PublishDestination{Environment: input.Environment, Site: input.Site, ProjectLUID: project.LUID, Name: name, ExistingLUID: existingLUID}
-	if expected := input.ExpectedDestination; expected != nil && *expected != destination {
-		return PublishPlan{}, &errs.Error{ID: "workbook.publish.destination_changed", Kind: errs.KindOperation, Operation: "workbook.publish", Environment: input.Environment, Site: input.Site, Resource: expected.ExistingLUID, Summary: "The workbook publish destination changed after batch preparation.", Retryable: new(false), CorrectiveAction: "Review a new batch plan before publishing.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
+	if expected := input.ExpectedDestination; expected != nil {
+		destination.DatasourceBindingIdentity = expected.DatasourceBindingIdentity
+		if *expected != destination {
+			return PublishPlan{}, &errs.Error{ID: "workbook.publish.destination_changed", Kind: errs.KindOperation, Operation: "workbook.publish", Environment: input.Environment, Site: input.Site, Resource: expected.ExistingLUID, Summary: "The workbook publish destination changed after batch preparation.", Retryable: new(false), CorrectiveAction: "Review a new batch plan before publishing.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
+		}
 	}
-	contentURLs, datasourceBindings, err := a.readDatasourceBindings(ctx, input, artifact.Datasources, bindings)
+	resolvedBindings, err := a.readDatasourceBindings(ctx, input, artifact.Datasources, bindings)
 	if err != nil {
 		return PublishPlan{}, err
 	}
-	request := PublishRequest{Name: name, ProjectLUID: project.LUID, Filename: artifact.Filename, ContentPath: artifact.PayloadPath, ContentSize: artifact.Size, ExpectedFingerprint: artifact.Fingerprint, Overwrite: overwrite, DatasourceContentURLs: contentURLs}
+	if expected := input.ExpectedDestination; expected != nil && expected.DatasourceBindingIdentity != "" &&
+		expected.DatasourceBindingIdentity != datasourceBindingIdentity(resolvedBindings.display) {
+		return PublishPlan{}, datasourceBindingsChanged(input)
+	}
+	request := PublishRequest{Name: name, ProjectLUID: project.LUID, Filename: artifact.Filename, ContentPath: artifact.PayloadPath, ContentSize: artifact.Size, ExpectedFingerprint: artifact.Fingerprint, Overwrite: overwrite, DatasourceContentURLs: resolvedBindings.rewrites}
 	sourceKind := "managed_artifact"
 	selection := []string{"--artifact", artifact.Path}
 	if input.File != "" {
@@ -159,9 +166,10 @@ func (a *Publisher) Plan(ctx context.Context, input PublishInput) (PublishPlan, 
 		Mode: "preview", Operation: "workbook.publish", ArtifactPath: artifact.Path, SourceKind: sourceKind,
 		ArtifactFingerprint: artifact.Fingerprint, Filename: artifact.Filename, WorkbookName: name,
 		Target:    PublishTarget{Origin: origin, Environment: input.Environment, Site: input.Site, ProjectLUID: project.LUID, ProjectPath: project.Path, ExistingLUID: existingLUID},
-		Overwrite: overwrite, DatasourceBindings: datasourceBindings,
+		Overwrite: overwrite, DatasourceBindings: resolvedBindings.display,
 		Substeps: []string{"resolve exact destination", "check workbook collision", "upload workbook", "publish workbook", "confirm destination"},
 		request:  request, planned: true, selection: selection, datasources: artifact.Datasources, bindings: bindings,
+		bindingTargets: resolvedBindings.targets,
 	}, nil
 }
 
@@ -194,6 +202,16 @@ func (a *Publisher) Apply(ctx context.Context, plan PublishPlan) (PublishResult,
 	if plan.request.Overwrite {
 		if err := a.verifyOverwriteTarget(ctx, plan); err != nil {
 			return PublishResult{}, err
+		}
+	}
+	if len(plan.bindings) != 0 {
+		input := PublishInput{Environment: plan.Target.Environment, Site: plan.Target.Site}
+		current, err := a.readDatasourceBindings(ctx, input, plan.datasources, plan.bindings)
+		if err != nil {
+			return PublishResult{}, err
+		}
+		if datasourceBindingIdentity(current.display) != datasourceBindingIdentity(plan.DatasourceBindings) {
+			return PublishResult{}, datasourceBindingsChanged(input)
 		}
 	}
 	result, err := prepared.Commit(ctx)

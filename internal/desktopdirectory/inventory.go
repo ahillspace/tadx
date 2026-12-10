@@ -116,6 +116,23 @@ func (d *Directory) Roots(ctx context.Context) (any, error) {
 	return view, nil
 }
 
+func (d *Directory) CreateWorkspace(ctx context.Context, name string) (any, error) {
+	doc, err := d.run(ctx, []string{"workspace", "create", "--", name})
+	if err != nil {
+		failure, _ := doc["error"].(map[string]any)
+		if failure["outcome"] != "confirmed" {
+			return nil, err
+		}
+		return map[string]string{"name": name, "warning": err.Error()}, nil
+	}
+	workspace, _ := doc["workspace"].(map[string]any)
+	created, _ := workspace["name"].(string)
+	if doc["status"] != "created" || created == "" {
+		return nil, errors.New("Workspace creation could not be confirmed. Reload the inventory before trying again.")
+	}
+	return map[string]string{"name": created}, nil
+}
+
 func (d *Directory) roots(ctx context.Context, source string) ([]Root, error) {
 	var command, field string
 	switch source {

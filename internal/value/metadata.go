@@ -105,6 +105,8 @@ type FieldDescription struct {
 	Role               string                   `json:"role,omitempty"`
 	DataType           string                   `json:"data_type,omitempty"`
 	Aggregation        string                   `json:"aggregation,omitempty"`
+	DefaultFormat      string                   `json:"default_format,omitempty"`
+	SemanticRole       string                   `json:"semantic_role,omitempty"`
 	Formula            string                   `json:"formula,omitempty"`
 	FolderName         string                   `json:"folder_name,omitempty"`
 	Hidden             *bool                    `json:"hidden,omitempty"`

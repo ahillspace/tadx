@@ -26,6 +26,7 @@ type SchemaInput struct {
 	Limit          int
 	Cursor         string
 	Cache          bool
+	Catalog        bool
 	All            bool
 }
 
@@ -37,6 +38,7 @@ type Field = value.SchemaField
 
 // SchemaRecord is one complete normalized datasource schema before bounded projection.
 type SchemaRecord struct {
+	Incomplete           bool `json:",omitempty"`
 	DescriptionsObserved bool
 	TagsObserved         bool
 	DatasourceLUID       string
@@ -52,6 +54,7 @@ type SchemaRecord struct {
 type SchemaPage struct {
 	Returned      int    `json:"returned"`
 	Total         int    `json:"total"`
+	TotalComplete *bool  `json:"total_complete,omitempty"`
 	Limit         int    `json:"limit"`
 	NextCursor    string `json:"-"`
 	MoreAvailable bool   `json:"more_available"`

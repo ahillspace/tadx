@@ -1,0 +1,28 @@
+.project-picker {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.project-picker legend { padding: 0 0 3px; }
+.project-picker input { inline-size: 100%; min-inline-size: 0; }
+.project-tree {
+  max-block-size: min(15rem, 44vh);
+  min-inline-size: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  scrollbar-gutter: stable;
+}
+.project-choice {
+  align-items: flex-start;
+  gap: 4px;
+  padding-inline: calc(3px + var(--project-indent, 0px)) 5px;
+  cursor: pointer;
+}
+.project-choice[aria-disabled=true] { cursor: default; }
+.project-choice[aria-disabled=true] > :is(.project-choice-label, .icon) { color: var(--secondary); }
+.project-choice > .icon, .project-choice > .row-note { margin-block-start: 3px; }
+.project-choice-label { min-inline-size: 0; padding-block: 1px; overflow-wrap: anywhere; }
+.project-choice-status { color: var(--secondary); font-size: 12px; }

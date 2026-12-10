@@ -123,9 +123,9 @@ func contentReferenceActionNotes(action *cobra.Command) []string {
 		}
 	case "schema":
 		if resource == "workbook" {
-			return []string{"Live fields; total limit. Scope duplicate IDs with --datasource."}
+			return []string{"Global field limit; --datasource scopes IDs."}
 		}
-		return []string{"Limit: fields. --field-id: <=10000, match filters; --table resolves duplicate IDs.", "Descriptions/tags: sourced metadata. Live schema reads attempt cache updates; --cache needs prior live schema observations. Cache refresh omits schema."}
+		return []string{"Field limit. --field-id: <=10000; match filters. --table disambiguates.", "Live schema reads attempt cache updates; refresh skips schema. --catalog skips VDS and cache."}
 	case "structure":
 		return []string{"Element: name or chain (worksheet > table). Children: ? optional, * many, + 1+, | one of."}
 	case "create":

@@ -46,7 +46,7 @@ var flagLongAliases = map[string]string{
 	"batch-file": "btf", "json": "jsn", "username": "unm", "principal-username": "pun",
 	"aggregation": "agg", "append": "apd", "artifact": "art", "attribute": "atr",
 	"artifact-name": "arn", "auth-setting": "aus", "capability": "cap",
-	"cache": "cch", "cache-max-concurrency": "cmc", "check": "chk", "class": "cls",
+	"cache": "cch", "cache-max-concurrency": "cmc", "catalog": "cat", "check": "chk", "class": "cls",
 	"clear-cache-max-concurrency": "ccm", "clear-default-workspace": "cdw",
 	"clear-pat-name-env": "cpn", "clear-pat-secret-env": "cps", "clear-site": "cst",
 	"config": "cfg", "content-permissions": "cpm", "create": "new", "currency": "cur",

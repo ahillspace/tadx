@@ -22,8 +22,9 @@ import (
 // definition. ContentURL is the connection's dbname, which Tableau resolves
 // against the destination site when the workbook is published.
 type WorkbookDatasource struct {
-	Caption    string `json:"caption,omitempty"`
-	ContentURL string `json:"content_url"`
+	Caption       string `json:"caption,omitempty"`
+	ContentURL    string `json:"content_url"`
+	PublishedName string `json:"-"` // From a matching managed workbook provenance record.
 }
 
 // WorkbookDatasourceRewrite rebinds the live published datasource connections
@@ -60,7 +61,7 @@ func ReadWorkbookDatasources(ctx context.Context, filename, path string) ([]Work
 func readWorkbookDatasources(ctx context.Context, source io.ReaderAt, size int64, filename string) ([]WorkbookDatasource, error) {
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".twb":
-		return walkWorkbookDefinition(ctx, io.NewSectionReader(source, 0, size), nil, nil)
+		return walkWorkbookDefinition(ctx, io.NewSectionReader(source, 0, size), nil, nil, nil)
 	case ".twbx":
 		archive, err := zip.NewReader(contextReaderAt{ctx: ctx, source: source}, size)
 		if err != nil {
@@ -84,9 +85,35 @@ func readWorkbookDatasources(ctx context.Context, source io.ReaderAt, size int64
 			return nil, errors.New("workbook definition could not be read")
 		}
 		defer stream.Close()
-		return walkWorkbookDefinition(ctx, stream, nil, nil)
+		return walkWorkbookDefinition(ctx, stream, nil, nil, nil)
 	}
 	return nil, errors.New("workbook datasources require a .twb or .twbx file")
+}
+
+// ReadWorkbookEmbeddedSources reports the display captions of connections
+// embedded in an already opened workbook. The preview reads only the primary
+// definition and does not expand extracts or other packaged files.
+func ReadWorkbookEmbeddedSources(ctx context.Context, file *os.File) ([]string, error) {
+	if _, err := nativeFileType(file.Name(), "workbook"); err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return nil, errors.New("workbook file is unavailable")
+	}
+	definition, err := openNativeDefinition(ctx, file, info.Size(), "workbook")
+	if err != nil {
+		return nil, err
+	}
+	defer definition.Close()
+	const maxPreviewBytes = 8 << 20
+	bounded := &io.LimitedReader{R: definition, N: maxPreviewBytes + 1}
+	var embedded []string
+	_, err = walkWorkbookDefinition(ctx, bounded, nil, nil, &embedded)
+	if bounded.N == 0 {
+		return nil, errors.New("workbook definition exceeds the preview limit")
+	}
+	return embedded, err
 }
 
 // RewriteWorkbookDatasources writes a rebound upload copy of one exact workbook
@@ -136,7 +163,7 @@ func RewriteWorkbookDatasources(ctx context.Context, request WorkbookDatasourceR
 	buffered := bufio.NewWriter(contextWriter{ctx: ctx, writer: io.MultiWriter(output, hash, counter)})
 	var seen []WorkbookDatasource
 	if extension == ".twb" {
-		seen, err = walkWorkbookDefinition(ctx, io.NewSectionReader(file, 0, info.Size()), buffered, target)
+		seen, err = walkWorkbookDefinition(ctx, io.NewSectionReader(file, 0, info.Size()), buffered, target, nil)
 	} else {
 		seen, err = rewriteWorkbookPackage(ctx, file, info.Size(), buffered, target)
 	}
@@ -210,7 +237,7 @@ func rewriteWorkbookPackage(ctx context.Context, source io.ReaderAt, size int64,
 			}
 			return nil, errors.New("workbook definition could not be read")
 		}
-		seen, err = walkWorkbookDefinition(ctx, stream, definition, target)
+		seen, err = walkWorkbookDefinition(ctx, stream, definition, target, nil)
 		closeErr := stream.Close()
 		if err != nil {
 			return nil, err
@@ -331,7 +358,7 @@ const (
 // references and embedded connections are not live published connections.
 // When output is non-nil, it copies every byte unchanged except the spans of
 // datasources whose content URL target maps.
-func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Writer, target *datasourceRebinding) ([]WorkbookDatasource, error) {
+func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Writer, target *datasourceRebinding, embedded *[]string) ([]WorkbookDatasource, error) {
 	recorder := &recordingReader{reader: bufio.NewReader(&contextReader{ctx: ctx, reader: source})}
 	if output != nil {
 		output = contextWriter{ctx: ctx, writer: output}
@@ -411,12 +438,19 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 				// The datasource's own connection decides whether it is a live
 				// published connection; held spans are released either way.
 				decided = true
-				if attributeValue(token.Attr, "class") == "sqlproxy" {
+				class := attributeValue(token.Attr, "class")
+				if class == "sqlproxy" {
 					contentURL := attributeValue(token.Attr, "dbname")
 					datasources = append(datasources, WorkbookDatasource{Caption: caption, ContentURL: contentURL})
 					if target != nil {
 						destination = target.contentURLs[contentURL]
 					}
+				} else if class != "" && embedded != nil && len(*embedded) < MaxLineageNodes {
+					name := strings.TrimSpace(caption)
+					if name == "" {
+						name = "Embedded data source"
+					}
+					*embedded = append(*embedded, name)
 				}
 				if output == nil {
 					break
@@ -506,6 +540,9 @@ func rewriteCachedDatasource(raw []byte, destination string) ([]byte, error) {
 	}
 	content := raw[len(open) : len(raw)-len(closing)]
 	decoder := xml.NewDecoder(bytes.NewReader(content))
+	// Tableau can emit bare ampersands in the cache. Read token offsets without
+	// normalizing the cached bytes around the connection attribute we rewrite.
+	decoder.Strict = false
 	var result bytes.Buffer
 	result.WriteString(open)
 	var copied int64

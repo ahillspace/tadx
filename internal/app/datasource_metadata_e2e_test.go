@@ -14,6 +14,8 @@ import (
 
 func TestDatasourceMetadataThroughCLI(t *testing.T) {
 	var calls, graphs atomic.Int32
+	var denyDataConnection atomic.Bool
+	var incompleteCatalog atomic.Bool
 	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if diagnosticSignIn(w, r) {
@@ -27,11 +29,17 @@ func TestDatasourceMetadataThroughCLI(t *testing.T) {
 		case "/api/3.29/sites/site-1/projects":
 			io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="1"/><projects><project id="p1" name="Operations"/></projects></tsResponse>`)
 		case "/api/v1/vizql-data-service/read-metadata":
+			if denyDataConnection.Load() {
+				t.Error("Catalog schema tried to use the live data connection")
+				http.Error(w, "datasource credentials unavailable", http.StatusUnauthorized)
+				return
+			}
 			io.WriteString(w, `{"data":[{"fieldName":"[Sales]","fieldCaption":"Revenue","dataType":"REAL","fieldRole":"MEASURE","defaultAggregation":"SUM","logicalTableId":"Orders"},{"fieldName":"[Cost]","fieldCaption":"Revenue","dataType":"REAL","fieldRole":"MEASURE","logicalTableId":"Orders"}]}`)
 		case "/api/metadata/graphql":
 			graphs.Add(1)
 			var request struct {
-				Query string `json:"query"`
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Error(err)
@@ -42,9 +50,21 @@ func TestDatasourceMetadataThroughCLI(t *testing.T) {
 			}
 			if strings.Contains(request.Query, "items:fieldsConnection") {
 				node = `{"id":"field-meta","name":"Revenue","fullyQualifiedName":"[Sales]","description":"Published meaning","descriptionInherited":[{"value":"Physical meaning","assetId":"column-meta","attribute":"description","distance":1,"edges":[]}],"upstreamColumnsConnection":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"column-meta","luid":"column-1","name":"sales","description":"Physical meaning","table":{"id":"table-meta","luid":"table-1","name":"orders","__typename":"DatabaseTable"},"tagsConnection":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"finance"}]}}]}}`
+				if strings.Contains(request.Query, "folderName") && strings.Contains(request.Query, "isHidden") &&
+					strings.Contains(request.Query, "__typename") && strings.Contains(request.Query, "semanticRole") && strings.Contains(request.Query, "defaultFormat") {
+					node = strings.TrimSuffix(node, "}") + `,"__typename":"ColumnField","folderName":"Territories","isHidden":false,"semanticRole":"Country/Region","defaultFormat":"Fixture format"}`
+				}
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"data":{"parents":{"nodes":[{"id":"ds-meta","luid":"ds-1","name":"Sales","description":"Sales data","tagsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},"items":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[%s]}}]}}}`, node)
+			coverage := `"totalCount":1,"pageInfo":{"hasNextPage":false}`
+			if incompleteCatalog.Load() {
+				if request.Variables["after"] != nil {
+					io.WriteString(w, `{"errors":[{"message":"fixture later field page unavailable"}]}`)
+					return
+				}
+				coverage = `"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"fields-next"}`
+			}
+			fmt.Fprintf(w, `{"data":{"parents":{"nodes":[{"id":"ds-meta","luid":"ds-1","name":"Sales","description":"Sales data","tagsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},"items":{%s,"nodes":[%s]}}]}}}`, coverage, node)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -82,8 +102,8 @@ func TestDatasourceMetadataThroughCLI(t *testing.T) {
 	if calls.Load() != before {
 		t.Fatal("cold cached schema used Tableau")
 	}
-	schema := run("content", "datasource", "schema", "--id", "ds-1", "--descriptions", "--tags", "--field-id", "[Sales]", "--limit", "1")
-	for _, want := range []string{"Published meaning", "Physical meaning", "column-meta", "finance", "[Sales]"} {
+	schema := run("content", "datasource", "schema", "--id", "ds-1", "--descriptions", "--tags", "--field-id", "[Sales]", "--limit", "1", "--full")
+	for _, want := range []string{"Published meaning", "Physical meaning", "column-meta", "finance", "[Sales]", "ColumnField", "Territories", `"hidden":false`, `"semantic_role":"Country/Region"`, `"default_format":"Fixture format"`} {
 		if !strings.Contains(schema, want) {
 			t.Fatalf("missing %s: %s", want, schema)
 		}
@@ -93,7 +113,7 @@ func TestDatasourceMetadataThroughCLI(t *testing.T) {
 	}
 	before = calls.Load()
 	cached := run("content", "datasource", "schema", "--id", "ds-1", "--descriptions", "--tags", "--cache", "--field-id", "[Sales]", "--full")
-	if calls.Load() != before || !strings.Contains(cached, "Published meaning") {
+	if calls.Load() != before || !strings.Contains(cached, "Published meaning") || !strings.Contains(cached, "Territories") {
 		t.Fatalf("cache enrichment lost: %s", cached)
 	}
 	plain := run("content", "datasource", "schema", "--id", "ds-1", "--cache", "--full")
@@ -108,5 +128,19 @@ func TestDatasourceMetadataThroughCLI(t *testing.T) {
 	preserved := run("content", "datasource", "schema", "--id", "ds-1", "--descriptions", "--cache", "--field-id", "[Sales]")
 	if calls.Load() != before || !strings.Contains(preserved, "Published meaning") {
 		t.Fatalf("plain schema erased metadata observation: %s", preserved)
+	}
+	denyDataConnection.Store(true)
+	catalog := run("content", "datasource", "schema", "--id", "ds-1", "--catalog", "--full", "--limit", "1", "--table", "orders")
+	for _, want := range []string{`"caption":"Revenue"`, `"provenance":"metadata_graphql"`, `"type":"ColumnField"`, `"folder_name":"Territories"`} {
+		if !strings.Contains(catalog, want) {
+			t.Fatalf("Catalog schema omitted %s: %s", want, catalog)
+		}
+	}
+	incompleteCatalog.Store(true)
+	var partial strings.Builder
+	code := app.Run(t.Context(), []string{"content", "datasource", "schema", "--env", "test", "--id", "ds-1", "--catalog", "--full", "--field-id", "Sales", "--field-id", "Unobserved", "--json"}, &partial, options)
+	if code == 0 || !strings.Contains(partial.String(), `"status":"partial"`) || !strings.Contains(partial.String(), `"total_complete":false`) ||
+		!strings.Contains(partial.String(), `"caption":"Revenue"`) || !strings.Contains(partial.String(), "fixture later field page unavailable") {
+		t.Fatalf("Catalog schema omitted confirmed fields or coverage after a later page failed: exit %d: %s", code, partial.String())
 	}
 }

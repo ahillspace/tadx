@@ -6,11 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/ahillspace/tadx/internal/errs"
-	"github.com/ahillspace/tadx/internal/readsource"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/ahillspace/tadx/internal/errs"
+	"github.com/ahillspace/tadx/internal/readsource"
+	"github.com/ahillspace/tadx/internal/value"
 )
 
 // SchemaReader is the action-owned datasource schema seam.
@@ -43,19 +46,20 @@ func Schema(ctx context.Context, reader SchemaReader, now func() time.Time, inpu
 	if err != nil {
 		return SchemaOutput{}, schemaSchemaError("datasource.schema.cursor", errs.KindUsage, input, "Datasource schema cursor is invalid for this query.", err, "Restart without --cursor; increase --limit or use --all to inspect more fields.")
 	}
-	value, err := reader.ReadDatasourceSchema(ctx, input.DatasourceLUID)
-	if err != nil {
-		retryable, corrective := errs.CompleteRetryAdvice(err, "Verify datasource access and Metadata API availability, then retry.")
-		return SchemaOutput{}, &errs.Error{ID: "datasource.schema.read", Kind: errs.KindOperation, Operation: "datasource.schema", Environment: input.Environment, Site: input.Site, Summary: "Datasource schema discovery failed.", Cause: err, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(err)}
+	record, readErr := reader.ReadDatasourceSchema(ctx, input.DatasourceLUID)
+	validIdentity := strings.TrimSpace(record.DatasourceLUID) == input.DatasourceLUID && strings.TrimSpace(record.DatasourceName) != ""
+	if readErr != nil && (!input.Catalog || !validIdentity) {
+		return SchemaOutput{}, schemaReadError(input, "Datasource schema discovery failed.", readErr)
 	}
-	if strings.TrimSpace(value.DatasourceLUID) != input.DatasourceLUID || strings.TrimSpace(value.DatasourceName) == "" {
+	if !validIdentity {
 		return SchemaOutput{}, schemaSchemaError("datasource.schema.identity_mismatch", errs.KindOperation, input, "Datasource schema returned an incomplete or mismatched identity.", nil, "Retry after Tableau returns an authoritative datasource identity.")
 	}
 
-	if (input.Descriptions && !value.DescriptionsObserved) || (input.Tags && !value.TagsObserved) {
+	if (input.Descriptions && !record.DescriptionsObserved) || (input.Tags && !record.TagsObserved) {
 		return SchemaOutput{}, schemaSchemaError("datasource.schema.metadata_not_indexed", errs.KindOperation, input, "Requested field metadata has not been observed in this schema.", nil, "Run schema with the requested --descriptions or --tags flags without --cache.")
 	}
-	fields, err := schemaFilterFields(value.Fields, input)
+	incomplete := record.Incomplete || readErr != nil
+	fields, err := schemaFilterFields(record.Fields, input, !incomplete)
 	if err != nil {
 		return SchemaOutput{}, err
 	}
@@ -71,7 +75,7 @@ func Schema(ctx context.Context, reader SchemaReader, now func() time.Time, inpu
 	if end < len(fields) {
 		next = schemaEncodeCursor(end, fingerprint)
 	}
-	observedAt := strings.TrimSpace(value.ObservedAt)
+	observedAt := strings.TrimSpace(record.ObservedAt)
 	if observedAt == "" {
 		observedAt = now().UTC().Format(time.RFC3339Nano)
 	}
@@ -83,13 +87,24 @@ func Schema(ctx context.Context, reader SchemaReader, now func() time.Time, inpu
 		// surfaced unwrapped it stays honest as partial and stale.
 		source = readsource.Cached(schemaParseObservedAt(observedAt, now()), readsource.CoveragePartial, "", time.Time{}, true)
 	}
-	return SchemaOutput{
+	output := SchemaOutput{
 		Status: "listed", Environment: input.Environment, Site: input.Site,
-		DatasourceLUID: value.DatasourceLUID, DatasourceName: value.DatasourceName,
-		Tables: append([]Table(nil), value.Tables...), Page: SchemaPage{Returned: end - offset, Total: len(fields), Limit: limit, NextCursor: next, MoreAvailable: next != ""},
-		Fields: append([]Field(nil), fields[offset:end]...), Warnings: append([]string(nil), value.Warnings...),
-		Source: &source, RequestID: value.RequestID,
-	}, nil
+		DatasourceLUID: record.DatasourceLUID, DatasourceName: record.DatasourceName,
+		Tables: append([]Table(nil), record.Tables...), Page: SchemaPage{Returned: end - offset, Total: len(fields), Limit: limit, NextCursor: next, MoreAvailable: next != ""},
+		Fields: append([]Field(nil), fields[offset:end]...), Warnings: append([]string(nil), record.Warnings...),
+		Source: &source, RequestID: record.RequestID,
+	}
+	if input.Catalog {
+		output.Page.TotalComplete = new(!incomplete)
+	}
+	if incomplete {
+		output.Status, source.Coverage = "partial", readsource.CoveragePartial
+		output.Warnings = append(output.Warnings, "Catalog coverage is incomplete. The reported field counts and matches cover only the fields Tableau returned.")
+	}
+	if readErr != nil {
+		return output, schemaReadError(input, "Datasource Catalog schema metadata is incomplete.", readErr)
+	}
+	return output, nil
 }
 
 func schemaNormalizeFieldSelection(input SchemaInput) (SchemaInput, error) {
@@ -119,14 +134,23 @@ func schemaNormalizeFieldSelection(input SchemaInput) (SchemaInput, error) {
 	return input, nil
 }
 
-func schemaFilterFields(fields []Field, input SchemaInput) ([]Field, error) {
+func schemaFilterFields(fields []Field, input SchemaInput, complete bool) ([]Field, error) {
 	selected := make(map[string]int, len(input.FieldIDs))
 	for _, id := range input.FieldIDs {
 		selected[id] = 0
 	}
 	result := make([]Field, 0, len(fields))
+	logicalTable := input.Table
+	if input.Catalog {
+		logicalTable = ""
+	}
 	for _, field := range fields {
-		if !field.Matches(input.Query, input.Role, input.Table) {
+		if !field.Matches(input.Query, input.Role, logicalTable) {
+			continue
+		}
+		if input.Catalog && input.Table != "" && (field.Metadata == nil || !slices.ContainsFunc(field.Metadata.UpstreamColumns, func(column value.MetadataColumn) bool {
+			return strings.EqualFold(column.Table.Name, input.Table)
+		})) {
 			continue
 		}
 		if len(selected) > 0 {
@@ -141,7 +165,7 @@ func schemaFilterFields(fields []Field, input SchemaInput) ([]Field, error) {
 	}
 	for _, id := range input.FieldIDs {
 		switch matches := selected[id]; {
-		case matches == 0:
+		case matches == 0 && complete:
 			return nil, schemaSchemaError("datasource.schema.field_not_found", errs.KindUsage, input, fmt.Sprintf("Datasource field identifier %q did not match the selected schema.", id), nil, "Verify the exact --field-id and remove any conflicting --role, --table, or --query filters.")
 		case matches > 1:
 			return nil, schemaSchemaError("datasource.schema.field_ambiguous", errs.KindUsage, input, fmt.Sprintf("Datasource field identifier %q matched %d fields.", id, matches), nil, "Inspect the field inventory and use --table to select the intended logical table.")
@@ -172,6 +196,9 @@ func schemaInputFingerprint(input SchemaInput) string {
 		// multi-selection cursors to the complete exact, order-independent set.
 		selection, _ := json.Marshal(input.FieldIDs)
 		value += "\x00" + string(selection)
+	}
+	if input.Catalog {
+		value += "\x00catalog"
 	}
 	sum := sha256.Sum256([]byte(value))
 	return fmt.Sprintf("%x", sum[:])
@@ -212,6 +239,11 @@ func schemaSchemaError(id string, kind errs.Kind, input SchemaInput, summary str
 	return &errs.Error{ID: id, Kind: kind, Operation: "datasource.schema", Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, Retryable: new(false), CorrectiveAction: corrective}
 }
 
+func schemaReadError(input SchemaInput, summary string, cause error) error {
+	retryable, corrective := errs.CompleteRetryAdvice(cause, "Verify datasource access and Metadata API availability, then retry.")
+	return &errs.Error{ID: "datasource.schema.read", Kind: errs.KindOperation, Operation: "datasource.schema", Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(cause)}
+}
+
 // SchemaNormalizeInput validates only caller-controlled values without dependencies.
 func SchemaNormalizeInput(input SchemaInput) (SchemaInput, error) {
 	input.Environment = strings.TrimSpace(input.Environment)
@@ -227,6 +259,9 @@ func SchemaNormalizeInput(input SchemaInput) (SchemaInput, error) {
 	}
 	if input.DatasourceLUID == "" {
 		return input, schemaSchemaError("datasource.schema.usage", errs.KindUsage, input, "Datasource schema discovery requires --id.", nil, "Provide one authoritative datasource LUID with --id.")
+	}
+	if input.Catalog && input.Cache {
+		return input, schemaSchemaError("datasource.schema.usage", errs.KindUsage, input, "Catalog schema reads require a live Tableau session.", nil, "Use --catalog without --cache.")
 	}
 	if input.Role != "" && input.Role != "measure" && input.Role != "dimension" && input.Role != "date" && input.Role != "excluded" {
 		return input, schemaSchemaError("datasource.schema.usage", errs.KindUsage, input, "Datasource field role is invalid.", nil, "Use measure, dimension, date, or excluded.")

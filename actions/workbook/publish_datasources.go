@@ -1,7 +1,9 @@
 package workbook
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -63,11 +65,16 @@ func datasourceBindingUsage(message string) error {
 	return &errs.Error{ID: "workbook.publish.usage", Kind: errs.KindUsage, Operation: "workbook.publish", Summary: message, Retryable: new(false), CorrectiveAction: "Correct the publish input and review a new preview.", Validation: []errs.ValidationDetail{{Field: "datasource-binding", Code: "invalid", Message: message}}}
 }
 
+type resolvedDatasourceBindings struct {
+	rewrites map[string]string
+	display  []PublishDatasourceBinding
+	targets  map[string]value.Datasource
+}
+
 // readDatasourceBindings reads each exact target datasource on the destination
 // site, returning the upload rewrite and how every reference will bind.
-func (a *Publisher) readDatasourceBindings(ctx context.Context, input PublishInput, datasources []PublishDatasource, bindings []DatasourceBinding) (map[string]string, []PublishDatasourceBinding, error) {
-	var contentURLs map[string]string
-	targetLUIDs := make(map[string]string, len(bindings))
+func (a *Publisher) readDatasourceBindings(ctx context.Context, input PublishInput, datasources []PublishDatasource, bindings []DatasourceBinding) (resolvedDatasourceBindings, error) {
+	var result resolvedDatasourceBindings
 	for _, binding := range bindings {
 		target, err := a.resolver.ReadDatasource(ctx, binding.TargetLUID)
 		if err == nil && target.ContentURL == "" {
@@ -76,23 +83,160 @@ func (a *Publisher) readDatasourceBindings(ctx context.Context, input PublishInp
 		if err != nil {
 			retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Verify the exact target datasource LUID on the destination site.")
 			correctiveAction += " Run " + commandhint.Environment(input.Environment, "content", "datasource", "inspect", "--id", binding.TargetLUID) + "."
-			return nil, nil, &errs.Error{ID: "workbook.publish.datasource_binding", Kind: errs.KindOperation, Operation: "workbook.publish", Resource: binding.TargetLUID, Environment: input.Environment, Site: input.Site, Summary: fmt.Sprintf("The --datasource-binding target for %q could not be read.", binding.Source), Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(err)}
+			return resolvedDatasourceBindings{}, &errs.Error{ID: "workbook.publish.datasource_binding", Kind: errs.KindOperation, Operation: "workbook.publish", Resource: binding.TargetLUID, Environment: input.Environment, Site: input.Site, Summary: fmt.Sprintf("The --datasource-binding target for %q could not be read.", binding.Source), Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(err)}
 		}
-		if contentURLs == nil {
-			contentURLs = make(map[string]string, len(bindings))
+		if result.rewrites == nil {
+			result.rewrites = make(map[string]string, len(bindings))
+			result.targets = make(map[string]value.Datasource, len(bindings))
 		}
-		contentURLs[binding.Source] = target.ContentURL
-		targetLUIDs[binding.Source] = binding.TargetLUID
+		result.rewrites[binding.Source] = target.ContentURL
+		target.LUID = binding.TargetLUID
+		result.targets[binding.Source] = target
 	}
-	var display []PublishDatasourceBinding
 	for _, datasource := range datasources {
 		row := PublishDatasourceBinding{Datasource: datasource.Caption, ContentURL: datasource.ContentURL, Origin: "workbook", TargetContentURL: datasource.ContentURL}
-		if targetLUID, ok := targetLUIDs[datasource.ContentURL]; ok {
-			row.Origin, row.TargetContentURL, row.TargetLUID = "explicit", contentURLs[datasource.ContentURL], targetLUID
+		if target, ok := result.targets[datasource.ContentURL]; ok {
+			row.Origin, row.TargetContentURL, row.TargetLUID = "explicit", target.ContentURL, target.LUID
 		}
-		display = append(display, row)
+		result.display = append(result.display, row)
 	}
-	return contentURLs, display, nil
+	return result, nil
+}
+
+func datasourceBindingIdentity(bindings []PublishDatasourceBinding) string {
+	var exact []string
+	for _, binding := range bindings {
+		if binding.Origin == "explicit" {
+			exact = append(exact, fmt.Sprintf("%q %q %q", binding.ContentURL, binding.TargetLUID, binding.TargetContentURL))
+		}
+	}
+	if len(exact) == 0 {
+		return ""
+	}
+	slices.Sort(exact)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(slices.Compact(exact), "\n"))))
+}
+
+func datasourceBindingsChanged(input PublishInput) error {
+	return &errs.Error{ID: "workbook.publish.datasource_bindings_changed", Kind: errs.KindOperation, Operation: "workbook.publish",
+		Environment: input.Environment, Site: input.Site, Summary: "The workbook data source bindings changed after preview.",
+		Retryable: new(false), CorrectiveAction: "Review the data source bindings in a new preview before publishing.",
+		Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
+}
+
+type PublishDependency struct {
+	Source     string                    `json:"source"`
+	Name       string                    `json:"name,omitempty"`
+	Status     string                    `json:"status"`
+	Target     *PublishDependencyTarget  `json:"target,omitempty"`
+	Candidates []PublishDependencyTarget `json:"candidates,omitempty"`
+}
+
+type PublishDependencyTarget struct {
+	LUID       string `json:"luid"`
+	Name       string `json:"name"`
+	Project    string `json:"project,omitempty"`
+	ProjectID  string `json:"projectId,omitempty"`
+	ContentURL string `json:"contentUrl,omitempty"`
+}
+
+type PublishDependencies struct {
+	Rows    []PublishDependency
+	Omitted int
+}
+
+func dependencyTarget(target value.Datasource) PublishDependencyTarget {
+	return PublishDependencyTarget{
+		LUID: target.LUID, Name: target.Name, Project: cmp.Or(target.ProjectPath, target.ProjectName),
+		ProjectID: target.ProjectLUID, ContentURL: target.ContentURL,
+	}
+}
+
+// PreviewDependencies describes the bindings without replacing the CLI's
+// publication checks. Tableau still resolves implicit content URLs on submit.
+func (a *Publisher) PreviewDependencies(ctx context.Context, plan PublishPlan, limit int) PublishDependencies {
+	var preview PublishDependencies
+	seen := make(map[string]bool)
+	var urls []string
+	for _, datasource := range plan.datasources {
+		contentURL := datasource.ContentURL
+		if seen[contentURL] {
+			continue
+		}
+		seen[contentURL] = true
+		if len(preview.Rows) >= limit {
+			preview.Omitted++
+			continue
+		}
+		row := PublishDependency{Source: contentURL, Name: datasource.PublishedName, Status: "unknown"}
+		if target, mapped := plan.bindingTargets[contentURL]; mapped {
+			row.Status, row.Target = "mapped", new(dependencyTarget(target))
+		} else {
+			urls = append(urls, contentURL)
+		}
+		preview.Rows = append(preview.Rows, row)
+	}
+	if len(urls) == 0 {
+		return preview
+	}
+	destinations, err := a.resolver.FindDatasourcesByContentURL(ctx, urls)
+	byURL := make(map[string][]value.Datasource)
+	if err == nil {
+		for _, destination := range destinations {
+			byURL[destination.ContentURL] = append(byURL[destination.ContentURL], destination)
+		}
+	}
+	var names []string
+	for i := range preview.Rows {
+		row := &preview.Rows[i]
+		if row.Status == "mapped" {
+			continue
+		}
+		switch matches := byURL[row.Source]; len(matches) {
+		case 0:
+			if err == nil {
+				row.Status = "missing"
+			}
+		case 1:
+			row.Status, row.Target = "available", new(dependencyTarget(matches[0]))
+		}
+		if row.Status != "available" && searchableByName(row.Name) {
+			names = append(names, row.Name)
+		}
+	}
+	if len(names) == 0 {
+		return preview
+	}
+	candidates, err := a.resolver.FindDatasourcesByName(ctx, names)
+	if err != nil {
+		return preview
+	}
+	for i := range preview.Rows {
+		row := &preview.Rows[i]
+		if row.Status != "missing" && row.Status != "unknown" {
+			continue
+		}
+		for _, candidate := range datasourceCandidates(row.Name, candidates) {
+			row.Candidates = append(row.Candidates, dependencyTarget(candidate))
+			if len(row.Candidates) == publishMaxDatasourceCandidates {
+				break
+			}
+		}
+	}
+	return preview
+}
+
+func datasourceCandidates(name string, candidates []value.Datasource) []value.Datasource {
+	var matches []value.Datasource
+	for _, candidate := range candidates {
+		if name != "" && strings.EqualFold(candidate.Name, name) {
+			matches = append(matches, candidate)
+		}
+	}
+	slices.SortFunc(matches, func(left, right value.Datasource) int {
+		return strings.Compare(left.ContentURL+"\x00"+left.LUID, right.ContentURL+"\x00"+right.LUID)
+	})
+	return matches
 }
 
 // unmappedDatasourceReferences returns the first workbook reference to each
@@ -129,10 +273,10 @@ func datasourceLabel(reference PublishDatasource) string {
 	return reference.Caption
 }
 
-// searchableByName reports whether a caption can be sent in a Tableau name
+// searchableByName reports whether a name can be sent in a Tableau name
 // filter, which cannot carry a comma.
-func searchableByName(caption string) bool {
-	return caption != "" && !strings.Contains(caption, ",")
+func searchableByName(name string) bool {
+	return name != "" && !strings.Contains(name, ",")
 }
 
 // unmappedDatasourceRejection explains Tableau's datasource-not-found
@@ -192,15 +336,7 @@ func unmappedDatasourceError(plan PublishPlan, missing []PublishDatasource, cand
 			lines = append(lines, fmt.Sprintf("  Candidate search was unavailable: %v.", searchErr))
 			continue
 		}
-		var matches []value.Datasource
-		for _, candidate := range candidates {
-			if reference.Caption != "" && strings.EqualFold(candidate.Name, reference.Caption) {
-				matches = append(matches, candidate)
-			}
-		}
-		slices.SortFunc(matches, func(left, right value.Datasource) int {
-			return strings.Compare(left.ContentURL+"\x00"+left.LUID, right.ContentURL+"\x00"+right.LUID)
-		})
+		matches := datasourceCandidates(reference.Caption, candidates)
 		for _, match := range matches[:min(len(matches), publishMaxDatasourceCandidates)] {
 			command := datasourceRemapCommand(plan, DatasourceBinding{Source: reference.ContentURL, TargetLUID: match.LUID})
 			lines = append(lines, fmt.Sprintf("  - %q, content URL %s, LUID %s, project %q (LUID %s), owner %s, updated %s. Remap: %s", match.Name, match.ContentURL, match.LUID, match.ProjectName, match.ProjectLUID, match.OwnerLUID, match.UpdatedAt, command))

@@ -144,6 +144,10 @@ func (c *remoteContentCommands) GetWorkbookSchema(ctx context.Context, input wor
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	clients := c.runtime.clients(connection)
+	if input.Catalog {
+		metadata := resourceworkbook.NewCatalogMetadataAdapter(clients.workbooks, clients.metadataAssets)
+		return workbookops.Schema(ctx, metadata, input)
+	}
 	published := resourcedatasource.NewSchemaAdapter(clients.datasources, fieldcatalog.NewClient(connection.transport, connection.session, connection.environment.URL))
 	return workbookops.Schema(ctx, resourceworkbook.NewMetadataAdapter(clients.workbooks, clients.metadataAssets, published), input)
 }

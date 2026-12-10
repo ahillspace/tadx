@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -25,6 +26,30 @@ func TestTransferArgumentsSeparateResourceOptions(t *testing.T) {
 	}
 	if got := groups[1].args(false); slices.Contains(got, "--include-pds") || slices.Contains(got, "--include-extract=true") || !slices.Contains(got, "--no-wait") {
 		t.Fatalf("datasource execute %q", got)
+	}
+}
+
+func TestPublishOptionsBindOnlyOneEligibleItem(t *testing.T) {
+	selection := Selection{Action: "upload", Source: "workspace", ID: "local", Environment: "destination", Project: "project", PublishName: "Published name"}
+	for _, kind := range []string{"workbook", "datasource", "flow"} {
+		item := Item{Kind: kind, Path: "artifacts/" + kind + "/fixture"}
+		groups, err := operationGroups(selection, []Item{item})
+		if err != nil || len(groups) != 1 || !slices.Contains(groups[0].command, "Published name") {
+			t.Fatalf("%s rename: %v, %v", kind, groups, err)
+		}
+		if _, err := operationGroups(selection, []Item{item, item}); err == nil {
+			t.Fatalf("renamed more than one %s", kind)
+		}
+		mapping := selection
+		mapping.DatasourceBindings = []datasourceBinding{{Source: "Original", TargetLUID: "destination"}}
+		groups, err = operationGroups(mapping, []Item{item})
+		if kind == "workbook" {
+			if err != nil || len(groups) != 1 || !slices.Contains(groups[0].command, "Original=destination") {
+				t.Fatalf("workbook binding: %v, %v", groups, err)
+			}
+		} else if err == nil {
+			t.Fatalf("mapped a %s publication", kind)
+		}
 	}
 }
 
@@ -191,5 +216,17 @@ func TestInspectReportsEachDownloadAndItsVerifiedLocation(t *testing.T) {
 	doc["tracking"].(map[string]any)["worker_alive"] = true
 	if !transferStatus(doc).Watching {
 		t.Fatal("stopped watching a mixed batch that is still running")
+	}
+}
+
+func TestWorkbookConnectionFailureOffersMappingRecovery(t *testing.T) {
+	doc := inventoryDoc(t, `{"status":"failed","operation":"workbook.publish","error":{
+		"id":"workbook.publish.failed","outcome":"not_applied","upstream_code":"403132",
+		"summary":"Workbook publish failed.","upstream_detail":"private connection detail"
+	}}`)
+	status := transferStatus(doc)
+	if status.State != "failed" || status.Problem != "datasourceConnection" ||
+		!strings.Contains(status.Message, "connection credentials") || strings.Contains(status.Message, "private") {
+		t.Fatalf("unexpected connection failure: %+v", status)
 	}
 }

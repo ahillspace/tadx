@@ -30,10 +30,15 @@ type MetadataAdapter struct {
 	workbooks MetadataIdentityClient
 	metadata  WorkbookMetadataReader
 	published PublishedSchemaReader
+	catalog   bool
 }
 
 func NewMetadataAdapter(workbooks MetadataIdentityClient, metadata WorkbookMetadataReader, published PublishedSchemaReader) *MetadataAdapter {
 	return &MetadataAdapter{workbooks: workbooks, metadata: metadata, published: published}
+}
+
+func NewCatalogMetadataAdapter(workbooks MetadataIdentityClient, metadata WorkbookMetadataReader) *MetadataAdapter {
+	return &MetadataAdapter{workbooks: workbooks, metadata: metadata, catalog: true}
 }
 
 func (a *MetadataAdapter) ReadWorkbookSchema(ctx context.Context, luid string) (value.WorkbookSchema, error) {
@@ -59,6 +64,12 @@ func (a *MetadataAdapter) ReadWorkbookSchema(ctx context.Context, luid string) (
 	}
 	if metadataErr == nil && (metadata.Identity.LUID != luid || metadata.Identity.MetadataID == "" || metadata.Identity.Name == "") {
 		return out, errors.New("Metadata API workbook identity is incomplete")
+	}
+	if a.catalog {
+		for i, group := range metadata.Datasources {
+			out.Fields[i] = fieldcatalog.NormalizeMetadataFields(group.Fields, nil)
+		}
+		return out, metadataErr
 	}
 	sourceFields := make(map[string]value.SchemaField)
 	duplicateSourceIDs := make(map[string]bool)

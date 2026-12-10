@@ -75,6 +75,7 @@ func CompactSchemaFields(fields []SchemaField) []SchemaCompactField {
 		if field.Metadata != nil {
 			metadata := *field.Metadata
 			metadata.Role, metadata.DataType, metadata.Aggregation, metadata.Formula, metadata.FolderName = "", "", "", "", ""
+			metadata.DefaultFormat, metadata.SemanticRole = "", ""
 			metadata.Hidden = nil
 			out[i].Metadata = &metadata
 		}

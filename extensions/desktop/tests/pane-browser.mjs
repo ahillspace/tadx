@@ -16,7 +16,7 @@ before(async () => {
       res.writeHead(200, {'Content-Type': 'text/javascript'});
       return res.end('export const request = (method, params) => window.fixtureRequest(method, params);');
     }
-    if (!['index.html', 'pane.js', 'artifacts.js', 'pane.css'].includes(file)) {
+    if (!['index.html', 'pane.js', 'artifacts.js', 'fields.js', 'pane.css', 'projects.js', 'projects.css'].includes(file)) {
       res.writeHead(404);
       return res.end();
     }
@@ -54,6 +54,7 @@ function fixture() {
     kind: 'workbook',
     project: 'weekly',
     state: 'Cached',
+    observation: '2026-12-08T12:00:00Z',
     actions: ['download', 'lineage']
   };
   const other = {
@@ -73,12 +74,20 @@ function fixture() {
     state: 'dirty',
     path: 'artifacts/weekly-sales',
     file: 'sales.twb',
+    sourceSite: 'retail',
+    sourceEnvironment: 'Retail authoring',
     actions: ['upload', 'openPayload', 'openMetadata', 'reveal', 'move', 'delete']
   };
   const flags = {previewOnly: false, failure: false};
+  const workspaces = [folder, {id: 'spare', name: 'Spare'}];
   const call = (method, params) => {
     log.push([method, params]);
-    if (method === 'roots') return {sites: [site], workspaces: [folder, {id: 'spare', name: 'Spare'}]};
+    if (method === 'roots') return {sites: [site, ...Array.from({length: flags.extraSites || 0}, (_, i) =>
+      ({id: `other-${i}`, name: `Other site ${i}`}))], workspaces};
+    if (method === 'createWorkspace') {
+      workspaces.push({name: params.name, id: params.name});
+      return {name: params.name};
+    }
     if (method === 'inventory' || method === 'refresh') {
       if (flags.failure) throw new Error('Workspace is unavailable.');
       if (params.source === 'site' || method === 'refresh') {
@@ -90,12 +99,25 @@ function fixture() {
       }
       return {projects: [], items: [local], warnings: []};
     }
+    if (method === 'preview' && (flags.renameAndRemap || flags.bindingFailure)) {
+      if (flags.renameAndRemap && !params.publishName) return {groups: [{kind: 'workbook', count: 1, state: 'failed',
+        problem: 'nameConflict', message: 'A workbook with this name already exists.'}]};
+      const mapped = params.datasourceBindings?.[0]?.targetLuid === 'r-orders';
+      const orders = {name: 'Orders', luid: 'r-orders', project: 'Weekly'};
+      return {ticket: mapped ? 'mapped-ticket' : 'original-ticket', groups: [{kind: 'workbook', count: 1,
+        state: 'preview', dependencies: [{source: 'orders_internal_table', name: 'Orders', status: mapped ? 'mapped' : 'missing',
+          candidates: [orders], target: mapped ? orders : undefined}]}]};
+    }
+    if (method === 'searchDatasources') return {items: [{name: params.name, luid: 'r-exact', project: 'Weekly'}]};
     if (method === 'preview')
       return {
         ticket: flags.previewOnly ? undefined : 'example-ticket',
         restriction: flags.previewOnly ? 'Site consent is disabled.' : undefined,
         groups: [{kind: 'workbook', count: params.keys.length, state: 'preview', result: {intent: params.action}}]
       };
+    if (method === 'confirm' && flags.bindingFailure && params.ticket === 'original-ticket') {
+      return {groups: [{kind: 'workbook', count: 1, state: 'pending', watching: true, operationId: 'op-missing-source'}]};
+    }
     if (method === 'confirm')
       return {groups: [{kind: 'workbook', count: 1, state: 'pending', watching: true, operationId: 'op-example'}]};
     if (method === 'download') {
@@ -103,6 +125,8 @@ function fixture() {
       return {groups: kinds.map(kind => ({kind, count: 1, state: 'pending', watching: true, operationId: 'op-' + kind}))};
     }
     if (method === 'inspect') {
+      if (params.id === 'op-missing-source') return {state: 'failed', problem: flags.bindingFailure,
+        message: 'Tableau could not resolve a workbook data source.'};
       if (params.id === 'op-datasource') return {state: 'failed', message: 'The data source is unavailable.'};
       if (params.id === 'op-workbook') return {state: 'succeeded', items: [{
         state: 'succeeded', luid: 'r-sales', path: local.path, workspace: folder.id, name: remote.name
@@ -110,8 +134,17 @@ function fixture() {
       return {state: 'succeeded'};
     }
     if (method === 'open' && params.action === 'openMetadata')
-      return {kind: 'workbook', project: 'Trading', site: 'Retail', sources: ['Orders'], file: 'sales.twb'};
+      return {kind: 'workbook', project: 'Trading', site: 'Retail', tableauId: 'r-sales', sources: ['Orders'], file: 'sales.twb',
+        server: 'https://example.org', portability: 'source-site-bound', dependenciesAcquired: true};
     if (method === 'open') return {message: 'Sent the workbook to Tableau Desktop.'};
+    if (method === 'localLineage') return {root: 'root', complete: true, nodes: [
+      {id: 'root', name: 'Weekly sales', kind: 'workbook'},
+      {id: 'linked', name: 'Orders', kind: 'datasource'},
+      {id: 'upstream', name: 'Regional Orders', kind: 'datasource'}
+    ], edges: [
+      {from: 'linked', to: 'root', relationship: 'upstream'},
+      {from: 'upstream', to: 'linked', relationship: 'upstream'}
+    ]};
     if (method === 'lineage') {
       if (flags.failure) throw new Error('Lineage is unavailable for this item.');
       return {root: 'root', complete: false, nodes: [
@@ -125,12 +158,19 @@ function fixture() {
         {from: '3', to: 'root', relationship: 'upstream'}
       ]};
     }
+    if (method === 'details') return {groups: [{name: 'Orders', fields: [
+      {name: 'Product Name', table: 'Products', role: 'dimension', dataType: 'string'},
+      {name: 'Margin', table: 'Orders', role: 'measure', type: 'CalculatedField', dataType: 'real',
+        formula: 'SUM([Profit]) / SUM([Sales])', description: 'Profit as a share of sales', references: ['Profit', 'Sales']},
+      {name: 'Private notes', folder: 'Reference', role: 'dimension', dataType: 'string', hidden: true}
+    ]}]};
     throw new Error('unexpected ' + method);
   };
   return {log, flags, call};
 }
-async function visit(t, width) {
+async function visit(t, width, flags = {}) {
   const f = fixture();
+  Object.assign(f.flags, flags);
   const p = await browser.newPage({viewport: {width, height: 760}});
   p.setDefaultTimeout(2500);
   t.after(() => p.close());
@@ -166,7 +206,9 @@ test('upload previews a selected project by ID, confirms once, then restores its
   await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
   await p.getByRole('button', {name: 'Upload…'}).click();
   await p.getByLabel('Destination site').selectOption('retail');
-  await p.getByLabel('Destination project').selectOption({label: 'Trading / Weekly'});
+  const projects = p.getByRole('tree', {name: 'Destination project'});
+  await projects.getByRole('button', {name: 'Expand Trading'}).click();
+  await projects.getByRole('treeitem', {name: 'Trading / Weekly'}).click();
   await p.getByRole('button', {name: 'Preview', exact: true}).click();
   assert.deepEqual(log.at(-1), [
     'preview', {
@@ -191,10 +233,72 @@ test('upload previews a selected project by ID, confirms once, then restores its
   assert.equal(await p.locator('#detail').getByText('op-example').count(), 0);
 });
 
+test('a publish conflict can be renamed and a data source remap requires a new preview', async t => {
+  const {p, log} = await visit(t, 355, {renameAndRemap: true});
+  await p.getByRole('button', {name: 'Expand Authoring', exact: true}).click();
+  await p.getByRole('button', {name: 'Expand Workbooks', exact: true}).click();
+  await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
+  await p.getByRole('button', {name: 'Upload…'}).click();
+  await p.getByLabel('Destination site').selectOption('retail');
+  const projects = p.getByRole('tree', {name: 'Destination project'});
+  await p.getByRole('searchbox', {name: 'Filter projects'}).fill('weekly');
+  await projects.getByRole('treeitem', {name: 'Trading / Weekly'}).click();
+  await p.getByRole('button', {name: 'Preview', exact: true}).click();
+  await p.getByRole('button', {name: 'Change publish name'}).click();
+  await p.getByRole('textbox', {name: 'Publish as'}).fill('Weekly sales v2');
+  await p.getByRole('button', {name: 'Preview', exact: true}).click();
+  const confirm = p.getByRole('button', {name: 'Confirm upload'});
+  await confirm.waitFor();
+  await p.getByRole('button', {name: 'Map data sources', exact: true}).click();
+  await p.getByLabel('Destination data source for Orders').selectOption('r-orders');
+  assert.equal(await confirm.isEnabled(), false);
+  assert.equal(await p.locator('#detail').evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  assert.ok(!log.some(([method]) => method === 'confirm'));
+  await p.getByRole('button', {name: 'Update preview'}).click();
+  await p.getByText('Mapped to Orders.', {exact: true}).waitFor();
+  const actual = log.filter(([method]) => method === 'preview').at(-1)[1];
+  assert.equal(actual.publishName, 'Weekly sales v2');
+  assert.deepEqual(actual.datasourceBindings, [{source: 'orders_internal_table', targetLuid: 'r-orders'}]);
+  await confirm.click();
+  assert.deepEqual(log.filter(([method]) => method === 'confirm'), [['confirm', {ticket: 'mapped-ticket'}]]);
+  await p.getByRole('heading', {name: 'Weekly sales v2', exact: true}).waitFor();
+});
+
+test('a binding failure opens recovery with the published name and searches only destination data sources', async t => {
+  const {p, log} = await visit(t, 355, {bindingFailure: 'datasourceUnmapped'});
+  await p.getByRole('button', {name: 'Expand Authoring', exact: true}).click();
+  await p.getByRole('button', {name: 'Expand Workbooks', exact: true}).click();
+  await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
+  await p.getByRole('button', {name: 'Upload…'}).click();
+  await p.getByLabel('Destination site').selectOption('retail');
+  await p.getByRole('searchbox', {name: 'Filter projects'}).fill('weekly');
+  await p.getByRole('treeitem', {name: 'Trading / Weekly'}).click();
+  await p.getByRole('button', {name: 'Preview', exact: true}).click();
+  const original = p.getByRole('button', {name: 'Confirm upload'});
+  await original.waitFor();
+  assert.equal(await p.getByRole('button', {name: 'Refresh destination inventory'}).count(), 0);
+  assert.equal(await p.getByLabel('Destination data source for Orders').isVisible(), false);
+  assert.ok(!log.some(([method]) => method === 'confirm'));
+  await original.click();
+  await p.getByText('Tableau could not resolve a workbook data source.').waitFor();
+  await p.getByRole('button', {name: 'Review data source mappings'}).click();
+  const filter = p.getByRole('searchbox', {name: 'Find a destination for Orders'});
+  await filter.waitFor();
+  assert.equal(await filter.inputValue(), 'Orders');
+  assert.doesNotMatch(await p.locator('#detail').innerText(), /orders_internal_table/);
+  assert.deepEqual(log.filter(([method]) => method === 'confirm'), [['confirm', {ticket: 'original-ticket'}]]);
+  await filter.fill('Renamed Orders');
+  await p.getByRole('button', {name: 'Find exact name on Tableau'}).click();
+  const matches = p.getByLabel('Destination data source for Orders');
+  await matches.getByRole('option', {name: /Renamed Orders/}).waitFor();
+  assert.deepEqual(log.find(([method]) => method === 'searchDatasources'), ['searchDatasources', {id: 'retail', name: 'Renamed Orders'}]);
+  assert.ok(!log.some(([method]) => method === 'refresh'));
+});
+
 test('bulk downloads run without preview and show named success and failure automatically', async t => {
   const {p, log} = await visit(t, 350);
   await p.getByRole('button', {name: 'Retail', exact: true}).click();
-  await p.getByRole('button', {name: 'Download several…'}).click();
+  await p.getByRole('button', {name: 'Download multiple items'}).click();
   await p.getByLabel('Weekly sales', {exact: true}).check();
   await p.locator('#detail').getByRole('searchbox', {name: 'Filter items'}).fill('Orders');
   await p.getByLabel('Orders', {exact: true}).check();
@@ -234,7 +338,7 @@ test('a single workbook downloads directly to the chosen workspace', async t => 
   await p.getByRole('button', {name: 'Open workbook'}).click();
   assert.deepEqual(log.at(-1), ['open', {source: 'workspace', id: 'authoring', action: 'openPayload', keys: ['local-sales']}]);
   assert.equal(log.filter(([method]) => method === 'download').length, 1);
-  assert.ok(!log.some(([method]) => method === 'preview' || method === 'lineage' || method === 'confirm'));
+  assert.ok(!log.some(([method]) => method === 'preview' || method === 'confirm'));
 });
 
 test('changed local data needs acknowledgment and only the exact local copy is targeted', async t => {
@@ -285,13 +389,35 @@ test('keyboard users can expand, select and return to a source without switching
   assert.deepEqual(log.map(([method]) => method), ['roots', 'inventory']);
 });
 
+test('expanding a workspace near the end of the inventory preserves the visible scroll position', async t => {
+  const {p} = await visit(t, 500, {extraSites: 75});
+  const directory = p.locator('#directory');
+  const toggle = p.getByRole('button', {name: 'Expand Authoring', exact: true});
+  await toggle.scrollIntoViewIfNeeded();
+  const before = await directory.evaluate(node => node.scrollTop);
+  assert.ok(before > 600);
+  await toggle.click();
+  await p.getByRole('button', {name: 'Expand Workbooks', exact: true}).waitFor();
+  const after = await directory.evaluate(node => node.scrollTop);
+  assert.ok(Math.abs(after - before) <= 20, `scroll changed from ${before} to ${after}`);
+});
+
+test('a named workspace can be created and opened from inventory', async t => {
+  const {p, log} = await visit(t, 350);
+  await p.getByRole('button', {name: 'New workspace', exact: true}).click();
+  await p.getByRole('textbox', {name: 'Workspace name'}).fill('Sales review');
+  await p.getByRole('button', {name: 'Create workspace', exact: true}).click();
+  await p.getByRole('heading', {name: 'Sales review', exact: true}).waitFor();
+  assert.deepEqual(log.filter(([method]) => method === 'createWorkspace'), [['createWorkspace', {name: 'Sales review'}]]);
+});
+
 test('action pills stay legible at Windows and Mac type sizes', async t => {
   for (const [platform, points] of [['Win32', 10], ['MacIntel', 12]]) {
     const {p} = await visit(t, 350);
     await p.addInitScript(value => Object.defineProperty(navigator, 'platform', {get: () => value}), platform);
     await p.reload();
     await p.getByRole('button', {name: 'Retail', exact: true}).click();
-    const metrics = await p.getByRole('button', {name: 'Download several…'}).evaluate(button => {
+    const metrics = await p.getByRole('button', {name: 'Download multiple items'}).evaluate(button => {
       const css = getComputedStyle(button);
       return {
         height: button.getBoundingClientRect().height, radius: css.borderRadius,
@@ -301,20 +427,20 @@ test('action pills stay legible at Windows and Mac type sizes', async t => {
     assert.equal(metrics.height, 24);
     assert.ok(parseFloat(metrics.radius) >= metrics.height / 2);
     assert.ok(Math.abs(metrics.size - points * 96 / 72) < 0.01);
+    await p.setViewportSize({width: 205, height: 600});
+    assert.ok(await p.getByRole('button', {name: 'Download multiple items'}).evaluate(node => node.scrollWidth <= node.clientWidth));
+    assert.ok(await p.locator('#detail').evaluate(node => node.scrollWidth <= node.clientWidth));
   }
 });
 
-test('workbook preview connects its sources, stays optional, and preserves download options when resizing', async t => {
+test('site workbook shows lineage immediately and download preview preserves the chosen options', async t => {
   const {p, log, flags} = await visit(t, 350);
   await p.getByRole('button', {name: 'Expand Retail', exact: true}).click();
   await p.getByLabel('Filter items', {exact: true}).fill('Weekly sales');
   await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
-  assert.equal(log.some(([name]) => name === 'lineage'), false);
   const detail = p.locator('#detail');
-  assert.doesNotMatch(await detail.innerText(), /LUID|r-sales|Observed|Environment/);
-  await detail.getByRole('button', {name: 'Download…'}).click();
-  await p.getByLabel('Destination workspace').selectOption('spare');
-  await detail.getByRole('button', {name: 'Preview', exact: true}).click();
+  await detail.getByText('r-sales', {exact: true}).waitFor();
+  await detail.getByText('https://example.org', {exact: true}).waitFor();
   const graph = detail.getByRole('figure', {name: 'Lineage diagram'});
   await graph.getByRole('heading', {name: 'Data sources in this workbook'}).waitFor();
   assert.deepEqual(log.at(-1), ['lineage', {id: 'retail', key: 'remote-sales'}]);
@@ -328,15 +454,46 @@ test('workbook preview connects its sources, stays optional, and preserves downl
     assert.ok(await detail.evaluate(n => n.scrollWidth <= n.clientWidth));
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
-  await detail.getByRole('button', {name: 'Back to download'}).click();
-  assert.equal(await p.getByLabel('Destination workspace').inputValue(), 'spare');
-  assert.equal(log.some(([name]) => name === 'download'), false);
-  flags.failure = true;
+  await detail.getByRole('button', {name: 'Download…'}).click();
+  await p.getByLabel('Destination workspace').selectOption('spare');
+  await p.getByRole('checkbox', {name: 'Include extracts'}).uncheck();
+  await p.getByRole('checkbox', {name: 'Include referenced published data sources'}).check();
   await detail.getByRole('button', {name: 'Preview', exact: true}).click();
+  await detail.getByText('Include extracts', {exact: true}).waitFor();
+  await detail.getByText('Include referenced published data sources', {exact: true}).waitFor();
+  await detail.getByRole('button', {name: 'Back to options'}).click();
+  assert.equal(await p.getByLabel('Destination workspace').inputValue(), 'spare');
+  assert.equal(await p.getByRole('checkbox', {name: 'Include extracts'}).isChecked(), false);
+  assert.equal(await p.getByRole('checkbox', {name: 'Include referenced published data sources'}).isChecked(), true);
+  assert.equal(log.some(([name]) => name === 'download'), false);
+  await detail.getByRole('button', {name: 'Back to item'}).click();
+  await graph.waitFor();
+  flags.failure = true;
+  await p.getByRole('button', {name: 'Inventory', exact: true}).click();
+  await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
   await detail.getByRole('alert').filter({hasText: 'Lineage is unavailable'}).waitFor();
   flags.failure = false;
-  await detail.getByRole('button', {name: 'Retry preview'}).click();
+  await detail.getByRole('button', {name: 'Retry lineage'}).click();
   await graph.waitFor();
+});
+
+test('site Details shows grouped fields, calculated indicators and field descriptions', async t => {
+  const {p, log} = await visit(t, 340);
+  await p.getByRole('button', {name: 'Expand Retail', exact: true}).click();
+  await p.getByLabel('Filter items', {exact: true}).fill('Weekly sales');
+  await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
+  const detail = p.locator('#detail');
+  await detail.getByRole('button', {name: 'Details', exact: true}).click();
+  await detail.getByRole('heading', {name: 'Fields', exact: true}).waitFor();
+  assert.deepEqual(log.at(-1), ['details', {id: 'retail', key: 'remote-sales'}]);
+  await detail.getByText('Margin', {exact: true}).click();
+  await detail.getByText('SUM([Profit]) / SUM([Sales])', {exact: true}).waitFor();
+  await detail.getByText('Profit as a share of sales', {exact: true}).waitFor();
+  await detail.getByText('Calculated field', {exact: true}).waitFor();
+  await detail.getByLabel('Filter fields').fill('private');
+  await detail.getByText('Private notes', {exact: true}).waitFor();
+  assert.equal(await detail.getByText('Product Name', {exact: true}).isVisible(), false);
+  assert.ok(await detail.evaluate(n => n.scrollWidth <= n.clientWidth));
 });
 
 test('local metadata opens in the pane and returns to the selected workbook', async t => {
@@ -344,9 +501,15 @@ test('local metadata opens in the pane and returns to the selected workbook', as
   await p.getByRole('button', {name: 'Expand Authoring'}).click();
   await p.getByRole('button', {name: 'Expand Workbooks'}).click();
   await p.getByRole('button', {name: 'Weekly sales', exact: true}).click();
+  const detail = p.locator('#detail');
+  const lineage = detail.getByRole('region', {name: 'Lineage', exact: true});
+  await lineage.getByText('Source site', {exact: true}).waitFor();
+  await lineage.getByText('retail', {exact: true}).waitFor();
+  await lineage.getByRole('figure', {name: 'Lineage diagram'}).getByText('Regional Orders').waitFor();
   await p.getByRole('button', {name: 'Open metadata'}).click();
   await p.getByRole('heading', {name: 'Published data sources'}).waitFor();
   assert.match(await p.locator('#detail').innerText(), /Orders/);
+  await detail.getByText('https://example.org', {exact: true}).waitFor();
   assert.deepEqual(log.at(-1), ['open', {action: 'openMetadata', source: 'workspace', id: 'authoring', keys: ['local-sales']}]);
   await p.getByRole('button', {name: 'Back to item'}).click();
   await p.getByRole('button', {name: 'Reveal folder'}).waitFor();

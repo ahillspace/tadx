@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
+	workbookops "github.com/ahillspace/tadx/actions/workbook"
 	pane "github.com/ahillspace/tadx/extensions/desktop"
 	"github.com/ahillspace/tadx/internal/artifact"
 	desktopcli "github.com/ahillspace/tadx/internal/cli/desktop"
@@ -73,7 +74,7 @@ func previewDesktopCommand(ctx context.Context, action, kind string, count int, 
 func runDesktopCommand(ctx context.Context, args []string, options Options) (map[string]any, error) {
 	var buf bytes.Buffer
 	options.Stderr = io.Discard
-	code := Run(ctx, append(args, "--full", "--json"), &buf, options)
+	code := Run(ctx, append([]string{"--full", "--json"}, args...), &buf, options)
 	var result map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
 		return nil, errors.New("TADX returned an unreadable extension result")
@@ -111,10 +112,23 @@ func previewDesktopDelete(ctx context.Context, run func(context.Context) (map[st
 // Prepare single selections with the same exact destinations as a publish batch.
 // The CLI uses those destinations for the preview it renders, then rechecks them
 // at confirmation and at detached worker startup under the current site policy.
+type desktopWorkbookDependenciesKey struct{}
+
+func captureDesktopWorkbookDependencies(ctx context.Context, action *workbookops.Publisher, plan workbookops.PublishPlan) {
+	if dependencies, ok := ctx.Value(desktopWorkbookDependenciesKey{}).(*workbookops.PublishDependencies); ok &&
+		dependencies.Rows == nil && len(plan.DatasourceBindings) != 0 {
+		*dependencies = action.PreviewDependencies(ctx, plan, desktopdirectory.MaxPublishDependencies)
+	}
+}
+
 func previewDesktopPublication(ctx context.Context, operation string, count int, run func(context.Context) (map[string]any, error)) (map[string]any, desktopdirectory.Confirmation, error) {
 	ctx = withPublicationScopes(ctx, nil)
 	ctx = batchinput.WithPublicationExpectations(ctx, nil)
 	ctx, _ = batchinput.Collect(ctx, operation)
+	var dependencies workbookops.PublishDependencies
+	if operation == "workbook.publish" && count == 1 {
+		ctx = context.WithValue(ctx, desktopWorkbookDependenciesKey{}, &dependencies)
+	}
 	doc, err := run(ctx)
 	if err != nil {
 		return doc, nil, err
@@ -126,6 +140,14 @@ func previewDesktopPublication(ctx context.Context, operation string, count int,
 	scopes := observedPublicationScopes(ctx)
 	if err := validatePublicationPreparation(publicationPreparationSnapshot{Version: 1, Operation: operation, Destinations: destinations, Scopes: scopes}, operation); err != nil {
 		return doc, nil, err
+	}
+	if len(dependencies.Rows) != 0 {
+		payload, err := json.Marshal(dependencies.Rows)
+		if err != nil {
+			return doc, nil, err
+		}
+		doc["desktop_dependencies"] = json.RawMessage(payload)
+		doc["desktop_dependencies_omitted"] = dependencies.Omitted
 	}
 	return doc, func(ctx context.Context) context.Context {
 		return batchinput.WithPublicationExpectations(withPublicationScopes(ctx, scopes), destinations)

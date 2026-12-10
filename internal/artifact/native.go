@@ -131,7 +131,7 @@ func ReadNative(ctx context.Context, path, kind string) (Native, error) {
 }
 
 func readNativeWorkbookDatasources(ctx context.Context, definition io.ReadCloser) ([]WorkbookDatasource, error) {
-	datasources, err := walkWorkbookDefinition(ctx, &contextReader{ctx: ctx, reader: definition}, nil, nil)
+	datasources, err := walkWorkbookDefinition(ctx, &contextReader{ctx: ctx, reader: definition}, nil, nil, nil)
 	closeErr := definition.Close()
 	if err != nil {
 		if ctx.Err() != nil {

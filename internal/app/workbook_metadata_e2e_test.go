@@ -138,7 +138,10 @@ func TestWorkbookMetadataCommandsThroughHTTP(t *testing.T) {
 				}
 				items := `{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}`
 				if strings.Contains(q, "items:fieldsConnection") {
-					items = `{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"ColumnField","id":"remote-meta","name":"Revenue","fullyQualifiedName":"[Revenue]","description":"Published meaning","role":"MEASURE","dataType":"REAL","aggregation":"SUM","descriptionInherited":[],"relatedSheets":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}]}`
+					if !strings.Contains(q, "folderName") || !strings.Contains(q, "isHidden") || !strings.Contains(q, "semanticRole") || !strings.Contains(q, "defaultFormat") {
+						t.Error("published field query omitted display metadata")
+					}
+					items = `{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"ColumnField","id":"remote-meta","name":"Revenue","fullyQualifiedName":"[Revenue]","description":"Published meaning","role":"MEASURE","dataType":"REAL","aggregation":"SUM","folderName":"Finance metrics","isHidden":false,"defaultFormat":"Currency","descriptionInherited":[],"relatedSheets":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}]}`
 					if hiddenSourceMode.Load() != 0 {
 						formula := "SUM([Sales])"
 						if hiddenSourceMode.Load() == 1 {
@@ -209,6 +212,10 @@ func TestWorkbookMetadataCommandsThroughHTTP(t *testing.T) {
 				if vdsCalls.Load() != 1 || field.DefaultAggregation != "AGG" || !field.RequiresUserAggregation || field.Provenance != "vds_read_metadata" || field.LogicalTableID != "Orders_A1B2C3D4" || field.Metadata == nil || field.Metadata.MetadataID != "remote-meta" {
 					t.Fatalf("published schema bypassed canonical VDS semantics: %+v, calls %d", field, vdsCalls.Load())
 				}
+				metadata := field.Metadata
+				if metadata.Type != "ColumnField" || metadata.FolderName != "Finance metrics" || metadata.Hidden == nil || *metadata.Hidden || metadata.DefaultFormat != "Currency" {
+					t.Fatalf("published schema omitted the datasource's display metadata: %+v", metadata)
+				}
 			case "audit":
 				var result audit.Output
 				if err := json.Unmarshal(encoded, &result); err != nil {
@@ -233,6 +240,22 @@ func TestWorkbookMetadataCommandsThroughHTTP(t *testing.T) {
 			}
 		})
 	}
+	t.Run("Catalog schema uses the Metadata API for embedded and published fields", func(t *testing.T) {
+		before := vdsCalls.Load()
+		code, payload := resultJSON(t, []string{"content", "workbook", "schema", "--id", "wb-1", "--env", "test", "--catalog", "--full"})
+		encoded, _ := json.Marshal(payload)
+		var result workbookops.SchemaOutput
+		if err := json.Unmarshal(encoded, &result); err != nil {
+			t.Fatal(err)
+		}
+		if vdsCalls.Load() != before || code != 0 || !result.Complete || result.Page.Returned != 3 || len(result.Datasources) != 2 {
+			t.Fatalf("Catalog schema required a live data connection or omitted a group: exit %d: %+v", code, payload)
+		}
+		published := result.Datasources[1].Fields[0]
+		if published.Caption != "Revenue" || published.Provenance != "metadata_graphql" || published.Metadata == nil || published.Metadata.FolderName != "Finance metrics" {
+			t.Fatalf("Catalog published field lost its display metadata: %+v", published)
+		}
+	})
 	t.Run("VDS source display hiding does not exclude local fields", func(t *testing.T) {
 		hiddenSourceMode.Store(3)
 		defer hiddenSourceMode.Store(0)

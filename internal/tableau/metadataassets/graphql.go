@@ -74,6 +74,8 @@ type graphNode struct {
 	Role               string           `json:"role"`
 	DataType           string           `json:"dataType"`
 	Aggregation        string           `json:"aggregation"`
+	DefaultFormat      string           `json:"defaultFormat"`
+	SemanticRole       string           `json:"semanticRole"`
 	Formula            string           `json:"formula"`
 	RemoteField        *graphIdentity   `json:"remoteField"`
 	HasExtracts        *bool            `json:"hasExtracts"`
@@ -121,7 +123,9 @@ const databaseFields = `__typename id luid name description connectionType isEmb
 const tableFields = `__typename id luid name description fullName schema database{__typename id luid name}`
 const columnFields = `__typename id luid name description remoteType isNullable table{__typename id name ... on DatabaseTable {luid}}`
 const fieldProvenanceFields = `id name fullyQualifiedName description descriptionInherited(inheritanceType:FIRST,permissionMode:OBFUSCATE_RESULTS){value assetId attribute distance edges} upstreamColumnsConnection(first:100,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{` + columnFields + ` ` + graphTagFields + `}}`
-const fieldDescriptionFields = `__typename id name fullyQualifiedName description isHidden folderName descriptionInherited(inheritanceType:FIRST,permissionMode:OBFUSCATE_RESULTS){value assetId attribute distance edges} ... on DataField {role dataType} ... on AnalyticsField {aggregation} ... on CalculatedField {formula referencedFields:fieldsConnection(first:100,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{__typename id name}}} ... on DatasourceField {remoteField{__typename id name fullyQualifiedName}} relatedSheets:downstreamSheetsConnection(first:100,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{__typename id luid name}} upstreamColumnsConnection(first:100,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{` + columnFields + ` ` + graphTagFields + `}}`
+const fieldDisplayFields = ` __typename isHidden folderName ... on DataField {role dataType} ... on AnalyticsField {aggregation defaultFormat semanticRole} ... on DatasourceField {remoteField{__typename id name fullyQualifiedName}}`
+const fieldSchemaFields = fieldProvenanceFields + fieldDisplayFields + ` ... on CalculatedField {formula}`
+const fieldDescriptionFields = fieldProvenanceFields + fieldDisplayFields + ` ... on CalculatedField {formula referencedFields:fieldsConnection(first:100,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{__typename id name}}} relatedSheets:downstreamSheetsConnection(first:100,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{__typename id luid name}}`
 
 func (c *Client) graph(ctx context.Context, query string, variables map[string]any) (graphEnvelope, tableau.Response, error) {
 	if e := c.configured(); e != nil {
@@ -502,7 +506,7 @@ func (c *Client) datasourceFieldDescriptions(ctx context.Context, luid string, b
 	if e := exact(luid); e != nil {
 		return out, e
 	}
-	fields := fieldProvenanceFields
+	fields := fieldSchemaFields
 	if extended {
 		fields = fieldDescriptionFields
 	}
@@ -680,7 +684,12 @@ func (c *Client) enrichFieldPage(ctx context.Context, datasource string, nodes [
 }
 
 func fieldDescription(n graphNode) (value.FieldDescription, error) {
-	v := value.FieldDescription{MetadataID: n.ID, Name: n.Name, FullyQualifiedName: n.FullyQualifiedName, Type: n.Type, Role: n.Role, DataType: n.DataType, Aggregation: n.Aggregation, Formula: n.Formula, FolderName: n.FolderName, Hidden: n.Hidden, Description: n.Description, Inherited: []value.DescriptionObservation{}, InheritedObserved: n.Inherited != nil, UpstreamColumns: []value.MetadataColumn{}}
+	v := value.FieldDescription{
+		MetadataID: n.ID, Name: n.Name, FullyQualifiedName: n.FullyQualifiedName, Type: n.Type,
+		Role: n.Role, DataType: n.DataType, Aggregation: n.Aggregation, DefaultFormat: n.DefaultFormat, SemanticRole: n.SemanticRole,
+		Formula: n.Formula, FolderName: n.FolderName, Hidden: n.Hidden, Description: n.Description,
+		Inherited: []value.DescriptionObservation{}, InheritedObserved: n.Inherited != nil, UpstreamColumns: []value.MetadataColumn{},
+	}
 	if n.RemoteField != nil {
 		if n.RemoteField.ID == "" || n.RemoteField.Name == "" {
 			return v, errors.New("remote field identity incomplete")

@@ -3,6 +3,7 @@ package desktopdirectory
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -11,18 +12,28 @@ import (
 	"time"
 )
 
+// MaxPublishDependencies bounds the workbook mapping view and its request.
+const MaxPublishDependencies = 100
+
+type datasourceBinding struct {
+	Source     string `json:"source"`
+	TargetLUID string `json:"targetLuid"`
+}
+
 type Selection struct {
-	Action         string   `json:"action"`
-	Source         string   `json:"source"`
-	ID             string   `json:"id"`
-	Keys           []string `json:"keys"`
-	Workspace      string   `json:"workspace,omitempty"`
-	Environment    string   `json:"environment,omitempty"`
-	Project        string   `json:"project,omitempty"`
-	Overwrite      bool     `json:"overwrite,omitempty"`
-	IncludeExtract *bool    `json:"includeExtract,omitempty"`
-	IncludePds     bool     `json:"includePds,omitempty"`
-	IncludeChanges bool     `json:"includeChanges,omitempty"`
+	Action             string              `json:"action"`
+	Source             string              `json:"source"`
+	ID                 string              `json:"id"`
+	Keys               []string            `json:"keys"`
+	Workspace          string              `json:"workspace,omitempty"`
+	Environment        string              `json:"environment,omitempty"`
+	Project            string              `json:"project,omitempty"`
+	Overwrite          bool                `json:"overwrite,omitempty"`
+	IncludeExtract     *bool               `json:"includeExtract,omitempty"`
+	IncludePds         bool                `json:"includePds,omitempty"`
+	IncludeChanges     bool                `json:"includeChanges,omitempty"`
+	PublishName        string              `json:"publishName,omitempty"`
+	DatasourceBindings []datasourceBinding `json:"datasourceBindings,omitempty"`
 }
 
 // Confirmation carries the CLI-owned expectations for one preview into the
@@ -89,15 +100,18 @@ type transferItem struct {
 }
 
 type groupResult struct {
-	Kind        string         `json:"kind"`
-	Count       int            `json:"count"`
-	State       string         `json:"state"`
-	Result      map[string]any `json:"result,omitempty"`
-	Message     string         `json:"message,omitempty"`
-	OperationID string         `json:"operationId,omitempty"`
-	Items       []transferItem `json:"items,omitempty"`
-	Watching    bool           `json:"watching,omitempty"`
-	Action      string         `json:"action,omitempty"`
+	Kind                string          `json:"kind"`
+	Count               int             `json:"count"`
+	State               string          `json:"state"`
+	Result              map[string]any  `json:"result,omitempty"`
+	Message             string          `json:"message,omitempty"`
+	OperationID         string          `json:"operationId,omitempty"`
+	Items               []transferItem  `json:"items,omitempty"`
+	Watching            bool            `json:"watching,omitempty"`
+	Action              string          `json:"action,omitempty"`
+	Dependencies        json.RawMessage `json:"dependencies,omitempty"`
+	DependenciesOmitted int             `json:"dependenciesOmitted,omitempty"`
+	Problem             string          `json:"problem,omitempty"`
 }
 type operationResult struct {
 	Groups      []groupResult `json:"groups"`
@@ -128,11 +142,19 @@ func (o *Operations) Preview(ctx context.Context, s Selection) (any, error) {
 			err = errors.New("the CLI did not retain the target from the preview")
 		}
 		r := groupResult{Kind: g.kind, Count: g.count, State: "preview", Result: doc}
+		r.Dependencies, _ = doc["desktop_dependencies"].(json.RawMessage)
+		r.DependenciesOmitted, _ = doc["desktop_dependencies_omitted"].(int)
+		delete(doc, "desktop_dependencies")
+		delete(doc, "desktop_dependencies_omitted")
 		if err != nil || !completePreview(doc, g.count) {
 			r.State = "failed"
 			r.Message = "The group could not be previewed."
 			if err != nil {
 				r.Message = err.Error()
+			}
+			if s.Action == "upload" {
+				failure, _ := doc["error"].(map[string]any)
+				r.Problem, r.Message = publishIssue(failure, r.Message)
 			}
 			result.Groups = append(result.Groups, r)
 			result.Restriction = "A complete preview is required before confirmation."
@@ -268,6 +290,7 @@ func (o *Operations) prepare(ctx context.Context, s Selection) (operationPlan, e
 		return p, errors.New("the operation is unavailable for this inventory")
 	}
 	if s.Action != "delete" && s.IncludeChanges || s.Action != "download" && (s.IncludePds || s.IncludeExtract != nil) ||
+		s.Action != "upload" && (s.PublishName != "" || len(s.DatasourceBindings) != 0) ||
 		(s.Action != "download" && s.Action != "upload") && s.Overwrite {
 		return p, errors.New("the selected option is unavailable for this operation")
 	}
@@ -307,6 +330,7 @@ func (o *Operations) prepare(ctx context.Context, s Selection) (operationPlan, e
 	}
 	p.groups, err = operationGroups(s, items)
 	s.Keys = slices.Clone(s.Keys)
+	s.DatasourceBindings = slices.Clone(s.DatasourceBindings)
 	if s.IncludeExtract != nil {
 		extract := *s.IncludeExtract
 		s.IncludeExtract = &extract
@@ -320,6 +344,11 @@ func operationGroups(s Selection, items []Item) ([]commandGroup, error) {
 		return nil, errors.New("select an item")
 	}
 	first := items[0]
+	if s.Action == "upload" {
+		if err := validatePublishOptions(s, items); err != nil {
+			return nil, err
+		}
+	}
 	if s.Action == "delete" || s.Action == "move" {
 		if len(items) != 1 {
 			return nil, errors.New("select one local item")
@@ -379,6 +408,14 @@ func operationGroups(s Selection, items []Item) ([]commandGroup, error) {
 	}
 	for i := range groups {
 		g := &groups[i]
+		if name := strings.TrimSpace(s.PublishName); s.Action == "upload" && name != "" {
+			g.command = append(g.command, "--name", name)
+		}
+		if s.Action == "upload" && g.kind == "workbook" {
+			for _, binding := range s.DatasourceBindings {
+				g.command = append(g.command, "--datasource-binding", binding.Source+"="+binding.TargetLUID)
+			}
+		}
 		if s.Overwrite {
 			g.command = append(g.command, "--overwrite")
 		} else if s.Action == "upload" && g.kind == "datasource" {
@@ -393,6 +430,36 @@ func operationGroups(s Selection, items []Item) ([]commandGroup, error) {
 		}
 	}
 	return groups, nil
+}
+
+func validatePublishOptions(s Selection, items []Item) error {
+	if s.PublishName != "" {
+		if len(items) != 1 {
+			return errors.New("select one item to change its published name")
+		}
+		if strings.TrimSpace(s.PublishName) == "" || strings.ContainsAny(s.PublishName, "\x00\r\n") {
+			return errors.New("enter a valid published name")
+		}
+	}
+	if len(s.DatasourceBindings) == 0 {
+		return nil
+	}
+	if len(items) != 1 || items[0].Kind != "workbook" {
+		return errors.New("select one workbook to map published data sources")
+	}
+	if len(s.DatasourceBindings) > MaxPublishDependencies {
+		return errors.New("too many published data source mappings")
+	}
+	sources := make(map[string]bool, len(s.DatasourceBindings))
+	for _, binding := range s.DatasourceBindings {
+		if strings.TrimSpace(binding.Source) == "" || strings.ContainsAny(binding.Source, "\x00\r\n") ||
+			binding.TargetLUID == "" || strings.TrimSpace(binding.TargetLUID) != binding.TargetLUID ||
+			strings.ContainsAny(binding.TargetLUID, "=\x00\r\n") || sources[binding.Source] {
+			return errors.New("choose one exact destination for each published data source")
+		}
+		sources[binding.Source] = true
+	}
+	return nil
 }
 
 func (o *Operations) uploadRestriction(ctx context.Context, environment string) (string, error) {
@@ -430,8 +497,11 @@ func executeGroups(ctx context.Context, run Run, groups []commandGroup) []groupR
 			r = transferStatus(doc)
 			r.Kind, r.Count = g.kind, g.count
 			if err != nil {
-				r.Message = err.Error()
 				failure, _ := doc["error"].(map[string]any)
+				r.Message = err.Error()
+				if r.Action == "upload" {
+					r.Problem, r.Message = publishIssue(failure, r.Message)
+				}
 				switch failure["outcome"] {
 				case "not_attempted", "not_applied":
 					r.State = "failed"
@@ -530,6 +600,7 @@ func (o *Operations) Inspect(ctx context.Context, id string) (any, error) {
 // only the status, artifact location and per-item outcome to the pane.
 func transferStatus(doc map[string]any) groupResult {
 	r := groupResult{State: resultState(doc), OperationID: findReceipt(doc, 0)}
+	failure, _ := doc["error"].(map[string]any)
 	payload := doc
 	if out, ok := doc["output"].(map[string]any); ok {
 		payload = out
@@ -538,6 +609,9 @@ func transferStatus(doc map[string]any) groupResult {
 	if op == "" {
 		op, _ = payload["operation"].(string)
 	}
+	if op == "" {
+		op, _ = failure["operation"].(string)
+	}
 	kind, verb, _ := strings.Cut(op, ".")
 	switch verb {
 	case "pull":
@@ -545,8 +619,10 @@ func transferStatus(doc map[string]any) groupResult {
 	case "publish":
 		r.Action, r.Kind = "upload", kind
 	}
-	failure, _ := doc["error"].(map[string]any)
 	r.Message, _ = failure["summary"].(string)
+	if r.Action == "upload" {
+		r.Problem, r.Message = publishIssue(failure, r.Message)
+	}
 	// A saved error can include an artifact produced before a later step failed.
 	switch failure["outcome"] {
 	case "partial":
@@ -573,12 +649,34 @@ func transferStatus(doc map[string]any) groupResult {
 		item.Selector, _ = entry["selector"].(string)
 		if fail, ok := entry["error"].(map[string]any); ok {
 			item.Message, _ = fail["summary"].(string)
+			if r.Action == "upload" {
+				_, item.Message = publishIssue(fail, item.Message)
+			}
 		}
 		detail, _ := entry["result"].(map[string]any)
 		projectedArtifact(detail, &item)
 		r.Items = append(r.Items, item)
 	}
 	return r
+}
+
+func publishIssue(failure map[string]any, message string) (string, string) {
+	id, _ := failure["id"].(string)
+	upstreamCode, _ := failure["upstream_code"].(string)
+	switch {
+	case strings.HasSuffix(id, ".conflict"):
+		return "nameConflict", message + " Choose a different name or explicitly replace the existing item."
+	case id == "workbook.publish.datasource_binding":
+		return "datasourceBinding", "A selected data source could not be read on the destination site. Check your access or choose another."
+	case id == "workbook.publish.datasource_unmapped":
+		return "datasourceUnmapped", "Tableau could not find a published data source used by this workbook. Choose its published copy on the destination site."
+	case id == "workbook.publish.failed" && upstreamCode == "403132":
+		return "datasourceConnection", "Tableau could not connect to a data source used by this workbook (403132). Check the destination data source and its connection credentials."
+	case id == "workbook.publish.datasource_bindings_changed", strings.HasSuffix(id, ".destination_changed"):
+		return "destinationChanged", message
+	default:
+		return "", message
+	}
 }
 
 func projectedArtifact(doc map[string]any, item *transferItem) bool {

@@ -16,7 +16,7 @@ func TestPaneReadsSelectedMetadataWithoutOpeningAnExternalFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "metadata.json")
-	doc := `{"kind":"workbook","tableau_id":"book","name":"Book","source_project_name":"Finance","canonical_payload":"Book.twb","published_datasources":[{"name":"Orders"}],"unknown_support_field":"not-for-display"}`
+	doc := `{"kind":"workbook","tableau_id":"book","name":"Book","source_server_origin":"https://reports.example.test","source_environment":"finance-connection","source_site":"finance","source_project_name":"Finance","canonical_payload":"Book.twb","portability":"source-site-bound","dependencies_acquired":true,"published_datasources":[{"name":"Orders","luid":"private-source-id","local_artifact_path":"artifacts/datasource/private-path"}],"lineage_status":"incomplete","lineage_direction":"both","lineage_depth":1,"lineage_node_count":4,"lineage_edge_count":3,"local_baseline_fingerprint":"private-sha","unknown_support_field":"not-for-display"}`
 	if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -25,8 +25,13 @@ func TestPaneReadsSelectedMetadataWithoutOpeningAnExternalFile(t *testing.T) {
 		t.Fatalf("metadata = %+v, %v", got, err)
 	}
 	body, _ := json.Marshal(got)
-	if strings.Contains(string(body), "not-for-display") {
-		t.Fatal("displayed unrelated fields")
+	for _, text := range []string{`"server":"https://reports.example.test"`, `"environment":"finance-connection"`, `"fileType":"twb"`, `"portability":"source-site-bound"`, `"dependenciesAcquired":true`, `"lineageStatus":"incomplete"`, `"lineageDirection":"both"`, `"lineageDepth":1`, `"nodeCount":4`, `"edgeCount":3`} {
+		if !strings.Contains(string(body), text) {
+			t.Errorf("metadata is missing %s: %s", text, body)
+		}
+	}
+	if strings.Contains(string(body), "not-for-display") || strings.Contains(string(body), "private-") {
+		t.Fatalf("displayed unrelated fields: %s", body)
 	}
 	item.LUID = "other"
 	if _, err := readItemMetadata(item); err == nil {

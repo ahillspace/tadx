@@ -41,10 +41,14 @@ func (c *remoteContentCommands) GetDatasourceSchema(ctx context.Context, input d
 	}
 	input.Environment = connection.environment.Alias
 	input.Site = connection.environment.SiteContentURL
-	datasourceClient := c.runtime.clients(connection).datasources
-	reader := &datasourceSchemaReader{adapter: resourcedatasource.NewSchemaAdapter(datasourceClient, fieldcatalog.NewClient(connection.transport, connection.session, connection.environment.URL)), now: c.runtime.now}
+	clients := c.runtime.clients(connection)
+	if input.Catalog {
+		reader := catalogDatasourceSchemaReader{metadata: clients.metadataAssets}
+		return datasourceops.Schema(ctx, reader, c.runtime.now, input)
+	}
+	reader := &datasourceSchemaReader{adapter: resourcedatasource.NewSchemaAdapter(clients.datasources, fieldcatalog.NewClient(connection.transport, connection.session, connection.environment.URL)), now: c.runtime.now}
 	if input.Descriptions || input.Tags {
-		reader.metadata = c.runtime.clients(connection).metadataAssets
+		reader.metadata = clients.metadataAssets
 	}
 	output, err := datasourceops.Schema(ctx, reader, c.runtime.now, input)
 	if err != nil {
@@ -54,6 +58,20 @@ func (c *remoteContentCommands) GetDatasourceSchema(ctx context.Context, input d
 		output.Warnings = append(output.Warnings, warning)
 	}
 	return output, nil
+}
+
+type catalogDatasourceSchemaReader struct {
+	metadata *metadataassets.Client
+}
+
+func (r catalogDatasourceSchemaReader) ReadDatasourceSchema(ctx context.Context, luid string) (datasourceops.SchemaRecord, error) {
+	metadata, err := r.metadata.DatasourceFieldDescriptions(ctx, luid)
+	return datasourceops.SchemaRecord{
+		DatasourceLUID: metadata.Identity.LUID, DatasourceName: metadata.Identity.Name,
+		Fields:               fieldcatalog.NormalizeMetadataFields(metadata.Fields, nil),
+		DescriptionsObserved: true, TagsObserved: true, Incomplete: !metadata.Complete,
+		ObservedAt: metadata.ObservedAt, RequestID: metadata.TableauRequestID,
+	}, err
 }
 
 type datasourceSchemaReader struct {

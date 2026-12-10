@@ -86,5 +86,12 @@ id_ed25519*
 .npmrc
 .pypirc
 .gnupg/
+
+# Locally installed Tableau workspace extension manifests and authorization state.
+TADX Workspace Extension.trex
+org.tadx.desktop.directory.trex
+**/tadx/desktop/installation.json
+**/tadx/desktop/pane.pub
+
 /hyperd.log
 .tadx-workspace-*.lock

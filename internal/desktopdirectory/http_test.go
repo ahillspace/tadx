@@ -5,18 +5,15 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -29,7 +26,7 @@ func TestPaneRequestNeedsPairedSignatureAndExactOrigin(t *testing.T) {
 	}
 	pub, _ := key.PublicKey.Bytes()
 	calls := 0
-	h := newHandler(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("Directory")}}, func() ([]byte, error) { return pub, nil }, nil, func(_ context.Context, method string, _ json.RawMessage) (any, error) { calls++; return method, nil })
+	h := newHandler(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("Directory")}}, nil, func() ([]byte, error) { return pub, nil }, func(_ context.Context, method string, _ json.RawMessage) (any, error) { calls++; return method, nil })
 	body, _ := json.Marshal(envelope{Method: "roots", Params: json.RawMessage("{}"), Issued: time.Now().Unix(), Nonce: "a1b2c3d4e5f678901234567890abcdef"})
 	sum := sha256.Sum256(body)
 	r, s, _ := ecdsa.Sign(rand.Reader, key, sum[:])
@@ -67,8 +64,8 @@ func TestPaneRequestNeedsPairedSignatureAndExactOrigin(t *testing.T) {
 	}
 }
 
-func TestStaticPaneWorksBeforePairing(t *testing.T) {
-	h := newHandler(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("directory")}}, func() ([]byte, error) { return nil, fs.ErrNotExist }, nil, nil)
+func TestStaticPaneDoesNotRequireOrExposeInstallationKey(t *testing.T) {
+	h := newHandler(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("directory")}}, bytes.Repeat([]byte{15}, 32), nil, nil)
 	req := httptest.NewRequest("GET", localOrigin+"/", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -77,95 +74,51 @@ func TestStaticPaneWorksBeforePairing(t *testing.T) {
 	}
 }
 
-func TestFirstRunConnectionRequiresNativeApproval(t *testing.T) {
-	// Start with an installed manifest, but no paired browser profile.
-	state, repo := t.TempDir(), t.TempDir()
-	if _, err := Install(t.Context(), state, repo, strings.Join([]string{"maintainer", "example.invalid"}, "@"), true, filepath.Join(state, "config")); err != nil {
-		t.Fatal(err)
-	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, err := key.PublicKey.Bytes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyText := base64.RawURLEncoding.EncodeToString(pub)
-	allowed, approvals, roots := false, 0, 0
-	var shown string
-	handler := newHandler(fstest.MapFS{}, func() ([]byte, error) {
-		return os.ReadFile(filepath.Join(state, "pane.pub"))
-	}, func(ctx context.Context, candidate, code string) error {
-		approvals++
-		if candidate != keyText || code != shown {
-			t.Fatal("prompt did not identify the signed request")
-		}
-		if !allowed {
-			return errors.New("Connection canceled.")
-		}
-		_, err := Pair(ctx, state, candidate)
-		return err
+func TestInstallAuthorizationAcceptsIndependentPanesAndRejectsUntrustedRequests(t *testing.T) {
+	key := bytes.Repeat([]byte{15}, 32)
+	calls := 0
+	handler := newHandler(fstest.MapFS{}, key, func() ([]byte, error) {
+		t.Fatal("an installation must not consult the legacy pairing")
+		return nil, fs.ErrNotExist
 	}, func(context.Context, string, json.RawMessage) (any, error) {
-		roots++
+		calls++
 		return RootView{}, nil
 	})
-	request := func(method string) (*http.Request, string) {
+	body := func(index int, timestamp int64) []byte {
 		t.Helper()
-		params := map[string]string{}
-		if method == "connect" {
-			params["key"] = keyText
-		}
-		data, err := json.Marshal(params)
+		nonce := fmt.Sprintf("%032x", index)
+		data, err := json.Marshal(envelope{Method: "roots", Params: json.RawMessage("{}"), Issued: timestamp, Nonce: nonce})
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := json.Marshal(envelope{Method: method, Params: data, Issued: time.Now().Unix(), Nonce: hex.EncodeToString([]byte(rand.Text()[:16]))})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(body)
-		r, s, err := ecdsa.Sign(rand.Reader, key, sum[:])
-		if err != nil {
-			t.Fatal(err)
-		}
-		sig := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
-		req := httptest.NewRequest(http.MethodPost, localOrigin+"/api", bytes.NewReader(body))
-		req.Header.Set("Origin", localOrigin)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-TADX-Proof", base64.RawURLEncoding.EncodeToString(sig))
-		code := strings.ToUpper(hex.EncodeToString(sum[:4]))
-		return req, code[:4] + "-" + code[4:]
+		return data
 	}
-	check := func(req *http.Request, want int) {
+	check := func(data, signingKey []byte, origin string, want int) {
 		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, localOrigin+"/api", bytes.NewReader(data))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		if signingKey != nil {
+			mac := hmac.New(sha256.New, signingKey)
+			_, _ = mac.Write(data)
+			req.Header.Set("X-TADX-Install-Proof", base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
+		}
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != want {
 			t.Fatalf("status %d; want %d: %s", rec.Code, want, rec.Body.String())
 		}
 	}
-	req, _ := request("roots")
-	check(req, 401)
-	req, shown = request("connect")
-	req.Header.Del("X-TADX-Proof")
-	check(req, 401)
-	req, shown = request("connect")
-	req.Header.Set("Origin", "https://other.invalid")
-	check(req, 403)
-	req, shown = request("connect")
-	check(req, 400)
-	req, _ = request("roots")
-	check(req, 401)
-	if approvals != 1 || roots != 0 {
-		t.Fatalf("unapproved calls: %d native prompts, %d inventory reads", approvals, roots)
+	now := time.Now().Unix()
+	check(body(0, now), nil, localOrigin, http.StatusUnauthorized)
+	check(body(0, now), bytes.Repeat([]byte{16}, 32), localOrigin, http.StatusUnauthorized)
+	check(body(0, now), key, "https://other.invalid", http.StatusForbidden)
+	check(body(0, now-61), key, localOrigin, http.StatusForbidden)
+	for i := range 5 {
+		check(body(i, now), key, localOrigin, http.StatusOK)
 	}
-	allowed = true
-	req, shown = request("connect")
-	check(req, 200)
-	req, _ = request("roots")
-	check(req, 200)
-	if approvals != 2 || roots != 1 {
-		t.Fatalf("after approval: %d prompts, %d inventory reads", approvals, roots)
+	check(body(0, now), key, localOrigin, http.StatusForbidden)
+	if calls != 5 {
+		t.Fatalf("ran %d times; want 5", calls)
 	}
 }
