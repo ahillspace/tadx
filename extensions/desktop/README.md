@@ -105,3 +105,12 @@ go test -race ./internal/desktopdirectory
 node --test extensions/desktop/tests/pane-browser.mjs extensions/desktop/tests/connection-browser.mjs
 node extensions/desktop/tests/live-helper.mjs ./bin/tadx
 ```
+
+## Known issues
+
+- [#65 Copy the full pairing command](https://github.com/ahillspace/tadx/issues/65)
+- [#66 Keep the pop-out usable while resizing](https://github.com/ahillspace/tadx/issues/66)
+- [#67 Remove the terminal step from first-run setup](https://github.com/ahillspace/tadx/issues/67)
+- [#68 Show download progress and outcomes in Activity](https://github.com/ahillspace/tadx/issues/68)
+- [#69 Show artifact metadata in the pane](https://github.com/ahillspace/tadx/issues/69)
+- [#70 Open local workbooks directly in Tableau Desktop](https://github.com/ahillspace/tadx/issues/70)
