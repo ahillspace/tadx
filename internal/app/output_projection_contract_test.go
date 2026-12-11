@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -78,6 +79,93 @@ func TestCrossFamilyProjectionEncodingContracts(t *testing.T) {
 						}
 					}
 				}
+			}
+		})
+	}
+}
+
+type tableProjectionReader struct {
+	item                  value.MetadataTable
+	observedAt, requestID string
+	calls                 int
+}
+
+func (r *tableProjectionReader) GetTable(context.Context, string) (value.MetadataTable, error) {
+	r.calls++
+	return r.item, nil
+}
+
+func (r *tableProjectionReader) DiscoverTables(context.Context, value.MetadataQuery) (value.MetadataPage[value.MetadataTable], error) {
+	r.calls++
+	return value.MetadataPage[value.MetadataTable]{Items: []value.MetadataTable{r.item}, Complete: true, ObservedAt: r.observedAt, TableauRequestID: r.requestID}, nil
+}
+
+func TestTableInspectProjection(t *testing.T) {
+	empty := ""
+	metadata := catalogread.TableInspectInput{MetadataID: "meta"}
+	for _, tc := range []struct {
+		name                  string
+		input                 catalogread.TableInspectInput
+		description           *string
+		observedAt, requestID string
+	}{
+		{"rest", catalogread.TableInspectInput{ID: "table"}, nil, "", ""},
+		{"metadata without provenance", metadata, &empty, "", ""},
+		{"observation only", metadata, nil, "2026-01-01T00:00:00Z", ""},
+		{"request only", metadata, &empty, "", "request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &tableProjectionReader{
+				item:       value.MetadataTable{MetadataIdentity: value.MetadataIdentity{LUID: "table", MetadataID: "meta"}, Description: tc.description, TagsObserved: true},
+				observedAt: tc.observedAt, requestID: tc.requestID,
+			}
+			result, err := catalogread.InspectTable(t.Context(), r, tc.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, full := range []bool{false, true} {
+				for _, asJSON := range []bool{false, true} {
+					var out bytes.Buffer
+					if err := output.RenderWithOptions(&out, result, output.Options{JSON: asJSON, Full: full, SavedResult: true}); err != nil {
+						t.Fatal(err)
+					}
+					var decoded any
+					if asJSON {
+						err = json.Unmarshal(out.Bytes(), &decoded)
+					} else {
+						decoded, err = toon.Decode(out.Bytes())
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := decoded.(map[string]any)
+					item := got["item"].(map[string]any)
+					var wantDescription any
+					if tc.description != nil {
+						wantDescription = *tc.description
+					}
+					if d, ok := item["description"]; !ok || d != wantDescription || item["tags_observed"] != true {
+						t.Errorf("incorrect table observation: %s", out.String())
+					}
+					wantHint := ""
+					if !full && (tc.observedAt != "" || tc.requestID != "") {
+						wantHint = "tadx last --full"
+						if asJSON {
+							wantHint += " --json"
+						}
+					}
+					for key, want := range map[string]string{"details": wantHint, "observed_at": tc.observedAt, "tableau_request_id": tc.requestID} {
+						if !full && key != "details" {
+							want = ""
+						}
+						if v, ok := got[key]; ok != (want != "") || ok && v != want {
+							t.Errorf("unexpected %s (full=%t): %s", key, full, out.String())
+						}
+					}
+				}
+			}
+			if r.calls != 1 {
+				t.Errorf("got %d table reads", r.calls)
 			}
 		})
 	}
