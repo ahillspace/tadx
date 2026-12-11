@@ -107,7 +107,6 @@ export class TadxClient {
   private running = 0;
   private maintenance = false;
   constructor(readonly executable: string, private readonly options: ClientOptions = {}) {
-    requiredInput(executable, 'TADX executable');
     this.runner = options.runner ?? runCommand;
   }
 
@@ -148,6 +147,7 @@ export class TadxClient {
 
   private async execute(args: readonly string[], signal?: AbortSignal): Promise<OperationResult> {
     if (this.maintenance) throw new TadxError('TADX CLI setup is in progress. Retry this command after setup finishes.', 'busy');
+    requiredInput(this.executable, 'TADX executable', 'start');
     this.running++;
     let result: CommandResult;
     try { result = await this.runner(this.executable, [...args, '--full', '--json'], { ...this.options, signal }); }
@@ -323,9 +323,9 @@ function batch(values: readonly string[], name: string): readonly string[] {
   if (values.length < 1 || values.length > 100 || new Set(values).size !== values.length) throw contract(`Select 1 to 100 unique ${name}.`);
   return values;
 }
-function requiredInput(value: string, name: string): string {
+function requiredInput(value: string, name: string, reason: 'contract' | 'start' = 'contract'): string {
   if (typeof value !== 'string' || !value.trim() || Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
-    throw contract(`A valid ${name} is required.`);
+    throw new TadxError(`A valid ${name} is required.`, reason);
   }
   return value;
 }

@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
 import { TadxClient, TadxError } from './cli.js';
 import { CompatibilityError, upgradeGuide, type CLICompatibility } from './compatibility.js';
@@ -177,13 +178,14 @@ export class Controller implements vscode.Disposable {
     const picked = await vscode.window.showOpenDialog({ title: 'Choose TADX on this workspace host', openLabel: 'Use TADX',
       canSelectFiles: true, canSelectFolders: false, canSelectMany: false });
     if (!picked?.[0]) return;
-    const installation = await this.setup.inspect(picked[0].fsPath);
-    const report = await new TadxClient(installation.executablePath).checkCompatibility();
+    const executable = picked[0].fsPath;
+    if (!isAbsolute(executable)) throw new Error('Choose an absolute path to a TADX executable.');
+    const report = await new TadxClient(executable).checkCompatibility();
     if (report.issues.length) {
       const choice = await vscode.window.showWarningMessage(`TADX ${report.version} has limited support: ${report.issues.join('; ')}.`, 'Use Supported Features', 'Cancel');
       if (choice !== 'Use Supported Features') return;
     }
-    await vscode.workspace.getConfiguration('tadx').update('executablePath', installation.executablePath, vscode.ConfigurationTarget.Global);
+    await vscode.workspace.getConfiguration('tadx').update('executablePath', executable, vscode.ConfigurationTarget.Global);
   }
 
   private async setupCli(action: 'install' | 'update'): Promise<void> {
