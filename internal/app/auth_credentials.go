@@ -47,19 +47,9 @@ func (r authLogoutResolver) Resolve(_ context.Context, alias string, explicit bo
 		}
 		alias = aliases[0]
 	}
-	environment, err := configuration.EnvironmentForRepair(alias)
+	environment, invalidReference, err := configuration.EnvironmentForLogout(alias)
 	if err != nil {
 		return authops.LogoutTarget{}, err
-	}
-	reference := environment.Auth.CredentialRef
-	invalidReference := false
-	if invalid, ok := configuration.InvalidEnvironments[alias]; ok {
-		reference = invalid.CredentialRef
-		for _, violation := range invalid.Violations {
-			if strings.HasSuffix(violation.Field, "credential_ref") || violation.Field == "auth" {
-				invalidReference = reference == ""
-			}
-		}
 	}
 	defaultName, defaultSecret := config.DefaultPATVariableNames(environment.Alias)
 	nameVariable := cmp.Or(environment.Auth.PATNameEnv, defaultName)
@@ -70,8 +60,8 @@ func (r authLogoutResolver) Resolve(_ context.Context, alias string, explicit bo
 		strings.TrimSpace(os.Getenv(secretVariable)) != ""
 	return authops.LogoutTarget{
 		Environment:                      environment.Alias,
-		StoredCredentialReferencePresent: reference != "",
-		StoredCredentialReferenceInvalid: invalidReference || reference == "" && environment.Auth.CredentialRef != "",
+		StoredCredentialReferencePresent: environment.Auth.CredentialRef != "",
+		StoredCredentialReferenceInvalid: invalidReference,
 		EnvironmentCredentialsAvailable:  available,
 	}, nil
 }
@@ -142,18 +132,14 @@ func (s authCredentialStore) Remove(ctx context.Context, target authops.LogoutTa
 	removed := false
 	var reference coreauth.CredentialReference
 	_, err := config.UpdateWithPostSave(s.runtime.configPath, false, func(configuration config.Config) (config.Config, func() error, error) {
-		environment, resolveErr := configuration.EnvironmentForRepair(target.Environment)
+		environment, _, resolveErr := configuration.EnvironmentForLogout(target.Environment)
 		if resolveErr != nil {
 			return config.Config{}, nil, resolveErr
 		}
-		referenceValue := environment.Auth.CredentialRef
-		if invalid, ok := configuration.InvalidEnvironments[target.Environment]; ok {
-			referenceValue = invalid.CredentialRef
-		}
-		if referenceValue == "" {
+		if environment.Auth.CredentialRef == "" {
 			return config.Config{}, nil, config.ErrNoChange
 		}
-		reference = coreauth.CredentialReference(referenceValue)
+		reference = coreauth.CredentialReference(environment.Auth.CredentialRef)
 		if err := configuration.ClearCredentialReference(target.Environment); err != nil {
 			return config.Config{}, nil, err
 		}
@@ -172,14 +158,18 @@ func (s authCredentialStore) Remove(ctx context.Context, target authops.LogoutTa
 	return authops.LogoutRemoveResult{Removed: removed}, nil
 }
 
-// orphanedCredentialError names the stored entry that remains when the cleared
-// reference took effect but its deletion failed, because logout no longer finds it.
+// Session deletion precedes PAT deletion, so either or both entries may remain
+// when the cleared reference took effect but deletion failed.
 func orphanedCredentialError(err error, reference coreauth.CredentialReference) error {
 	var installed *config.InstalledError
 	if !errors.As(err, &installed) || installed.ExternalCommitConfirmed() {
 		return err
 	}
-	return &errs.Error{Kind: errs.KindOperation, Summary: "The stored PAT could not be deleted after its reference was cleared.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: "Remove the OS credential store entry " + coreauth.CredentialStoreEntry(reference) + " by hand; logout no longer references it."}
+	return &errs.Error{
+		Kind: errs.KindOperation, Summary: "The stored PAT could not be deleted after its reference was cleared.",
+		Cause: err, Retryable: errs.Bool(false),
+		CorrectiveAction: fmt.Sprintf("In the OS credential store, remove the saved session (%s) if present, then remove the PAT (%s). Logout no longer references these entries.", coreauth.SessionStoreEntry(reference), coreauth.CredentialStoreEntry(reference)),
+	}
 }
 
 func credentialNotFound(err error) bool {

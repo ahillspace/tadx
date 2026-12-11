@@ -535,6 +535,11 @@ func CredentialStoreEntry(reference CredentialReference) string {
 	return fmt.Sprintf("service %q, account %q", credentialService, credentialAccount(reference))
 }
 
+// SessionStoreEntry names the saved session for manual cleanup after a failed logout.
+func SessionStoreEntry(reference CredentialReference) string {
+	return fmt.Sprintf("service %q, account %q", credentialService, sessionAccount(reference))
+}
+
 func credentialAccount(reference CredentialReference) string {
 	return "pat:v1:" + strings.TrimPrefix(string(reference), "cred_")
 }

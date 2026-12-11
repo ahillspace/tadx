@@ -176,7 +176,7 @@ func classifyConfiguration(candidate Config) (Config, error) {
 			entry := environmentEntries[alias]
 			for _, other := range aliases {
 				if other != alias {
-					entry.Violations = append(entry.Violations, EntryViolation{Field: "credential_ref", Rule: "must not be shared by environments", OtherEntry: other})
+					entry.Violations = append(entry.Violations, EntryViolation{Field: "credential_ref", Rule: "must not be shared by environments", OtherEntry: other, sharedCredential: true})
 				}
 			}
 			environmentEntries[alias] = entry
