@@ -300,7 +300,7 @@ func (r *runtimeDependencies) ValidateCandidate(ctx context.Context, path string
 	if err != nil {
 		return policyops.ValidationOutput{}, &errs.Error{ID: "policy.validate.invalid", Kind: errs.KindUsage, Operation: "policy.validate", Resource: filepath.ToSlash(path), Summary: "Candidate policy is invalid.", Cause: err, Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false), CorrectiveAction: "Correct the candidate schema or capability IDs. No policy was activated."}
 	}
-	return policyops.ValidationOutput{Status: "valid", Candidate: filepath.ToSlash(path), AllowedCapabilities: len(doc.AllowedCapabilities), RemoteMutations: doc.RemoteMutations, Help: []string{"Schema and capability IDs are valid. This file is not activated or trusted; an administrator must deploy it with protected ownership and permissions.", "tadx policy status"}}, nil
+	return policyops.ValidationOutput{Status: "valid", Candidate: filepath.ToSlash(path), AllowedCapabilities: len(doc.AllowedCapabilities), RemoteMutations: doc.RemoteMutations, Help: []string{"Schema and capability IDs are valid. Validation does not activate the file or check whether it is active or protected.", "tadx policy status"}}, nil
 }
 
 func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string) (policyops.SamplesOutput, error) {
