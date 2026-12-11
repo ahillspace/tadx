@@ -30,7 +30,7 @@ type SchemaPage struct {
 	Total         int    `json:"total"`
 	TotalComplete bool   `json:"total_complete"`
 	Limit         int    `json:"limit"`
-	NextCursor    string `json:"next_cursor,omitempty"`
+	NextCursor    string `json:"-"`
 	MoreAvailable bool   `json:"more_available"`
 }
 
@@ -176,10 +176,20 @@ func Schema(ctx context.Context, reader SchemaReader, in SchemaInput) (SchemaOut
 	if in.Datasource != "" && (groupMatches > 1 || groupMatches == 0 && inventoryComplete) {
 		return out, schemaError(in, errs.KindUsage, "Datasource name must match exactly one datasource inside the workbook.", nil)
 	}
-	for id, n := range counts {
+	for _, id := range in.FieldIDs {
+		n := counts[id]
 		if n > 1 || n == 0 && inventoryComplete {
 			return out, schemaError(in, errs.KindUsage, fmt.Sprintf("Field %q matched %d fields; use --datasource and matching filters to select one.", id, n), nil)
 		}
+	}
+	limit := in.Limit
+	if in.All {
+		limit = 10000
+		if len(selected) > limit {
+			return out, schemaError(in, errs.KindOperation, "Matching schema exceeds the 10000-field bound; narrow the selection.", nil)
+		}
+	} else if limit == 0 {
+		limit = 20
 	}
 	slices.SortFunc(selected, func(a, b entry) int {
 		if c := strings.Compare(m.Datasources[a.Group].Identity.MetadataID, m.Datasources[b.Group].Identity.MetadataID); c != 0 {
@@ -193,16 +203,19 @@ func Schema(ctx context.Context, reader SchemaReader, in SchemaInput) (SchemaOut
 		}
 		return strings.Compare(a.Field.ID, b.Field.ID)
 	})
-	request := in
-	request.Cursor = ""
-	request.Limit = 0
-	request.FieldIDs = slices.Sorted(slices.Values(in.FieldIDs))
-	fingerprintData, _ := json.Marshal(struct {
-		Request     SchemaInput
-		Datasources []value.MetadataWorkbookDatasource
-		Selected    []entry
-	}{request, m.Datasources, selected})
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(fingerprintData))
+	var fingerprint string
+	if in.Cursor != "" || len(selected) > limit {
+		request := in
+		request.Cursor = ""
+		request.Limit = 0
+		request.FieldIDs = slices.Sorted(slices.Values(in.FieldIDs))
+		fingerprintData, _ := json.Marshal(struct {
+			Request     SchemaInput
+			Datasources []value.MetadataWorkbookDatasource
+			Selected    []entry
+		}{request, m.Datasources, selected})
+		fingerprint = fmt.Sprintf("%x", sha256.Sum256(fingerprintData))
+	}
 	cursor := struct {
 		Offset      int
 		Fingerprint string
@@ -215,16 +228,6 @@ func Schema(ctx context.Context, reader SchemaReader, in SchemaInput) (SchemaOut
 		}
 	}
 	offset := cursor.Offset
-	limit := in.Limit
-	if limit == 0 {
-		limit = 20
-	}
-	if in.All {
-		limit = 10000
-	}
-	if in.All && len(selected) > limit {
-		return out, schemaError(in, errs.KindOperation, "Matching schema exceeds the 10000-field bound; narrow the selection.", nil)
-	}
 	end := min(cursor.Offset+limit, len(selected))
 	out.Page = SchemaPage{Returned: end - cursor.Offset, Total: len(selected), TotalComplete: out.Complete && readErr == nil, Limit: limit, MoreAvailable: end < len(selected)}
 	if out.Page.MoreAvailable {

@@ -19,6 +19,7 @@ import (
 
 func TestAllInventoryProjectionsHideCursors(t *testing.T) {
 	for name, value := range map[string]any{
+		"workbook schema":  workbookops.SchemaOutput{Page: workbookops.SchemaPage{Returned: 1, Total: 2, Limit: 1, NextCursor: "private-cursor", MoreAvailable: true}},
 		"workbooks":        workbookops.ListOutput{Page: workbookops.ListOutputPage{Returned: 1, Total: 2, Limit: 1, NextCursor: "private-cursor"}},
 		"datasources":      datasourceops.ListOutput{Page: datasourceops.ListOutputPage{Returned: 1, Total: 2, Limit: 1, NextCursor: "private-cursor"}},
 		"flows":            flowops.ListOutput{Page: flowops.ListOutputPage{Returned: 1, Total: 2, Limit: 1, NextCursor: "private-cursor"}},
@@ -31,13 +32,17 @@ func TestAllInventoryProjectionsHideCursors(t *testing.T) {
 		"workspace status": workspaceaction.StatusOutput{Inventory: workspaceaction.StatusInventory{Returned: 1, Total: 2, Limit: 1, NextCursor: "private-cursor"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, full := range []bool{false, true} {
+			for _, opts := range []output.Options{{}, {Full: true}, {JSON: true}, {Full: true, JSON: true}} {
 				var rendered bytes.Buffer
-				if err := output.RenderWithOptions(&rendered, value, output.Options{Full: full}); err != nil {
+				if err := output.RenderWithOptions(&rendered, value, opts); err != nil {
 					t.Fatal(err)
 				}
-				if strings.Contains(rendered.String(), "next_cursor") || strings.Contains(rendered.String(), "private-cursor") || !strings.Contains(rendered.String(), "more_available: true") {
-					t.Fatalf("full=%t output=%s", full, rendered.String())
+				more := "more_available: true"
+				if opts.JSON {
+					more = `"more_available":true`
+				}
+				if strings.Contains(rendered.String(), "next_cursor") || strings.Contains(rendered.String(), "private-cursor") || !strings.Contains(rendered.String(), more) {
+					t.Fatalf("full=%t json=%t output=%s", opts.Full, opts.JSON, rendered.String())
 				}
 			}
 		})
