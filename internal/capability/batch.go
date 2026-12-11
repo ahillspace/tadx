@@ -91,7 +91,6 @@ func BatchOptions() map[string]batchspec.Options {
 		options.NativeSelections = []string{"capability"}
 		result[id] = options
 	}
-	selectors("pulse.definition.create", "name")
 	selectors("pulse.definition.publish", "id", "artifact", "artifact-name")
 	selectors("pulse.metric.follow", "id", "user-id", "group-id")
 	selectors("pulse.metric.unfollow", "id", "subscription-id", "user-id", "group-id")
@@ -134,6 +133,7 @@ func BatchOptions() map[string]batchspec.Options {
 		options.ResolveTargets = true
 		result[id] = options
 	}
+	identity("pulse.definition.create", "name")
 	identity("pulse.metric.follow", "id", "user-id", "group-id")
 	identity("pulse.metric.unfollow", "subscription-id", "id", "user-id", "group-id")
 	identity("pulse.metric.fork", "id", "period", "days", "filter", "exclude-filter")

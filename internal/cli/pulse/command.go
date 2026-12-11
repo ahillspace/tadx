@@ -16,6 +16,7 @@ import (
 	"github.com/ahillspace/tadx/internal/cli/clierr"
 	"github.com/ahillspace/tadx/internal/cli/commandset"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // Renderer writes one structured result.
@@ -294,6 +295,21 @@ func newDefinitionPublish(deps Dependencies) *cobra.Command {
 	return command
 }
 
+// A different name alone cannot distinguish Pulse specifications. Reject
+// repetition while parsing, before a batch file can override the flag.
+type definitionNameFlag struct {
+	pflag.Value
+	seen bool
+}
+
+func (f *definitionNameFlag) Set(value string) error {
+	if f.seen {
+		return errors.New("specify --name once or use --batch-file with distinct definition specifications")
+	}
+	f.seen = true
+	return f.Value.Set(value)
+}
+
 func newDefinitionCreate(deps Dependencies) *cobra.Command {
 	var input pulsedefinition.CreateInput
 	var includeFilters, excludeFilters []string
@@ -326,6 +342,8 @@ func newDefinitionCreate(deps Dependencies) *cobra.Command {
 	}
 	command.Flags().StringVar(&input.Environment, "environment", "", "explicit write environment alias")
 	command.Flags().StringVar(&input.Intent.Name, "name", "", "definition name")
+	name := command.Flags().Lookup("name")
+	name.Value = &definitionNameFlag{Value: name.Value}
 	command.Flags().StringVar(&input.Intent.Description, "description", "", "definition description")
 	command.Flags().StringVar(&input.Intent.DatasourceLUID, "datasource-id", "", "authoritative published datasource LUID")
 	command.Flags().StringVar(&input.Intent.MeasureField, "measure-field", "", "exact Tableau measure field ID or unique display name; resolved to the raw ID")
