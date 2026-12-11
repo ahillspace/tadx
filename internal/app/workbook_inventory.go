@@ -67,6 +67,24 @@ func (c *remoteContentCommands) ListWorkbooks(ctx context.Context, input workboo
 		if err != nil {
 			return output, err
 		}
+		if input.All {
+			observedAt := c.runtime.now().UTC()
+			entries := make([]cache.ResourceEntry, len(output.Workbooks))
+			for i, item := range output.Workbooks {
+				entries[i], err = resourceEntry(input.Environment, input.Site, "workbook", item.LUID, item.Name, item.ProjectPath, item.OwnerLUID, "summary", observedAt, item)
+				if err != nil {
+					break
+				}
+			}
+			if err == nil {
+				err = c.runtime.cacheStore(connection.environment).UpsertResources(ctx, entries)
+			}
+			if err != nil {
+				output.Source = liveInventoryWarningSource(observedAt)
+				output.Help = append(output.Help, inventoryRefreshWarningHelp)
+				return output, nil
+			}
+		}
 		output.Source = liveSource(c.runtime.now)
 		return output, nil
 	}

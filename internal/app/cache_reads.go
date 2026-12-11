@@ -147,6 +147,8 @@ func resourceEntry(environment, site, kind, luid, name, projectPath, owner, cove
 	switch item := payload.(type) {
 	case workbookops.Record:
 		projectLUID = item.ProjectLUID
+	case datasourceops.Record:
+		projectLUID = item.ProjectLUID
 	case datasourceops.InspectDatasource:
 		projectLUID = item.ProjectLUID
 	case flowops.InspectFlow:
