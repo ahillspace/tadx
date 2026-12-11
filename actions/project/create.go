@@ -111,7 +111,7 @@ func (a *CreateAction) Execute(ctx context.Context, input CreateInput, preview b
 }
 
 func (a *CreateAction) resolveParent(ctx context.Context, selector identity.Selector) (*CreateProject, error) {
-	if selector.LUID == "" && strings.TrimSpace(selector.ProjectPath) == "" {
+	if selector == (identity.Selector{}) {
 		return nil, nil
 	}
 	project, err := a.resolver.ResolveProject(ctx, selector)
@@ -153,11 +153,25 @@ func ValidateCreateInput(input CreateInput) error {
 	if strings.Contains(input.Name, "/") {
 		return createUsage("name", "project create name cannot contain a slash")
 	}
-	if input.ParentSelector.Name != "" || (input.ParentSelector.LUID != "" && strings.TrimSpace(input.ParentSelector.ProjectPath) != "") {
-		return createUsage("parent", "use either a parent LUID or an exact parent project path")
+	if input.ParentSelector != (identity.Selector{}) {
+		if err := input.ValidateParentSelector(); err != nil {
+			return err
+		}
 	}
 	if !validCreateContentPermissions(input.ContentPermissions) {
 		return createUsage("content_permissions", "project create content permissions are invalid")
+	}
+	return nil
+}
+
+// ValidateParentSelector checks a supplied parent before batch resolution or creation.
+func (i CreateInput) ValidateParentSelector() error {
+	parent := i.ParentSelector
+	if parent.Name != "" || parent.ProjectLUID != "" || (parent.LUID != "" && parent.ProjectPath != "") {
+		return createUsage("parent", "use either a parent LUID or an exact parent project path")
+	}
+	if strings.TrimSpace(string(parent.LUID)) == "" && strings.TrimSpace(parent.ProjectPath) == "" {
+		return createUsage("parent", "supply a nonblank --parent-id or --parent, or omit both for a top-level project")
 	}
 	return nil
 }

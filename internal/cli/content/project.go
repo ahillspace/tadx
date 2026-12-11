@@ -65,11 +65,15 @@ func newProjectCreate(deps Dependencies) *cobra.Command {
 			if input.Environment == "" || input.Name == "" {
 				return clierr.Usage("project.create", errors.New("--environment and --name are required"))
 			}
-			if parentLUID != "" && parentPath != "" {
+			hasID, hasPath := command.Flags().Changed("parent-id"), command.Flags().Changed("parent")
+			if hasID && hasPath {
 				return clierr.Usage("project.create", errors.New("use at most one of --parent-id or --parent"))
 			}
 			input.SetParentSelector(parentLUID, parentPath)
-			if parentLUID != "" || parentPath != "" {
+			if hasID || hasPath {
+				if err := input.ValidateParentSelector(); err != nil {
+					return err
+				}
 				if err := batchinput.Reference(command.Context(), deps.BatchTargets, input.Environment, "project", &input.ParentSelector); err != nil {
 					return err
 				}
