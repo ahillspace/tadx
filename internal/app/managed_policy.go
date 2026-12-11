@@ -311,18 +311,19 @@ func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return out, policyToolError("policy.samples", "The output directory could not be created.", err)
 	}
-	// A parent component after a symlink must follow the directory traversal
-	// used by MkdirAll. Cleaning the path can select a different directory.
-	root, err := os.OpenRoot(directory)
-	if err != nil {
-		return out, policyToolError("policy.samples", "The output directory could not be opened.", err)
+	// Preserve traversal through symlinks and parent components without
+	// requiring read permission on the directory. A bare Windows drive
+	// such as C: names its current directory only without a separator.
+	bareDrive := filepath.VolumeName(directory) == directory && !filepath.IsAbs(directory)
+	if !bareDrive && !os.IsPathSeparator(directory[len(directory)-1]) {
+		directory += string(filepath.Separator)
 	}
-	defer root.Close()
+	candidatePath := func(name string) string { return directory + name + ".json" }
 	names := []string{"read-only", "read-write-no-admin", "superuser"}
 	// Reject existing targets before writing any candidate, then create exclusively
 	// to preserve the same protection against races.
 	for _, name := range names {
-		if _, err := root.Lstat(name + ".json"); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(candidatePath(name)); !errors.Is(err, os.ErrNotExist) {
 			if err == nil {
 				err = errors.New("candidate already exists")
 			}
@@ -342,7 +343,7 @@ func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string
 		if err != nil {
 			return out, policySampleWriteError(out, err)
 		}
-		file, err := root.OpenFile(name+".json", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		file, err := os.OpenFile(candidatePath(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return out, policySampleWriteError(out, err)
 		}

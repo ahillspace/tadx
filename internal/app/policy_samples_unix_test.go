@@ -15,6 +15,29 @@ import (
 	"github.com/ahillspace/tadx/internal/errs"
 )
 
+func TestPolicySamplesWithoutDirectoryReadPermission(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("drop", 0300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod("drop", 0700); err != nil {
+			t.Error(err)
+		}
+	})
+	r := &runtimeDependencies{}
+	out, err := r.WriteSamples(t.Context(), "drop/")
+	want := []string{"drop/read-only.json", "drop/read-write-no-admin.json", "drop/superuser.json"}
+	if err != nil || out.Status != "created" || !slices.Equal(out.Files, want) {
+		t.Fatalf("output=%+v error=%v", out, err)
+	}
+	for _, path := range want {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestPolicySamplesFollowsDirectoryTraversal(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, dir := range []string{"actual/child", "shadow/out"} {
