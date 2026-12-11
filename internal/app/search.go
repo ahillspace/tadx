@@ -145,7 +145,7 @@ type appBoundedSearchAdapter interface {
 
 type globalSearchSource struct {
 	native    appSearchAdapter
-	lists     appSearchAdapter
+	lists     *completeLiveSearchAdapter
 	dedicated appSearchAdapter
 }
 
@@ -160,7 +160,11 @@ func (s globalSearchSource) Search(ctx context.Context, input searchaction.Input
 	}
 	if strings.TrimSpace(input.Terms) == "" {
 		if completeListSearchSelector(input.Type) {
-			return executeAppSearch(ctx, s.lists, resourceInput, input.Limit)
+			page, err := s.lists.search(ctx, resourceInput, input.Budget)
+			if err != nil {
+				return searchaction.Result{}, err
+			}
+			return searchResult(page, nil), nil
 		}
 		return executeAppSearch(ctx, s.dedicated, resourceInput, budget)
 	}
@@ -562,7 +566,7 @@ func (invalidCompleteListSearchCursor) Error() string {
 }
 func (invalidCompleteListSearchCursor) InvalidSearchCursor() bool { return true }
 
-func (a *completeLiveSearchAdapter) Search(ctx context.Context, input resourcesearch.Input) (resourcesearch.Page, error) {
+func (a *completeLiveSearchAdapter) search(ctx context.Context, input resourcesearch.Input, batchBudget int) (resourcesearch.Page, error) {
 	if a == nil || a.lister == nil || len(input.Types) == 0 || input.Limit < 1 || input.Limit > 100 {
 		return resourcesearch.Page{}, errors.New("complete live search requires configured list services, types, and a bounded limit")
 	}
@@ -580,24 +584,23 @@ func (a *completeLiveSearchAdapter) Search(ctx context.Context, input resourcese
 	}
 	result := resourcesearch.Page{Items: []resourcesearch.Item{}}
 	for state.TypeIndex < len(types) && len(result.Items) < input.Limit {
-		remaining := input.Limit - len(result.Items)
-		sourceLimit := remaining
+		sourceLimit := input.Limit - len(result.Items)
 		if state.SourceCursor != "" {
+			// An active child cursor keeps its page size. The action trims the final batch.
 			sourceLimit = state.SourceLimit
+		} else if batchBudget != 0 {
+			sourceLimit = batchBudget
 		}
 		page, err := a.lister.searchPage(ctx, types[state.TypeIndex], state.SourceCursor, sourceLimit, input)
 		if err != nil {
 			return resourcesearch.Page{}, err
 		}
-		if len(page.Items) > remaining {
+		if len(page.Items) > sourceLimit {
 			return resourcesearch.Page{}, errors.New("complete live search list service exceeded the requested result bound")
 		}
 		result.UnresolvedMoreAvailable = result.UnresolvedMoreAvailable || page.UnresolvedMoreAvailable || (page.MoreAvailable && page.NextCursor == "")
 		result.MoreAvailable = result.UnresolvedMoreAvailable
 		result.Items = append(result.Items, page.Items...)
-		if len(types) == 1 {
-			result.Total = page.Total
-		}
 		result.Warnings = append(result.Warnings, page.Warnings...)
 		if result.Source == "" {
 			result.Source = page.Source
@@ -616,6 +619,11 @@ func (a *completeLiveSearchAdapter) Search(ctx context.Context, input resourcese
 		state.TypeIndex++
 		state.SourceCursor = ""
 		state.SourceLimit = 0
+		// Internal batches may end at a type boundary so the next type starts
+		// with a fresh budget. Standalone pages still fill across types.
+		if batchBudget != 0 {
+			break
+		}
 	}
 	if state.TypeIndex < len(types) {
 		result.NextCursor = encodeCompleteListSearchCursor(state)

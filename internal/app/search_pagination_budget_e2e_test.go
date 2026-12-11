@@ -110,7 +110,7 @@ func pulsePaginationOptions(t *testing.T, nativeCount, definitionCount, definiti
 	return cloudPulseSearchOptions(t, server), calls
 }
 
-type pulsePaginationOutput struct {
+type searchPaginationOutput struct {
 	Items []struct {
 		LUID string `json:"luid"`
 		Type string `json:"type"`
@@ -144,7 +144,7 @@ func TestPulseSearchStopsBeforeUnusedDefinitionSource(t *testing.T) {
 			options, calls := pulsePaginationOptions(t, 130, 0, http.StatusTooManyRequests)
 			var output strings.Builder
 			code := app.Run(t.Context(), []string{"search", "test", "--type", scenario.selector, "--limit", strconv.Itoa(scenario.limit), "--environment", "test", "--json"}, &output, options)
-			var result pulsePaginationOutput
+			var result searchPaginationOutput
 			if err := json.Unmarshal([]byte(output.String()), &result); err != nil {
 				t.Fatal(err)
 			}
@@ -189,7 +189,7 @@ func TestPulseSearchReadsDefinitionPagesOncePerCommand(t *testing.T) {
 			options, calls := pulsePaginationOptions(t, scenario.nativeCount, 1850, 0)
 			var output strings.Builder
 			code := app.Run(t.Context(), []string{"search", "test", "--type", scenario.selector, "--limit", strconv.Itoa(scenario.limit), "--environment", "test", "--json"}, &output, options)
-			var result pulsePaginationOutput
+			var result searchPaginationOutput
 			if err := json.Unmarshal([]byte(output.String()), &result); err != nil {
 				t.Fatal(err)
 			}
@@ -232,7 +232,7 @@ func TestPulseDefinitionSearchRefreshesPagesBetweenCommands(t *testing.T) {
 		if code := app.Run(t.Context(), args, &output, options); code != 0 {
 			t.Fatalf("command %d exit=%d output=%s", generation+1, code, output.String())
 		}
-		var result pulsePaginationOutput
+		var result searchPaginationOutput
 		if err := json.Unmarshal([]byte(output.String()), &result); err != nil {
 			t.Fatal(err)
 		}
@@ -253,7 +253,7 @@ func TestPulseDefinitionSearchReadsAgainAfterFailedCommand(t *testing.T) {
 	if code := app.Run(t.Context(), args, &firstOutput, options); code == 0 {
 		t.Fatal("throttled command succeeded")
 	}
-	var first pulsePaginationOutput
+	var first searchPaginationOutput
 	if err := json.Unmarshal([]byte(firstOutput.String()), &first); err != nil {
 		t.Fatal(err)
 	}
@@ -265,11 +265,93 @@ func TestPulseDefinitionSearchReadsAgainAfterFailedCommand(t *testing.T) {
 	if code := app.Run(t.Context(), args, &secondOutput, options); code != 0 {
 		t.Fatalf("second command retained prior failure: code=%d output=%s", code, secondOutput.String())
 	}
-	var second pulsePaginationOutput
+	var second searchPaginationOutput
 	if err := json.Unmarshal([]byte(secondOutput.String()), &second); err != nil {
 		t.Fatal(err)
 	}
 	if len(second.Items) != 1 || second.Items[0].LUID != "definition-0000" || second.Page.Returned != 1 || second.Page.MoreAvailable || calls.definitions.Load() != 2 {
 		t.Fatalf("second command must fetch successful current result: %+v calls=%d", second, calls.definitions.Load())
+	}
+}
+
+func TestLiveInventorySearchFamilyBudget(t *testing.T) {
+	for _, test := range []struct {
+		groups, limit                 int
+		userCalls                     int32
+		throttle, wantError, wantMore bool
+	}{
+		{groups: 99, limit: 200, userCalls: 2},
+		{groups: 99, limit: 101, userCalls: 1, wantMore: true},
+		{groups: 101, limit: 101, throttle: true, wantMore: true},
+		{groups: 101, limit: 102, userCalls: 1, throttle: true, wantError: true},
+		{groups: 150, limit: 101, throttle: true, wantMore: true},
+	} {
+		t.Run(fmt.Sprintf("%d_groups_limit_%d", test.groups, test.limit), func(t *testing.T) {
+			var calls atomic.Int32
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if diagnosticSignIn(w, r) {
+					return
+				}
+				kind, total := "group", test.groups
+				if strings.HasSuffix(r.URL.Path, "/users") {
+					if calls.Add(1) == 1 {
+						want := strconv.Itoa(min(100, test.limit-test.groups))
+						if got := r.URL.Query().Get("pageSize"); got != want {
+							t.Errorf("first user page size %s, want %s", got, want)
+						}
+					}
+					if test.throttle {
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					kind, total = "user", 101
+				} else if !strings.HasSuffix(r.URL.Path, "/groups") {
+					t.Errorf("unexpected path %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				query := r.URL.Query()
+				page, _ := strconv.Atoi(query.Get("pageNumber"))
+				size, _ := strconv.Atoi(query.Get("pageSize"))
+				if page < 1 || size < 1 || size > 100 {
+					t.Errorf("invalid paging %s", r.URL.RawQuery)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				fmt.Fprintf(w, `<tsResponse><pagination pageNumber="%d" pageSize="%d" totalAvailable="%d"/><%ss>`, page, size, total, kind)
+				for i := (page - 1) * size; i < min(page*size, total); i++ {
+					fmt.Fprintf(w, `<%s id="%s-%03d" name="%s-%03d"/>`, kind, kind, i, kind, i)
+				}
+				fmt.Fprintf(w, `</%ss></tsResponse>`, kind)
+			}))
+			defer server.Close()
+			var output strings.Builder
+			code := app.Run(t.Context(), []string{"search", "--type", "admin", "--limit", strconv.Itoa(test.limit), "--environment", "test", "--json"}, &output, diagnosticOptions(t, server))
+			var result searchPaginationOutput
+			if err := json.Unmarshal([]byte(output.String()), &result); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() != test.userCalls {
+				t.Fatalf("got %d user requests, want %d (exit %d)", calls.Load(), test.userCalls, code)
+			}
+			if test.wantError {
+				if code == 0 || result.Error.UpstreamStatus != 429 || len(result.Items) != 0 {
+					t.Fatalf("expected user list failure: %s", output.String())
+				}
+				return
+			}
+			if code != 0 || len(result.Items) != test.limit || result.Page.MoreAvailable != test.wantMore {
+				t.Fatalf("exit %d, items %d, page %+v, error %+v", code, len(result.Items), result.Page, result.Error)
+			}
+			for i, item := range result.Items {
+				kind, index := "group", i
+				if i >= test.groups {
+					kind, index = "user", i-test.groups
+				}
+				if item.Type != kind || item.LUID != fmt.Sprintf("%s-%03d", kind, index) {
+					t.Fatalf("unexpected item at %d: %+v", i, item)
+				}
+			}
+		})
 	}
 }

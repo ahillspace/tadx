@@ -156,12 +156,12 @@ func TestLiveGlobalSearchRetainsDedicatedRoutesForAdminAndDefinitions(t *testing
 func TestLiveGlobalSearchRetainsListSemanticsForBlankTypedSearch(t *testing.T) {
 	for _, selector := range []string{"workbook", "datasource", "flow", "project", "content", "user", "group", "admin"} {
 		native := &appSearchFake{}
-		lists := &appSearchFake{pages: []resourcesearch.Page{{}}}
+		lists := &completeListPagerFake{pages: []resourcesearch.Page{{NextCursor: "next"}}}
 		dedicated := &appSearchFake{}
-		source := globalSearchSource{native: native, lists: lists, dedicated: dedicated}
+		source := globalSearchSource{native: native, lists: &completeLiveSearchAdapter{lister: lists}, dedicated: dedicated}
 		result, err := searchWithTypes(context.Background(), source, searchaction.Input{Type: selector, Limit: 20})
-		if err != nil || len(result.Items) != 0 || len(native.inputs) != 0 || len(lists.inputs) != 1 || len(dedicated.inputs) != 0 {
-			t.Fatalf("selector=%s result=%+v error=%v native=%d lists=%d dedicated=%d", selector, result, err, len(native.inputs), len(lists.inputs), len(dedicated.inputs))
+		if err != nil || len(result.Items) != 0 || len(native.inputs) != 0 || len(lists.calls) != 1 || len(dedicated.inputs) != 0 {
+			t.Fatalf("selector=%s result=%+v error=%v native=%d lists=%d dedicated=%d", selector, result, err, len(native.inputs), len(lists.calls), len(dedicated.inputs))
 		}
 	}
 }
@@ -169,14 +169,14 @@ func TestLiveGlobalSearchRetainsListSemanticsForBlankTypedSearch(t *testing.T) {
 func TestLiveGlobalSearchRetainsDedicatedListSemanticsForBlankPulseSearch(t *testing.T) {
 	for _, selector := range []string{"definition", "metric", "pulse"} {
 		native := &appSearchFake{}
-		lists := &appSearchFake{}
+		lists := &completeListPagerFake{}
 		dedicated := &appSearchFake{pages: []resourcesearch.Page{{}}}
-		source := globalSearchSource{native: native, lists: lists, dedicated: dedicated}
+		source := globalSearchSource{native: native, lists: &completeLiveSearchAdapter{lister: lists}, dedicated: dedicated}
 		if _, err := searchWithTypes(context.Background(), source, searchaction.Input{Type: selector, Limit: 20}); err != nil {
 			t.Fatalf("selector=%s error=%v", selector, err)
 		}
-		if len(native.inputs) != 0 || len(lists.inputs) != 0 || len(dedicated.inputs) != 1 {
-			t.Fatalf("selector=%s native=%d lists=%d dedicated=%d", selector, len(native.inputs), len(lists.inputs), len(dedicated.inputs))
+		if len(native.inputs) != 0 || len(lists.calls) != 0 || len(dedicated.inputs) != 1 {
+			t.Fatalf("selector=%s native=%d lists=%d dedicated=%d", selector, len(native.inputs), len(lists.calls), len(dedicated.inputs))
 		}
 	}
 }
@@ -190,12 +190,12 @@ func TestCompleteListSearchFamilyContinuationPreservesChildLimitAndPhase(t *test
 	}}
 	adapter := &completeLiveSearchAdapter{lister: pager}
 	input := resourcesearch.Input{Types: []string{"datasource", "flow", "project", "workbook"}, ProjectPath: "Sales/Ops", Owner: "owner-1", Limit: 2}
-	first, err := adapter.Search(context.Background(), input)
+	first, err := adapter.search(context.Background(), input, 0)
 	if err != nil || len(first.Items) != 2 || first.NextCursor == "" || first.Source != "live" {
 		t.Fatalf("first=%+v error=%v", first, err)
 	}
 	input.Cursor = first.NextCursor
-	second, err := adapter.Search(context.Background(), input)
+	second, err := adapter.search(context.Background(), input, 0)
 	if err != nil || len(second.Items) != 2 || second.Items[0].LUID != "flow-2" || second.Items[1].LUID != "project-1" || second.NextCursor == "" || second.Source != "mixed" {
 		t.Fatalf("second=%+v error=%v", second, err)
 	}
