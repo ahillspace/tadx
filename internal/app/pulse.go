@@ -147,10 +147,15 @@ func (c *pulseCommands) ListPulseDefinitions(ctx context.Context, input pulsedef
 			return pulsedefinition.ListOutput{}, capabilitySetupError("pulse.definition.list.cache.setup", "pulse.definition.list", input.Environment, "", "Cache Pulse definition setup failed.", "Verify the selected environment and cache configuration.", err)
 		}
 		input.Environment, input.Site = environment.Alias, environment.SiteContentURL
-		reader := &cachePulseDefinitionListReader{store: c.runtime.cacheStore(environment), environment: environment.Alias, site: environment.SiteContentURL}
+		session, err := c.runtime.cacheStore(environment).OpenResourceRead(ctx, input.Environment, input.Site)
+		if err != nil {
+			return pulsedefinition.ListOutput{}, cacheReadError("pulse.definition.list", input.Environment, input.Site, err)
+		}
+		defer session.Close()
+		reader := &cachePulseListReader{session: session, environment: input.Environment, site: input.Site}
 		output, err := pulsedefinition.List(ctx, reader, input)
 		if err == nil {
-			output.Source = reader.source
+			output.Source = cacheReadSource(reader.source)
 		}
 		return output, err
 	}
@@ -312,10 +317,15 @@ func (c *pulseCommands) ListPulseMetrics(ctx context.Context, input pulsemetric.
 			return pulsemetric.ListOutput{}, capabilitySetupError("pulse.metric.list.cache.setup", "pulse.metric.list", input.Environment, "", "Cache Pulse metric setup failed.", "Verify the selected environment and cache configuration.", err)
 		}
 		input.Environment, input.Site = environment.Alias, environment.SiteContentURL
-		reader := &cachePulseMetricListReader{store: c.runtime.cacheStore(environment), environment: environment.Alias, site: environment.SiteContentURL}
+		session, err := c.runtime.cacheStore(environment).OpenResourceRead(ctx, input.Environment, input.Site)
+		if err != nil {
+			return pulsemetric.ListOutput{}, cacheReadError("pulse.metric.list", input.Environment, input.Site, err)
+		}
+		defer session.Close()
+		reader := &cachePulseListReader{session: session, environment: input.Environment, site: input.Site}
 		output, err := pulsemetric.List(ctx, reader, input)
 		if err == nil {
-			output.Source = reader.source
+			output.Source = cacheReadSource(reader.source)
 		}
 		return output, err
 	}
@@ -915,23 +925,39 @@ func metricGetItem(item tableaupulse.Metric) pulsemetric.Metric {
 	return pulsemetric.Metric{LUID: item.LUID, Name: item.Name, DefinitionLUID: item.DefinitionLUID, SiteLUID: item.SiteLUID, IsDefault: item.IsDefault, DefaultKnown: item.DefaultKnown, Specification: cloneJSONMap(item.Specification), Configuration: append([]byte(nil), item.Configuration...), RequestID: item.TableauRequestID}
 }
 
-type cachePulseDefinitionListReader struct {
-	store       *cache.Store
+type cachePulseListReader struct {
+	session     *cache.ResourceReadSession
 	environment string
 	site        string
-	source      *readsource.Metadata
+	source      cache.ResourceResult
 }
 
-func (r *cachePulseDefinitionListReader) ListDefinitions(ctx context.Context, request pulsedefinition.ListPageRequest) (pulsedefinition.ListPage, error) {
+func (r *cachePulseListReader) readPage(ctx context.Context, query cache.ResourceQuery) (cache.ResourceResult, error) {
+	query.Environment, query.Site = r.environment, r.site
+	page, err := r.session.ReadResources(ctx, query)
+	if err != nil {
+		return cache.ResourceResult{}, err
+	}
+	// Scope metadata is fixed by the snapshot, but freshness is page-local.
+	previous := r.source
+	r.source = page
+	r.source.Entries = nil
+	r.source.Stale = previous.Stale || page.Stale
+	if previous.NewestObserved.After(page.NewestObserved) {
+		r.source.NewestObserved = previous.NewestObserved
+	}
+	return page, nil
+}
+
+func (r *cachePulseListReader) ListDefinitions(ctx context.Context, request pulsedefinition.ListPageRequest) (pulsedefinition.ListPage, error) {
 	offset, err := pulseCacheOffset(request.PageToken)
 	if err != nil {
 		return pulsedefinition.ListPage{}, err
 	}
-	result, err := r.store.ReadResources(ctx, cache.ResourceQuery{Environment: r.environment, Site: r.site, Kind: pulseDefinitionKind, Offset: offset, Limit: request.PageSize})
+	result, err := r.readPage(ctx, cache.ResourceQuery{Kind: pulseDefinitionKind, Offset: offset, Limit: request.PageSize})
 	if err != nil {
 		return pulsedefinition.ListPage{}, cacheReadError("pulse.definition.list", r.environment, r.site, err)
 	}
-	r.source = cacheReadSource(result)
 	items := make([]pulsedefinition.ListDefinition, len(result.Entries))
 	for index, entry := range result.Entries {
 		var item tableaupulse.Definition
@@ -964,23 +990,15 @@ func (r *cachePulseDefinitionGetReader) GetDefinition(ctx context.Context, luid 
 	return definitionGetItem(item)
 }
 
-type cachePulseMetricListReader struct {
-	store       *cache.Store
-	environment string
-	site        string
-	source      *readsource.Metadata
-}
-
-func (r *cachePulseMetricListReader) ListMetrics(ctx context.Context, definitionLUID string, request pulsemetric.ListPageRequest) (pulsemetric.ListPage, error) {
+func (r *cachePulseListReader) ListMetrics(ctx context.Context, definitionLUID string, request pulsemetric.ListPageRequest) (pulsemetric.ListPage, error) {
 	offset, err := pulseCacheOffset(request.PageToken)
 	if err != nil {
 		return pulsemetric.ListPage{}, err
 	}
-	result, err := r.store.ReadResources(ctx, cache.ResourceQuery{Environment: r.environment, Site: r.site, Kind: pulseMetricKind, ProjectPath: definitionLUID, Offset: offset, Limit: request.PageSize})
+	result, err := r.readPage(ctx, cache.ResourceQuery{Kind: pulseMetricKind, ProjectPath: definitionLUID, Offset: offset, Limit: request.PageSize})
 	if err != nil {
 		return pulsemetric.ListPage{}, cacheReadError("pulse.metric.list", r.environment, r.site, err)
 	}
-	r.source = cacheReadSource(result)
 	items := make([]pulsemetric.ListMetric, len(result.Entries))
 	for index, entry := range result.Entries {
 		var item tableaupulse.Metric
