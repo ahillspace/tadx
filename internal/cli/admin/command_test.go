@@ -94,14 +94,20 @@ func (f *fake) RemoveAdminGroupMember(_ context.Context, input groupmember.Input
 func (f *fake) InspectAdminPermission(context.Context, permissioninspect.Input) (permissioninspect.Output, error) {
 	return permissioninspect.Output{}, nil
 }
-func (f *fake) CreateAdminPermission(_ context.Context, in permission.Input, _ bool) (permission.Output, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.permissions = append(f.permissions, in)
-	return permission.Output{}, nil
+func (f *fake) PrepareAdminPermissionCreate(_ context.Context, in permission.Input, _ bool) (cli.RunPermissionCapability, error) {
+	return func(_ context.Context, capability string) (permission.Output, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		item := in
+		item.Capability = capability
+		f.permissions = append(f.permissions, item)
+		return permission.Output{}, nil
+	}, nil
 }
-func (f *fake) DeleteAdminPermission(context.Context, permission.Input, bool) (permission.Output, error) {
-	return permission.Output{}, nil
+func (f *fake) PrepareAdminPermissionDelete(context.Context, permission.Input, bool) (cli.RunPermissionCapability, error) {
+	return func(context.Context, string) (permission.Output, error) {
+		return permission.Output{}, nil
+	}, nil
 }
 
 func deps(f *fake) cli.Dependencies {

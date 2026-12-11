@@ -4,36 +4,80 @@ import (
 	"context"
 
 	permission "github.com/ahillspace/tadx/actions/admin/permission"
+	admincli "github.com/ahillspace/tadx/internal/cli/admin"
 	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/errs"
 	resourceadmin "github.com/ahillspace/tadx/internal/resources/admin"
 	tableauadmin "github.com/ahillspace/tadx/internal/tableau/admin"
 )
 
-func (c *remoteAdminCommands) CreateAdminPermission(ctx context.Context, in permission.Input, preview bool) (permission.Output, error) {
+func (c *remoteAdminCommands) PrepareAdminPermissionCreate(ctx context.Context, in permission.Input, preview bool) (admincli.RunPermissionCapability, error) {
+	const operation = "admin.permission.create"
+	adapter, err := c.preparePermissionTarget(ctx, operation, &in, preview)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, capability string) (permission.Output, error) {
+		item := in
+		item.Capability = capability
+		out, err := permission.Create(ctx, adapter, adapter, item, preview)
+		return out, permissionMutationError(operation, item.Environment, item.Site, err)
+	}, nil
+}
+
+func (c *remoteAdminCommands) PrepareAdminPermissionDelete(ctx context.Context, in permission.Input, preview bool) (admincli.RunPermissionCapability, error) {
+	const operation = "admin.permission.delete"
+	adapter, err := c.preparePermissionTarget(ctx, operation, &in, preview)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, capability string) (permission.Output, error) {
+		item := in
+		item.Capability = capability
+		out, err := permission.Delete(ctx, adapter, adapter, item, preview)
+		return out, permissionMutationError(operation, item.Environment, item.Site, err)
+	}, nil
+}
+
+type adminPermissionMutationAdapter struct {
+	adapter *resourceadmin.Adapter
+	preview *tableauadmin.PermissionSet
+}
+
+func (c *remoteAdminCommands) preparePermissionTarget(ctx context.Context, operation string, in *permission.Input, preview bool) (adminPermissionMutationAdapter, error) {
 	connection, err := c.connect(ctx, in.Environment, true)
 	if err != nil {
-		return permission.Output{}, remoteSetupError("admin.permission.create", in.Environment, in.Site, connection.environment, err)
+		return adminPermissionMutationAdapter{}, remoteSetupError(operation, in.Environment, in.Site, connection.environment, err)
 	}
 	in.Environment, in.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	if in.PrincipalUsername != "" {
-		user, resolveErr := connection.adapter.ResolveUser(ctx, resourceadmin.UserSelector{Username: in.PrincipalUsername})
-		if resolveErr != nil {
-			return permission.Output{}, adminActionError("admin.permission.create", in.Environment, in.Site, resolveErr)
+		user, err := connection.adapter.ResolveUser(ctx, resourceadmin.UserSelector{Username: in.PrincipalUsername})
+		if err != nil {
+			return adminPermissionMutationAdapter{}, adminActionError(operation, in.Environment, in.Site, err)
 		}
 		in.PrincipalLUID, in.PrincipalUsername = user.LUID, ""
 	}
-	adapter := adminPermissionMutationAdapter{connection.adapter}
-	out, err := permission.Create(ctx, adapter, adapter, in, preview)
-	return out, permissionMutationError("admin.permission.create", in.Environment, in.Site, err)
+	adapter := adminPermissionMutationAdapter{adapter: connection.adapter}
+	if preview {
+		set, err := connection.adapter.GetPermissionRule(ctx, permissionMutationRequest(*in))
+		if err != nil {
+			return adminPermissionMutationAdapter{}, permissionMutationError(operation, in.Environment, in.Site, err)
+		}
+		adapter.preview = &set
+	}
+	return adapter, nil
 }
 
-type adminPermissionMutationAdapter struct{ adapter *resourceadmin.Adapter }
-
 func (a adminPermissionMutationAdapter) GetPermission(ctx context.Context, in permission.Input) (permission.Snapshot, error) {
-	set, err := a.adapter.GetPermissionRule(ctx, permissionMutationRequest(in))
-	if err != nil {
-		return permission.Snapshot{}, err
+	var set tableauadmin.PermissionSet
+	if a.preview != nil {
+		set = *a.preview
+	} else {
+		var err error
+		set, err = a.adapter.GetPermissionRule(ctx, permissionMutationRequest(in))
+		if err != nil {
+			return permission.Snapshot{}, err
+		}
 	}
 	mode := permissionRuleMode(set, in.PrincipalType, in.PrincipalLUID, in.Capability)
 	return permission.Snapshot{ResourceKind: set.ResourceKind, ResourceLUID: set.ResourceLUID, Source: set.Source, ParentProjectLUID: set.ParentProjectLUID, Mode: mode}, nil
@@ -44,24 +88,6 @@ func (a adminPermissionMutationAdapter) CreatePermission(ctx context.Context, in
 }
 func permissionMutationRequest(in permission.Input) tableauadmin.PermissionMutationRequest {
 	return tableauadmin.PermissionMutationRequest{PermissionRequest: tableauadmin.PermissionRequest{ResourceKind: in.ResourceKind, ResourceLUID: in.ResourceLUID, DefaultFor: in.DefaultFor}, Rule: tableauadmin.PermissionRule{PrincipalType: in.PrincipalType, PrincipalLUID: in.PrincipalLUID, Capability: in.Capability, Mode: in.Mode}}
-}
-
-func (c *remoteAdminCommands) DeleteAdminPermission(ctx context.Context, in permission.Input, preview bool) (permission.Output, error) {
-	connection, err := c.connect(ctx, in.Environment, true)
-	if err != nil {
-		return permission.Output{}, remoteSetupError("admin.permission.delete", in.Environment, in.Site, connection.environment, err)
-	}
-	in.Environment, in.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	if in.PrincipalUsername != "" {
-		user, resolveErr := connection.adapter.ResolveUser(ctx, resourceadmin.UserSelector{Username: in.PrincipalUsername})
-		if resolveErr != nil {
-			return permission.Output{}, adminActionError("admin.permission.delete", in.Environment, in.Site, resolveErr)
-		}
-		in.PrincipalLUID, in.PrincipalUsername = user.LUID, ""
-	}
-	adapter := adminPermissionMutationAdapter{connection.adapter}
-	out, err := permission.Delete(ctx, adapter, adapter, in, preview)
-	return out, permissionMutationError("admin.permission.delete", in.Environment, in.Site, err)
 }
 
 func permissionMutationError(operation, environment, site string, err error) error {

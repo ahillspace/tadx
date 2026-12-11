@@ -13,11 +13,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// RunPermissionCapability applies one selected capability to a prepared permission target.
+type RunPermissionCapability func(context.Context, string) (permission.Output, error)
+
 type PermissionCreator interface {
-	CreateAdminPermission(context.Context, permission.Input, bool) (permission.Output, error)
+	PrepareAdminPermissionCreate(context.Context, permission.Input, bool) (RunPermissionCapability, error)
 }
 type PermissionDeleter interface {
-	DeleteAdminPermission(context.Context, permission.Input, bool) (permission.Output, error)
+	PrepareAdminPermissionDelete(context.Context, permission.Input, bool) (RunPermissionCapability, error)
 }
 
 func newPermissionCreate(deps Dependencies) *cobra.Command {
@@ -46,11 +49,8 @@ func newPermissionCreate(deps Dependencies) *cobra.Command {
 		}
 		return nil
 	}, func(cmd *cobra.Command) error {
-		return runPermissionCapabilities(cmd.Context(), "admin.permission.create", capabilities, deps.Renderer, func(ctx context.Context, capability string) (permission.Output, error) {
-			item := in
-			item.Capability = capability
-			return deps.PermissionCreator.CreateAdminPermission(ctx, item, preview)
-		})
+		run, err := deps.PermissionCreator.PrepareAdminPermissionCreate(cmd.Context(), in, preview)
+		return runPermissionCapabilities(cmd.Context(), "admin.permission.create", capabilities, deps.Renderer, run, err)
 	})
 	cmd.Flags().StringVar(&in.Environment, "environment", "", "explicit write environment alias")
 	cmd.Flags().StringVar(&in.ResourceKind, "kind", "", "exact resource kind: workbook, datasource, flow, or project")
@@ -93,11 +93,8 @@ func newPermissionDelete(deps Dependencies) *cobra.Command {
 		}
 		return nil
 	}, func(cmd *cobra.Command) error {
-		return runPermissionCapabilities(cmd.Context(), "admin.permission.delete", capabilities, deps.Renderer, func(ctx context.Context, capability string) (permission.Output, error) {
-			item := in
-			item.Capability = capability
-			return deps.PermissionDeleter.DeleteAdminPermission(ctx, item, preview)
-		})
+		run, err := deps.PermissionDeleter.PrepareAdminPermissionDelete(cmd.Context(), in, preview)
+		return runPermissionCapabilities(cmd.Context(), "admin.permission.delete", capabilities, deps.Renderer, run, err)
 	})
 	cmd.Flags().StringVar(&in.Environment, "environment", "", "explicit write environment alias")
 	cmd.Flags().StringVar(&in.ResourceKind, "kind", "", "exact resource kind: workbook, datasource, flow, or project")
@@ -137,7 +134,13 @@ func validatePermissionCapabilities(operation, kind, defaults string, values []s
 	return nil
 }
 
-func runPermissionCapabilities[T any](ctx context.Context, operation string, capabilities []string, renderer Renderer, execute func(context.Context, string) (T, error)) error {
+func runPermissionCapabilities(ctx context.Context, operation string, capabilities []string, renderer Renderer, execute RunPermissionCapability, prepareErr error) error {
+	if prepareErr != nil {
+		// Report a shared prerequisite failure for every selected capability.
+		execute = func(context.Context, string) (permission.Output, error) {
+			return permission.Output{}, prepareErr
+		}
+	}
 	if len(capabilities) == 1 {
 		result, err := execute(ctx, capabilities[0])
 		if err != nil {

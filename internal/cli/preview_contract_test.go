@@ -254,13 +254,17 @@ func (s *previewActionSpy) RemoveAdminGroupMember(_ context.Context, input group
 func (s *previewActionSpy) InspectAdminPermission(_ context.Context, input a_admin_permission_inspect.Input) (a_admin_permission_inspect.Output, error) {
 	panic("unexpected read action")
 }
-func (s *previewActionSpy) CreateAdminPermission(_ context.Context, input permission.Input, preview bool) (permission.Output, error) {
-	s.record(preview)
-	return permission.Output{}, nil
+func (s *previewActionSpy) PrepareAdminPermissionCreate(_ context.Context, input permission.Input, preview bool) (admincli.RunPermissionCapability, error) {
+	return func(context.Context, string) (permission.Output, error) {
+		s.record(preview)
+		return permission.Output{}, nil
+	}, nil
 }
-func (s *previewActionSpy) DeleteAdminPermission(_ context.Context, input permission.Input, preview bool) (permission.Output, error) {
-	s.record(preview)
-	return permission.Output{}, nil
+func (s *previewActionSpy) PrepareAdminPermissionDelete(_ context.Context, input permission.Input, preview bool) (admincli.RunPermissionCapability, error) {
+	return func(context.Context, string) (permission.Output, error) {
+		s.record(preview)
+		return permission.Output{}, nil
+	}, nil
 }
 func (s *previewActionSpy) ListPulseDefinitions(_ context.Context, input pulsedefinition.ListInput) (pulsedefinition.ListOutput, error) {
 	panic("unexpected read action")

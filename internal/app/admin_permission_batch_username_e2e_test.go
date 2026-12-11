@@ -3,6 +3,7 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,8 +12,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/ahillspace/tadx/actions/admin/permission"
 	"github.com/ahillspace/tadx/internal/app"
 )
 
@@ -95,5 +98,103 @@ func TestPermissionCreateBatchFileResolvesUsernamesBeforeWrites(t *testing.T) {
 				t.Fatalf("code=%d signins=%d writes=%d bodies=%v output=%s", code, signins, writes, bodies, output.String())
 			}
 		})
+	}
+}
+
+func TestPermissionCapabilitiesSharePrincipal(t *testing.T) {
+	t.Setenv("PROD_PAT_NAME", "name")
+	t.Setenv("PROD_PAT_SECRET", "secret")
+	for _, verb := range []string{"create", "delete"} {
+		for _, tt := range []struct {
+			name                       string
+			preview, missing, conflict bool
+			wantCode                   int
+			wantReads                  int32
+		}{
+			{name: "preview", preview: true, wantReads: 1},
+			{name: "mixed modes", preview: true, conflict: true, wantCode: 1, wantReads: 1},
+			{name: "unchanged execution", wantReads: 4},
+			{name: "missing username", missing: true, wantCode: 1},
+		} {
+			t.Run(verb+"/"+tt.name, func(t *testing.T) {
+				var lookups, checks, reads atomic.Int32
+				server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.Method + " " + r.URL.Path {
+					case "POST /api/3.29/auth/signin":
+						w.Header().Set("Content-Type", "application/json")
+						io.WriteString(w, `{"credentials":{"token":"token","site":{"id":"site-1"},"user":{"id":"admin"}}}`)
+					case "GET /api/3.29/sites/site-1/users":
+						// A second lookup would bind the same name to a different user.
+						id := lookups.Add(1)
+						fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="1"/><users><user id="u%d" name="alice"/></users></tsResponse>`, r.URL.Query().Get("pageSize"), id)
+					case "GET /api/3.29/sites/site-1/users/u1", "GET /api/3.29/sites/site-1/users/u2":
+						checks.Add(1)
+						fmt.Fprintf(w, `<tsResponse><user id="%s" name="alice"/></tsResponse>`, filepath.Base(r.URL.Path))
+					case "GET /api/3.29/sites/site-1/workbooks/w1/permissions":
+						reads.Add(1)
+						rules := `<capability name="Read" mode="Allow"/>`
+						if tt.conflict {
+							rules += `<capability name="Write" mode="Deny"/>`
+						} else if !tt.preview {
+							if verb == "create" {
+								rules += `<capability name="Write" mode="Allow"/>`
+							} else {
+								rules = ""
+							}
+						}
+						fmt.Fprintf(w, `<tsResponse><permissions><workbook id="w1"/><granteeCapabilities><user id="u1"/><capabilities>%s</capabilities></granteeCapabilities></permissions></tsResponse>`, rules)
+					default:
+						t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusBadRequest)
+					}
+				}))
+				defer server.Close()
+				username := "alice"
+				if tt.missing {
+					username = "missing"
+				}
+				args := []string{"admin", "permission", verb, "--environment", "production", "--kind", "workbook", "--id", "w1", "--principal-type", "user", "--principal-username", username, "--capability", "Read", "--capability", "Write", "--mode", "Allow", "--json"}
+				if tt.preview {
+					args = append(args, "--preview")
+				}
+				var stdout bytes.Buffer
+				opts := withSiteMutationConsent(t, app.Options{ConfigPath: writePhaseOneConfig(t, server.URL), HTTPClient: server.Client()}, !tt.preview)
+				code := app.Run(context.Background(), args, &stdout, opts)
+				var batch struct {
+					Items []struct {
+						Selector, Status string
+						Result           permission.FullResult
+						Error            struct{ ID string }
+					}
+				}
+				if err := json.Unmarshal(stdout.Bytes(), &batch); err != nil || code != tt.wantCode || len(batch.Items) != 2 || lookups.Load() != 1 || checks.Load() != tt.wantReads || reads.Load() != tt.wantReads {
+					t.Fatalf("code=%d lookups=%d checks=%d reads=%d output=%s", code, lookups.Load(), checks.Load(), reads.Load(), stdout.String())
+				}
+				for i, capability := range []string{"Read", "Write"} {
+					item := batch.Items[i]
+					if item.Selector != capability {
+						t.Fatalf("wrong order: %s", stdout.String())
+					}
+					if tt.missing || (tt.conflict && i == 1) {
+						reason := "failed"
+						if tt.conflict {
+							reason = map[string]string{"create": "rule_conflict", "delete": "mode_mismatch"}[verb]
+						}
+						if item.Status != "failed" || item.Error.ID != "admin.permission."+verb+"."+reason {
+							t.Fatalf("missing item error: %s", stdout.String())
+						}
+						continue
+					}
+					plan := item.Result.Plan
+					wantChange := "none"
+					if tt.preview && (verb == "create" && i == 1 || verb == "delete" && i == 0) {
+						wantChange = verb
+					}
+					if item.Status != "succeeded" || plan.Target.PrincipalLUID != "u1" || plan.Target.Capability != capability || plan.Change != wantChange {
+						t.Fatalf("unexpected plan: %s", stdout.String())
+					}
+				}
+			})
+		}
 	}
 }
