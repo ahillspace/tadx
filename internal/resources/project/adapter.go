@@ -57,36 +57,71 @@ type Page struct {
 }
 
 // Adapter isolates project identity rules from actions.
-type Adapter struct{ client Client }
+type Adapter struct {
+	client    Client
+	discovery *resolutionPhase
+}
 
 // NewAdapter creates a project resource adapter.
 func NewAdapter(client Client) *Adapter { return &Adapter{client: client} }
 
-type resolutionPhaseKey struct{}
+// DiscoveryPaths shares one lazy hierarchy across read-only lookups.
+type DiscoveryPaths struct{ *Adapter }
+
+// NewDiscoveryPaths creates a resolver for one discovery invocation.
+// The original adapter continues to load fresh state for each resolution phase.
+func NewDiscoveryPaths(adapter *Adapter) *DiscoveryPaths {
+	if adapter == nil {
+		return &DiscoveryPaths{}
+	}
+	return &DiscoveryPaths{&Adapter{client: adapter.client, discovery: &resolutionPhase{}}}
+}
+
+// ResolveProjectPath looks up a display path for an already selected resource.
+// Keep a missing project from being reported as a missing content item.
+func (d *DiscoveryPaths) ResolveProjectPath(ctx context.Context, luid string) (string, error) {
+	luid = strings.TrimSpace(luid)
+	if luid == "" {
+		return "", errors.New("project path resolution requires authoritative LUIDs")
+	}
+	index, err := d.inventory(ctx)
+	if err != nil {
+		return "", err
+	}
+	return index.resolvePath(luid)
+}
+
+type resolutionPhaseKey struct{ adapter *Adapter }
 type resolutionPhase struct {
-	adapter *Adapter
-	once    sync.Once
-	index   *pathIndex
-	err     error
+	once  sync.Once
+	index *pathIndex
+	err   error
 }
 
 // BeginProjectResolution scopes related lookups to one lazy hierarchy snapshot.
 // Every validation phase, including prewrite revalidation, needs a fresh context.
 func (a *Adapter) BeginProjectResolution(ctx context.Context) context.Context {
-	return context.WithValue(ctx, resolutionPhaseKey{}, &resolutionPhase{adapter: a})
+	return context.WithValue(ctx, resolutionPhaseKey{a}, &resolutionPhase{})
 }
 
 func (a *Adapter) inventory(ctx context.Context) (*pathIndex, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if phase, ok := ctx.Value(resolutionPhaseKey{}).(*resolutionPhase); ok && phase.adapter == a {
-		phase.once.Do(func() {
-			phase.index, phase.err = a.loadHierarchy(ctx)
-		})
-		return phase.index, phase.err
+	phase, _ := ctx.Value(resolutionPhaseKey{a}).(*resolutionPhase)
+	if phase == nil && a != nil {
+		phase = a.discovery
 	}
-	return a.loadHierarchy(ctx)
+	if phase == nil {
+		return a.loadHierarchy(ctx)
+	}
+	phase.once.Do(func() {
+		phase.index, phase.err = a.loadHierarchy(ctx)
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return phase.index, phase.err
 }
 
 // ListProjects returns exactly one validated upstream page.
@@ -196,7 +231,15 @@ func (a *Adapter) ResolveProjectPaths(ctx context.Context, luids []string) (map[
 		return nil, errors.New("project resource adapter is not configured")
 	}
 	if len(luids) == 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return map[string]string{}, nil
+	}
+	for _, id := range luids {
+		if strings.TrimSpace(id) == "" {
+			return nil, errors.New("project path resolution requires authoritative LUIDs")
+		}
 	}
 	index, err := a.inventory(ctx)
 	if err != nil {
@@ -205,9 +248,6 @@ func (a *Adapter) ResolveProjectPaths(ctx context.Context, luids []string) (map[
 	paths := make(map[string]string, len(luids))
 	for _, luid := range luids {
 		luid = strings.TrimSpace(luid)
-		if luid == "" {
-			return nil, errors.New("project path resolution requires authoritative LUIDs")
-		}
 		if _, exists := paths[luid]; exists {
 			continue
 		}
@@ -216,65 +256,6 @@ func (a *Adapter) ResolveProjectPaths(ctx context.Context, luids []string) (map[
 			return nil, pathErr
 		}
 		paths[luid] = path
-	}
-	return paths, nil
-}
-
-// DiscoveryPaths is a lazy immutable hierarchy for one discovery invocation.
-// Create a fresh instance per invocation; mutation resolution never uses it.
-type DiscoveryPaths struct {
-	adapter    *Adapter
-	once       sync.Once
-	paths      map[string]string
-	pathErrors map[string]error
-	err        error
-}
-
-func NewDiscoveryPaths(adapter *Adapter) *DiscoveryPaths { return &DiscoveryPaths{adapter: adapter} }
-
-func (r *DiscoveryPaths) ResolveProjectPaths(ctx context.Context, luids []string) (map[string]string, error) {
-	if r == nil || r.adapter == nil {
-		return nil, errors.New("discovery project resolver is not configured")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(luids) == 0 {
-		return map[string]string{}, nil
-	}
-	for _, id := range luids {
-		if strings.TrimSpace(id) == "" {
-			return nil, errors.New("project path resolution requires authoritative LUIDs")
-		}
-	}
-	r.once.Do(func() {
-		index, err := r.adapter.loadHierarchy(ctx)
-		if err != nil {
-			r.err = err
-			return
-		}
-		r.pathErrors = make(map[string]error)
-		for id := range index.byID {
-			if _, err := index.resolvePath(id); err != nil {
-				r.pathErrors[id] = err
-			}
-		}
-		r.paths = index.paths
-	})
-	if r.err != nil {
-		return nil, r.err
-	}
-	paths := make(map[string]string, len(luids))
-	for _, id := range luids {
-		id = strings.TrimSpace(id)
-		if err := r.pathErrors[id]; err != nil {
-			return nil, err
-		}
-		path, ok := r.paths[id]
-		if !ok {
-			return nil, fmt.Errorf("project %q references a missing parent", id)
-		}
-		paths[id] = path
 	}
 	return paths, nil
 }

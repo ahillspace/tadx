@@ -31,7 +31,6 @@ type commandRuntime struct {
 	transports        map[string]*serverTransport
 	clients           map[clientKey]tableauClients
 	workspaces        map[workspaceKey]workspaceResult
-	discovery         map[clientKey]*commandDiscoveryPaths
 }
 
 type serverTransport struct {
@@ -45,12 +44,13 @@ type clientKey struct {
 	transport *tableau.Transport
 }
 type tableauClients struct {
-	metadataAssets *metadataassets.Client
-	workbooks      *tableauworkbook.Client
-	datasources    *tableaudatasource.Client
-	projects       *tableauproject.Client
-	flows          *tableauflow.RESTClient
-	metadata       *tableaumetadata.Client
+	projectDiscovery *resourceproject.DiscoveryPaths
+	metadataAssets   *metadataassets.Client
+	workbooks        *tableauworkbook.Client
+	datasources      *tableaudatasource.Client
+	projects         *tableauproject.Client
+	flows            *tableauflow.RESTClient
+	metadata         *tableaumetadata.Client
 }
 type workspaceKey struct{ selector, environmentAlias string }
 type workspaceResult struct {
@@ -58,18 +58,12 @@ type workspaceResult struct {
 	err    error
 }
 
+// Pull and recovery commands share display paths but validate selectors against fresh state.
 type commandDiscoveryPaths struct {
-	paths *resourceproject.DiscoveryPaths
+	*resourceproject.DiscoveryPaths
 	fresh *resourceproject.Adapter
 }
 
-func (p *commandDiscoveryPaths) ResolveProjectPath(ctx context.Context, luid string) (string, error) {
-	paths, err := p.paths.ResolveProjectPaths(ctx, []string{luid})
-	return paths[luid], err
-}
-func (p *commandDiscoveryPaths) ResolveProjectPaths(ctx context.Context, luids []string) (map[string]string, error) {
-	return p.paths.ResolveProjectPaths(ctx, luids)
-}
 func (p *commandDiscoveryPaths) ValidateProjectPath(ctx context.Context, path string) error {
 	return p.fresh.ValidateProjectPath(ctx, path)
 }
@@ -79,17 +73,7 @@ func (p *commandDiscoveryPaths) ResolveProjectSelectorPath(ctx context.Context, 
 
 func (r *runtimeDependencies) discoveryPaths(connection authenticatedTableau) *commandDiscoveryPaths {
 	clients := r.clients(connection)
-	r.command.mu.Lock()
-	defer r.command.mu.Unlock()
-	if r.command.discovery == nil {
-		r.command.discovery = make(map[clientKey]*commandDiscoveryPaths)
-	}
-	key := clientKey{connection.session, connection.transport}
-	if r.command.discovery[key] == nil {
-		fresh := resourceproject.NewAdapter(clients.projects)
-		r.command.discovery[key] = &commandDiscoveryPaths{paths: resourceproject.NewDiscoveryPaths(fresh), fresh: fresh}
-	}
-	return r.command.discovery[key]
+	return &commandDiscoveryPaths{DiscoveryPaths: clients.projectDiscovery, fresh: resourceproject.NewAdapter(clients.projects)}
 }
 
 func (r *runtimeDependencies) configuration() (config.Config, error) {
@@ -172,6 +156,7 @@ func (r *runtimeDependencies) clients(connection authenticatedTableau) tableauCl
 		flows:          tableauflow.NewClient(transport, session, server),
 		metadata:       tableaumetadata.NewClient(transport, session, server),
 	}
+	result.projectDiscovery = resourceproject.NewDiscoveryPaths(resourceproject.NewAdapter(result.projects))
 	r.command.clients[key] = result
 	return result
 }
@@ -203,7 +188,6 @@ func (r *runtimeDependencies) Close() error {
 	r.command.mu.Lock()
 	sessions := r.command.sessions
 	r.command.clients, r.command.transports, r.command.workspaces = nil, nil, nil
-	r.command.discovery = nil
 	r.command.mu.Unlock()
 	return sessions.Close()
 }

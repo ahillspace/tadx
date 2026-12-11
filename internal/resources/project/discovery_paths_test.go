@@ -2,6 +2,7 @@ package project_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -64,9 +65,15 @@ func TestDiscoveryHierarchyIsLazyImmutableAndNeverChangesLiveResolution(t *testi
 	if _, err := discovery.ResolveProjectPaths(ctx, nil); err != nil || client.calls != 0 {
 		t.Fatalf("empty selection fetched hierarchy: calls=%d err=%v", client.calls, err)
 	}
+	if _, err := discovery.ResolveProjectPath(ctx, "  "); err == nil || client.calls != 0 {
+		t.Fatalf("blank ID fetched hierarchy: calls=%d err=%v", client.calls, err)
+	}
 	paths, err := discovery.ResolveProjectPaths(ctx, []string{"child"})
 	if err != nil || paths["child"] != "Original/Orders" || client.calls != 1 {
 		t.Fatalf("initial paths=%v calls=%d err=%v", paths, client.calls, err)
+	}
+	if path, err := discovery.ResolveProjectPath(ctx, " child "); err != nil || path != "Original/Orders" {
+		t.Fatalf("padded ID path=%q err=%v", path, err)
 	}
 	paths["child"] = "caller mutation"
 	client.root = "Fresh"
@@ -85,5 +92,39 @@ func TestDiscoveryHierarchyIsLazyImmutableAndNeverChangesLiveResolution(t *testi
 	}
 	if _, err = discovery.ResolveProjectPaths(ctx, []string{"unrelated"}); err == nil {
 		t.Fatal("requested invalid hierarchy was accepted")
+	}
+	phase := discovery.BeginProjectResolution(ctx)
+	path, err := discovery.ResolveProjectPath(phase, "child")
+	if err != nil || path != "Fresh/Orders" || client.calls != 4 {
+		t.Fatalf("explicit phase reused discovery: path=%q calls=%d err=%v", path, client.calls, err)
+	}
+}
+
+func TestDiscoverySelectorsSharePathsAndRespectCancellation(t *testing.T) {
+	client := &projectClient{pages: map[int]tableauproject.Page{1: {
+		Number: 1, Size: 1000, Total: 2,
+		Items: []tableauproject.Project{{LUID: "import", Name: "(imported)"}, {LUID: "real", Name: "Imported"}},
+	}}}
+	discovery := project.NewDiscoveryPaths(project.NewAdapter(client))
+	ctx := t.Context()
+	path, err := discovery.ResolveProjectSelectorPath(ctx, "Imported")
+	if err != nil || path != "Imported" {
+		t.Fatalf("selector path=%q error=%v", path, err)
+	}
+	if err := discovery.ValidateProjectPath(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	item, err := discovery.ResolveProject(ctx, identity.Selector{ProjectPath: path})
+	if err != nil || item.LUID != "real" {
+		t.Fatalf("project=%v error=%v", item, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := discovery.ResolveProjectPath(canceled, "real"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled path lookup error=%v", err)
+	}
+	paths, err := discovery.ResolveProjectPaths(ctx, []string{"real", "import"})
+	if err != nil || paths["real"] != "Imported" || paths["import"] != "(imported)" || len(client.calls) != 1 {
+		t.Fatalf("paths=%v reads=%d error=%v", paths, len(client.calls), err)
 	}
 }

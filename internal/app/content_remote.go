@@ -211,12 +211,13 @@ func (c *remoteContentCommands) InspectProject(ctx context.Context, input projec
 		}
 		return output, err
 	}
-	connection, err := c.connect(ctx, input.Environment, false)
+	connection, err := c.runtime.tableauConnection(ctx, input.Environment, false)
 	if err != nil {
 		return projectops.InspectOutput{}, remoteSetupError("project.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := projectops.NewInspect(projectGetResolver{connection.projects}).Execute(ctx, input)
+	clients := c.runtime.clients(connection)
+	output, err := projectops.NewInspect(projectGetResolver{clients.projectDiscovery}).Execute(ctx, input)
 	if err != nil {
 		return output, err
 	}
@@ -377,12 +378,14 @@ func (c *remoteContentCommands) InspectFlow(ctx context.Context, input flowops.I
 		}
 		return output, err
 	}
-	connection, err := c.connect(ctx, input.Environment, false)
+	connection, err := c.runtime.tableauConnection(ctx, input.Environment, false)
 	if err != nil {
 		return flowops.InspectOutput{}, remoteSetupError("flow.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := flowops.Inspect(ctx, resourceflow.InspectResolver{Adapter: connection.flows}, input)
+	clients := c.runtime.clients(connection)
+	adapter := resourceflow.NewAdapter(clients.flows, clients.projectDiscovery)
+	output, err := flowops.Inspect(ctx, resourceflow.InspectResolver{Adapter: adapter}, input)
 	if err != nil {
 		return output, err
 	}
@@ -590,7 +593,9 @@ func projectListItem(item resourceproject.Project) projectops.ListProject {
 	return projectops.ListProject{LUID: item.LUID, Name: item.Name, ParentLUID: item.ParentLUID, Description: item.Description, OwnerLUID: item.OwnerLUID, TopLevel: item.TopLevel, ContentPermissions: item.ContentPermissions, ControllingPermissionsProjectID: item.ControllingPermissionsProjectID, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, ProjectCount: item.ProjectCount, WorkbookCount: item.WorkbookCount, ViewCount: item.ViewCount, DatasourceCount: item.DatasourceCount}
 }
 
-type projectGetResolver struct{ adapter *resourceproject.Adapter }
+type projectGetResolver struct {
+	adapter *resourceproject.DiscoveryPaths
+}
 
 func (r projectGetResolver) ResolveProject(ctx context.Context, selector identity.Selector) (projectops.InspectProject, error) {
 	item, err := r.adapter.ResolveProject(ctx, selector)

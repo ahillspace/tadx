@@ -135,12 +135,13 @@ func (c *remoteContentCommands) InspectWorkbook(ctx context.Context, input workb
 		}
 		return output, err
 	}
-	connection, err := c.connect(ctx, input.Environment, false)
+	connection, err := c.runtime.tableauConnection(ctx, input.Environment, false)
 	if err != nil {
 		return workbookops.InspectOutput{}, remoteSetupError("workbook.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := workbookops.Inspect(ctx, connection.workbooks, input)
+	clients := c.runtime.clients(connection)
+	output, err := workbookops.Inspect(ctx, resourceworkbook.NewAdapterWithProjectResolver(clients.workbooks, clients.projectDiscovery), input)
 	if err != nil {
 		return output, err
 	}
@@ -150,7 +151,7 @@ func (c *remoteContentCommands) InspectWorkbook(ctx context.Context, input workb
 	if encodeErr == nil {
 		writeThrough(c.cacheStore(input.Environment), []cache.ResourceEntry{entry})
 	}
-	details, metadataErr := connection.metadataAssets.WorkbookDatasources(ctx, output.Workbook.LUID)
+	details, metadataErr := clients.metadataAssets.WorkbookDatasources(ctx, output.Workbook.LUID)
 	return workbookops.ApplyInspectMetadata(output, details, metadataErr)
 }
 

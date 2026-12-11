@@ -156,16 +156,17 @@ func (c *remoteContentCommands) InspectDatasource(ctx context.Context, input dat
 		}
 		return output, err
 	}
-	connection, err := c.connect(ctx, input.Environment, false)
+	connection, err := c.runtime.tableauConnection(ctx, input.Environment, false)
 	if err != nil {
 		return datasourceops.InspectOutput{}, remoteSetupError("datasource.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := datasourceops.Inspect(ctx, connection.datasources, input)
+	clients := c.runtime.clients(connection)
+	output, err := datasourceops.Inspect(ctx, resourcedatasource.NewAdapterWithProjectResolver(clients.datasources, clients.projectDiscovery), input)
 	if err != nil {
 		return output, err
 	}
-	upstream, upstreamErr := connection.metadataAssets.DatasourceUpstream(ctx, output.Datasource.LUID)
+	upstream, upstreamErr := clients.metadataAssets.DatasourceUpstream(ctx, output.Datasource.LUID)
 	if upstreamErr != nil {
 		// A Metadata API permission/license failure does not erase the REST result.
 		output.Datasource.Upstream = &datasourceops.Upstream{Status: "unavailable", Help: commandhint.Environment(input.Environment, "catalog", "audit", "--type", "datasource", "--id", output.Datasource.LUID)}
