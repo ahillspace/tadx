@@ -312,3 +312,35 @@ func TestInspectPublicationOperationPreservesNewerRevision(t *testing.T) {
 		t.Fatalf("stale inspection changed the operation: %#v warnings=%v err=%v", saved, warnings, err)
 	}
 }
+
+func TestResolveReceiptItemRequiresExactSynchronousFlowSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*jobmonitor.Receipt)
+	}{
+		{"missing ID", func(r *jobmonitor.Receipt) { r.Observation.ResourceID = "" }},
+		{"missing project", func(r *jobmonitor.Receipt) { r.ProjectID = "" }},
+		{"missing name", func(r *jobmonitor.Receipt) { r.Name = "" }},
+		{"unknown outcome", func(r *jobmonitor.Receipt) { r.Observation.Status = "unknown" }},
+		{"job", func(r *jobmonitor.Receipt) { r.Observation.ID = "job-1" }},
+		{"mismatch", func(r *jobmonitor.Receipt) { r.Verification = "destination_mismatch" }},
+		{"workbook", func(r *jobmonitor.Receipt) { r.Operation = "workbook.publish" }},
+		{"datasource", func(r *jobmonitor.Receipt) { r.Operation = "datasource.publish" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := jobmonitor.Receipt{
+				Operation: "flow.publish", Name: "Native", ProjectID: "project-1",
+				Observation: value.JobStatus{Status: "succeeded", ResourceID: "created-1"},
+			}
+			tc.change(&receipt)
+			runtime := &runtimeDependencies{configPath: filepath.Join(t.TempDir(), "missing.yml")}
+			item := jobactions.OperationItem{ResourceID: receipt.Observation.ResourceID}
+			for range 2 {
+				item, receipt, _ = runtime.resolveReceiptItem(t.Context(), item, receipt, nil, nil)
+				if item.Verification == "confirmed" || receipt.Verification == "confirmed" {
+					t.Fatalf("unexpected local confirmation: %#v", item)
+				}
+			}
+		})
+	}
+}

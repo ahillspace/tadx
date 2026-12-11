@@ -290,8 +290,16 @@ func (r *runtimeDependencies) resolveReceiptItem(ctx context.Context, item jobac
 	if receipt.Observation.Status != "succeeded" {
 		return item, receipt, warnings
 	}
+	confirmSynchronousFlow(&receipt)
 	item.Verification = receipt.Verification
 	if receipt.Verification == "confirmed" || (item.ResourceID != "" && (receipt.Name == "" || receipt.ProjectID == "")) {
+		return item, receipt, warnings
+	}
+	if receipt.Operation == "flow.publish" {
+		if receipt.Verification == "" {
+			item.Verification, receipt.Verification = "destination_unavailable", "destination_unavailable"
+		}
+		warnings = append(warnings, fmt.Sprintf("destination for receipt %q could not be confirmed from the saved flow publication", item.ReceiptPath))
 		return item, receipt, warnings
 	}
 	connection, err := r.receiptConnection(ctx, receipt, connections)
@@ -382,9 +390,6 @@ func (r *runtimeDependencies) resolveReceiptDestination(ctx context.Context, rec
 		}
 		return matches[0].LUID, matches[0].Name, matches[0].ProjectLUID, nil
 	default:
-		if receipt.Observation.ResourceID != "" {
-			return receipt.Observation.ResourceID, receipt.Name, receipt.ProjectID, nil
-		}
 		return "", receipt.Name, receipt.ProjectID, fmt.Errorf("destination resolution is unsupported for operation %q", receipt.Operation)
 	}
 }
