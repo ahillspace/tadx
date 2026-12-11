@@ -394,11 +394,11 @@ func inventoryResourceEntry(scope tableaucache.Scope, row []any, projects map[st
 		}
 		payload["luid"], payload["name"], payload["project_luid"], payload["project_name"], payload["project_path"], payload["owner_luid"], payload["updated_at"] = id, name, projectID, project.name, project.path, ownerID, updatedAt
 	case tableaucache.ScopeFlows:
-		values, err := texts(2, 3, 4, 5)
+		values, err := texts(2, 3)
 		if err != nil {
 			return corecache.ResourceEntry{}, err
 		}
-		projectID, ownerID, fileType, updatedAt := values[0], values[1], values[2], values[3]
+		projectID, ownerID := values[0], values[1]
 		project, ok := projects[projectID]
 		if !ok || project.path == "" {
 			return corecache.ResourceEntry{}, fmt.Errorf("flow %q references unknown project %q", id, projectID)
@@ -409,7 +409,7 @@ func inventoryResourceEntry(scope tableaucache.Scope, row []any, projects map[st
 		if err != nil {
 			return corecache.ResourceEntry{}, err
 		}
-		payload["luid"], payload["name"], payload["project_luid"], payload["project_name"], payload["project_path"], payload["owner_luid"], payload["file_type"], payload["updated_at"] = id, name, projectID, project.name, project.path, ownerID, fileType, updatedAt
+		payload["project_name"], payload["project_path"] = project.name, project.path
 	case tableaucache.ScopeProjects:
 		values, err := texts(2, 3, 4)
 		if err != nil {
