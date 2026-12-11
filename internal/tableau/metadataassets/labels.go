@@ -215,12 +215,18 @@ func (c *Client) UpdateLabel(ctx context.Context, id string, u LabelUpdate) (val
 	}
 	return v, nil
 }
-func (c *Client) DeleteLabel(ctx context.Context, id string) error {
-	if e := exact(id); e != nil {
-		return e
+func (c *Client) DeleteLabel(ctx context.Context, id string) (string, error) {
+	return c.deleteLabelResource(ctx, "labels", id, "content.label.delete")
+}
+
+func (c *Client) deleteLabelResource(ctx context.Context, collection, id, op string) (string, error) {
+	if err := exact(id); err != nil {
+		return "not_attempted", err
 	}
-	_, e := c.rest(ctx, http.MethodDelete, []string{"labels", id}, nil, nil, "content.label.delete")
-	return e
+	if _, err := c.rest(ctx, http.MethodDelete, []string{collection, id}, nil, nil, op); err != nil {
+		return tableau.MutationFailureStatus(err), err
+	}
+	return "succeeded", nil
 }
 
 type vocabXML struct {
@@ -358,15 +364,11 @@ func (c *Client) SetLabelValue(ctx context.Context, oldName string, v value.Labe
 	}
 	return got, nil
 }
-func (c *Client) DeleteLabelValue(ctx context.Context, name string) error {
+func (c *Client) DeleteLabelValue(ctx context.Context, name string) (string, error) {
 	if err := c.authorize("admin.label.value.delete"); err != nil {
-		return err
+		return "not_attempted", err
 	}
-	if e := exact(name); e != nil {
-		return e
-	}
-	_, e := c.rest(ctx, http.MethodDelete, []string{"labelValues", name}, nil, nil, "admin.label.value.delete")
-	return e
+	return c.deleteLabelResource(ctx, "labelValues", name, "admin.label.value.delete")
 }
 func (c *Client) ListLabelCategories(ctx context.Context) ([]value.LabelCategory, error) {
 	if err := c.authorize("admin.label.category.list"); err != nil {
@@ -467,13 +469,9 @@ func (c *Client) UpdateLabelCategory(ctx context.Context, old string, v value.La
 	}
 	return c.categoryWrite(ctx, old, v)
 }
-func (c *Client) DeleteLabelCategory(ctx context.Context, name string) error {
+func (c *Client) DeleteLabelCategory(ctx context.Context, name string) (string, error) {
 	if err := c.authorize("admin.label.category.delete"); err != nil {
-		return err
+		return "not_attempted", err
 	}
-	if e := exact(name); e != nil {
-		return e
-	}
-	_, e := c.rest(ctx, http.MethodDelete, []string{"labelCategories", name}, nil, nil, "admin.label.category.delete")
-	return e
+	return c.deleteLabelResource(ctx, "labelCategories", name, "admin.label.category.delete")
 }

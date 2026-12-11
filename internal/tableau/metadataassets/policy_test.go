@@ -23,7 +23,7 @@ func TestManagedVocabularyDenialPrecedesHTTP(t *testing.T) {
 			_, err := c.SetLabelValue(t.Context(), "Warning", value.LabelValue{Name: "Warning", Category: "Custom"})
 			return err
 		},
-		func() error { return c.DeleteLabelValue(t.Context(), "Warning") },
+		func() error { _, err := c.DeleteLabelValue(t.Context(), "Warning"); return err },
 		func() error {
 			_, err := c.CreateLabelCategory(t.Context(), value.LabelCategory{Name: "Custom"})
 			return err
@@ -32,7 +32,7 @@ func TestManagedVocabularyDenialPrecedesHTTP(t *testing.T) {
 			_, err := c.UpdateLabelCategory(t.Context(), "Custom", value.LabelCategory{Name: "Custom"})
 			return err
 		},
-		func() error { return c.DeleteLabelCategory(t.Context(), "Custom") },
+		func() error { _, err := c.DeleteLabelCategory(t.Context(), "Custom"); return err },
 	} {
 		if err := call(); !errors.Is(err, denied) {
 			t.Fatalf("error=%v", err)
