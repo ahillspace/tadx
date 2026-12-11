@@ -569,6 +569,10 @@ func (a *Adapter) scanWorkbooks(ctx context.Context, request tableauworkbook.Lis
 	if a == nil || a.client == nil {
 		return errors.New("workbook resource adapter is not configured")
 	}
+	// Tableau cannot filter these names. Both callers compare names locally.
+	if strings.ContainsAny(request.Name, "&,") {
+		request.Name = ""
+	}
 	seen := 0
 	expectedTotal, expectedSize := -1, -1
 	for number := 1; number <= 1000; number++ {
