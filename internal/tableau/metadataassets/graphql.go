@@ -298,7 +298,10 @@ func (c *Client) discover(ctx context.Context, q Query, kind string) (*graphPage
 		return nil, tableau.Response{}, errors.New("invalid discovery type")
 	}
 	args := `(filter:$filter,first:$first,after:$after,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS)`
-	selection := `{totalCount pageInfo{hasNextPage endCursor} nodes{` + fields + " " + graphTagFields + `}}`
+	if !q.OmitTags {
+		fields += " " + graphTagFields
+	}
+	selection := `{totalCount pageInfo{hasNextPage endCursor} nodes{` + fields + `}}`
 	decl := `$filter:` + filterType + `,$first:Int!,$after:String`
 	body := `items:` + connection + args + selection
 	if q.ParentLUID != "" {

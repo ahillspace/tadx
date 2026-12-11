@@ -24,6 +24,7 @@ func CanonicalContentType(s string) string {
 type MetadataQuery struct {
 	LUID, MetadataID, Name, Text, ParentLUID, Cursor string
 	Limit                                            int
+	OmitTags                                         bool
 }
 
 type MetadataUpdate struct{ Description, ContactLUID *string }

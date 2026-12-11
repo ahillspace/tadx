@@ -153,7 +153,7 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 			if kind == "column" {
 				size = min(100, columnScanLimit-scanned)
 			}
-			query := value.MetadataQuery{Text: in.Query, Limit: size, Cursor: cursor}
+			query := value.MetadataQuery{Text: in.Query, Limit: size, Cursor: cursor, OmitTags: true}
 			page := value.MetadataPage[Item]{}
 			var err error
 			switch kind {
