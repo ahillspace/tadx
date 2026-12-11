@@ -15,7 +15,7 @@ import (
 func TestEnvironmentUpdateRejectsCredentialTargetChange(t *testing.T) {
 	t.Parallel()
 	path := credentialEnvironmentConfig(t)
-	store := configProfileStore{path: &path}
+	store := configProfileStore{runtime: &runtimeDependencies{configPath: path}}
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestEnvironmentUpdateRejectsCredentialTargetChange(t *testing.T) {
 func TestEnvironmentRemoveRejectsStoredCredential(t *testing.T) {
 	t.Parallel()
 	path := credentialEnvironmentConfig(t)
-	store := configProfileStore{path: &path}
+	store := configProfileStore{runtime: &runtimeDependencies{configPath: path}}
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -79,12 +79,12 @@ func TestEnvironmentGetAndListPreserveEffectiveAndStoredDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
-	store := configProfileStore{path: &path}
+	store := configProfileStore{runtime: &runtimeDependencies{configPath: path}}
 	got, err := store.Get(t.Context(), "dev")
 	if err != nil {
 		t.Fatalf("Get() error = %v", err)
 	}
-	listed, err := store.List(t.Context())
+	listed, _, err := store.List(t.Context(), 0, 1)
 	if err != nil {
 		t.Fatalf("List() error = %v", err)
 	}

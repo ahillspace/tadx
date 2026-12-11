@@ -89,11 +89,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	defer func() {
 		var metadata map[string]any
 		if capture.value != nil && !capture.renderError && capture.operation != "last" {
-			if configuration, err := config.Load(runtime.configPath); err == nil {
-				warnings := configuration.ConfigurationWarnings()
-				metadata = configurationMetadata(warnings, renderOptions.Full, hintConfigPath(renderOptions))
-				capture.metadata = configurationMetadata(warnings, true, hintConfigPath(renderOptions))
-			}
+			metadata = capture.configurationMetadata(renderOptions.Full, hintConfigPath(renderOptions))
 		}
 		if options.publicationResult != nil && capture.value != nil {
 			if err := options.publicationResult(capture.value, capture.renderError, exitCode); err != nil {
@@ -283,7 +279,20 @@ func (r writerRenderer) Render(value any) error {
 	return output.RenderWithOptions(r.writer, value, output.Options{Full: full, JSON: jsonOutput, ConfigPath: configPath, SavedResult: r.saved, Metadata: r.metadata})
 }
 
-func configurationMetadata(warnings []config.EntryWarning, full bool, configPath string) map[string]any {
+func (c *lastCapture) configurationMetadata(full bool, configPath string) map[string]any {
+	var configuration config.Config
+	var err error
+	// Reads describe the invocation snapshot. Local writes may have repaired
+	// settings since setup, so their warnings must reflect the installed file.
+	if operation, ok := capability.Lookup(c.operation); ok && !operation.LocalWrite {
+		configuration, err = c.runtime.configuration()
+	} else {
+		configuration, err = config.Load(c.runtime.configPath)
+	}
+	if err != nil {
+		return nil
+	}
+	warnings := configuration.ConfigurationWarnings()
 	if len(warnings) == 0 {
 		return nil
 	}
@@ -296,11 +305,11 @@ func configurationMetadata(warnings []config.EntryWarning, full bool, configPath
 		details[index] = warning
 		compact[index] = warning.Summary
 	}
-	metadata := map[string]any{"warnings": compact}
+	c.metadata = map[string]any{"warnings": compact, "configuration_warnings": details}
 	if full {
-		metadata["configuration_warnings"] = details
+		return c.metadata
 	}
-	return metadata
+	return map[string]any{"warnings": compact}
 }
 
 func hintConfigPath(options *cli.RenderOptions) string {

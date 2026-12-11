@@ -15,7 +15,7 @@ import (
 )
 
 func newEnvironmentDependencies(runtime *runtimeDependencies) *envcli.Dependencies {
-	store := configProfileStore{path: &runtime.configPath}
+	store := configProfileStore{runtime: runtime}
 	return &envcli.Dependencies{
 		Lister: profile.NewList(store).Execute, Getter: profile.NewGet(store).Execute, Adder: profile.NewAdd(store).Execute,
 		Updater: profile.NewUpdate(store).Execute, Remover: profile.NewRemove(store).Execute, DefaultSetter: profile.NewSetDefault(store).Execute,
@@ -25,15 +25,15 @@ func newEnvironmentDependencies(runtime *runtimeDependencies) *envcli.Dependenci
 }
 
 type configProfileStore struct {
-	path    *string
+	runtime *runtimeDependencies
 	preview bool
 }
 
 func (s configProfileStore) updateConfig(createIfMissing bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
 	if s.preview {
-		return config.PreviewUpdate(*s.path, createIfMissing, mutate)
+		return config.PreviewUpdate(s.runtime.configPath, createIfMissing, mutate)
 	}
-	return config.Update(*s.path, createIfMissing, mutate)
+	return config.Update(s.runtime.configPath, createIfMissing, mutate)
 }
 
 func (s configProfileStore) PreviewAdd(ctx context.Context, input profile.AddProfile) (profile.AddProfile, error) {
@@ -53,12 +53,15 @@ func (s configProfileStore) PreviewSetDefault(ctx context.Context, alias string)
 	return s.SetDefault(ctx, alias)
 }
 
-func (s configProfileStore) List(_ context.Context) ([]profile.Profile, error) {
-	configuration, err := config.Load(*s.path)
+func (s configProfileStore) List(_ context.Context, offset, limit int) ([]profile.Profile, int, error) {
+	configuration, err := s.runtime.configuration()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	aliases := configuration.EnvironmentAliases()
+	total := len(aliases)
+	start := min(offset, total)
+	aliases = aliases[start : start+min(limit, total-start)]
 	profiles := make([]profile.Profile, 0, len(aliases))
 	for _, alias := range aliases {
 		if invalid, ok := configuration.InvalidEnvironments[alias]; ok {
@@ -67,15 +70,15 @@ func (s configProfileStore) List(_ context.Context) ([]profile.Profile, error) {
 		}
 		environment, resolveErr := configuration.ResolveEnvironment(alias)
 		if resolveErr != nil {
-			return nil, resolveErr
+			return nil, 0, resolveErr
 		}
 		profiles = append(profiles, profileFromConfig(configuration, environment))
 	}
-	return profiles, nil
+	return profiles, total, nil
 }
 
 func (s configProfileStore) Get(_ context.Context, alias string) (profile.Profile, error) {
-	configuration, err := config.Load(*s.path)
+	configuration, err := s.runtime.configuration()
 	if err != nil {
 		return profile.Profile{}, err
 	}
@@ -239,7 +242,7 @@ func invalidProfile(configuration config.Config, alias string, invalid config.In
 		fields = append(fields, violation.Field)
 	}
 	slices.Sort(fields)
-	return profile.Profile{Alias: alias, Default: alias == configuration.DefaultEnvironment, Status: "invalid", Violations: slices.Compact(fields)}
+	return profile.Profile{Alias: alias, Default: alias != "" && alias == configuration.DefaultEnvironment, Status: "invalid", Violations: slices.Compact(fields)}
 }
 
 func profileFromConfig(configuration config.Config, environment config.Environment) profile.Profile {
