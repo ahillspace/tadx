@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 
+	authops "github.com/ahillspace/tadx/actions/auth"
 	doctorrun "github.com/ahillspace/tadx/actions/doctor/run"
 	"github.com/ahillspace/tadx/internal/artifact"
 	corecache "github.com/ahillspace/tadx/internal/cache"
@@ -31,12 +31,16 @@ func newDoctorAction(runtime *runtimeDependencies) *doctorrun.Action {
 }
 
 func (c *doctorRuntime) CheckConfiguration(_ context.Context, scope doctorrun.Scope) (doctorrun.ConfigurationState, error) {
-	configuration, err := config.Load(c.runtime.configPath)
+	configuration, err := c.runtime.configuration()
 	if errors.Is(err, os.ErrNotExist) {
 		return doctorrun.ConfigurationState{}, nil
 	}
 	if err != nil {
-		return doctorrun.ConfigurationState{Present: true, Cause: err.Error(), ConfigPath: c.runtime.configPath}, err
+		cause := err
+		if loadErr, ok := errors.AsType[*config.LoadError](err); ok {
+			cause = loadErr
+		}
+		return doctorrun.ConfigurationState{Present: true, Cause: cause.Error(), ConfigPath: c.runtime.configPath}, err
 	}
 	state := doctorrun.ConfigurationState{Present: true}
 	for _, warning := range configuration.ConfigurationWarnings() {
@@ -70,24 +74,19 @@ func (c *doctorRuntime) CheckConfiguration(_ context.Context, scope doctorrun.Sc
 	return state, nil
 }
 
-func (c *doctorRuntime) CheckPATReferences(_ context.Context, scope doctorrun.Scope) (doctorrun.PATState, error) {
-	configuration, err := config.Load(c.runtime.configPath)
+func (c *doctorRuntime) CheckPATReferences(ctx context.Context, scope doctorrun.Scope) (doctorrun.PATState, error) {
+	target, err := (authStatusResolver{runtime: c.runtime}).Resolve(ctx, scope.Environment)
 	if err != nil {
 		return doctorrun.PATState{}, err
 	}
-	environment, err := configuration.ResolveEnvironment(scope.Environment)
-	if err != nil {
-		return doctorrun.PATState{}, err
-	}
-	name, namePresent := os.LookupEnv(environment.Auth.PATNameEnv)
-	secret, secretPresent := os.LookupEnv(environment.Auth.PATSecretEnv)
+	status := authops.InspectStatus(target, processEnvironment{})
 	state := doctorrun.PATState{
 		ReferencesConfigured:    true,
-		NameVariablePresent:     namePresent && name != "",
-		SecretVariablePresent:   secretPresent && secret != "",
-		StoredCredentialPresent: environment.Auth.CredentialRef != "",
-		NameVariable:            environment.Auth.PATNameEnv,
-		SecretVariable:          environment.Auth.PATSecretEnv,
+		NameVariablePresent:     status.PATNamePresent,
+		SecretVariablePresent:   status.PATSecretPresent,
+		StoredCredentialPresent: status.StoredCredentialReferencePresent,
+		NameVariable:            status.PATNameVariable,
+		SecretVariable:          status.PATSecretVariable,
 	}
 	switch {
 	case state.NameVariablePresent && state.SecretVariablePresent:
@@ -103,7 +102,12 @@ func (c *doctorRuntime) CheckPATReferences(_ context.Context, scope doctorrun.Sc
 }
 
 func (c *doctorRuntime) CheckConnectivity(ctx context.Context, scope doctorrun.Scope) error {
-	_, err := c.runtime.tableauConnection(ctx, scope.Environment, false)
+	target, err := c.runtime.Resolve(ctx, scope.Environment)
+	if err != nil {
+		return err
+	}
+	// Doctor must verify the PAT even if a saved session is available.
+	_, err = c.runtime.Authenticate(ctx, target)
 	return err
 }
 
@@ -113,17 +117,11 @@ func (c *doctorRuntime) CheckCache(ctx context.Context, scope doctorrun.Scope) (
 		return doctorrun.CacheState{}, err
 	}
 	store := c.runtime.cacheStore(environment)
-	database := filepath.Join(filepath.Dir(c.runtime.configPath), filepath.FromSlash(store.RelativePath()))
-	if _, err := os.Stat(database); errors.Is(err, os.ErrNotExist) {
-		return doctorrun.CacheState{}, nil
-	} else if err != nil {
-		return doctorrun.CacheState{}, err
-	}
 	status, err := store.Status(ctx, corecache.Selection{Environment: environment.Alias, Site: environment.SiteContentURL, SiteSelected: true})
 	if err != nil {
-		return doctorrun.CacheState{Present: true}, err
+		return doctorrun.CacheState{}, err
 	}
-	return doctorrun.CacheState{Present: true, Complete: status.Complete, Stale: status.Stale}, nil
+	return doctorrun.CacheState{Present: status.GenerationID != "", Complete: status.Complete, Stale: status.Stale}, nil
 }
 
 func (c *doctorRuntime) CheckWorkspace(ctx context.Context, scope doctorrun.Scope) (doctorrun.WorkspaceState, error) {
