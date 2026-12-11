@@ -322,6 +322,8 @@ func findFlow(root, origin, site, luid string) (string, *FlowMetadata, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	var target string
+	var found *FlowMetadata
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || hiddenArtifactEntry(entry.Name()) {
 			continue
@@ -332,11 +334,15 @@ func findFlow(root, origin, site, luid string) (string, *FlowMetadata, error) {
 			return "", nil, err
 		}
 		if metadata.SourceServerOrigin == origin && metadata.SourceSiteLUID == site && metadata.TableauID == luid {
-			return path, &metadata, nil
+			if found != nil {
+				return "", nil, errors.New("multiple local flow artifacts claim one Tableau source identity")
+			}
+			target, found = path, &metadata
 		}
 	}
-	return "", nil, nil
+	return target, found, nil
 }
+
 func readFlowMetadata(path string) (FlowMetadata, error) {
 	data, err := readBoundedFile(filepath.Join(path, "metadata.json"), maxFlowMetadataBytes)
 	if err != nil {
