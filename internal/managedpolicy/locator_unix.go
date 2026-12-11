@@ -5,7 +5,6 @@ package managedpolicy
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,12 +24,12 @@ func systemPolicyLocation() (string, bool, error) {
 }
 
 func readUnixLocation(locator, defaultPath string) (string, bool, error) {
-	data, _, err := secureRead(locator)
+	data, checks, err := secureRead(locator)
 	if errors.Is(err, os.ErrNotExist) {
 		return defaultPath, false, nil
 	}
 	if err != nil {
-		return "", true, fmt.Errorf("cannot read protected policy locator: %w", err)
+		return "", true, &locatorReadError{cause: err, checks: checks}
 	}
 	var dir string
 	if err := json.Unmarshal(data, &dir); err != nil || validateUnixDirectory(dir) != nil {

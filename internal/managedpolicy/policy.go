@@ -179,9 +179,24 @@ func installationWarnings(result InstallResult, windows bool, read func(string) 
 	return ancestorWarnings(checks)
 }
 
+type locatorReadError struct {
+	cause  error
+	checks []ProtectionCheck
+}
+
+func (e *locatorReadError) Error() string {
+	return "cannot read protected policy locator: " + e.cause.Error()
+}
+
+func (e *locatorReadError) Unwrap() error { return e.cause }
+
 func loadResolved(path string, required bool, err error, definitions []capability.Definition) *Policy {
 	if err != nil {
-		return &Policy{status: Status{State: StateBlocked, Reason: "system policy location is unavailable: " + err.Error()}}
+		status := Status{State: StateBlocked, Reason: "system policy location is unavailable: " + err.Error()}
+		if failure, ok := errors.AsType[*locatorReadError](err); ok {
+			status.Checks = failure.checks
+		}
+		return &Policy{status: status}
 	}
 	p := loadPath(path, definitions)
 	if required && p.status.State == StateUnmanaged {
