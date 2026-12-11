@@ -138,9 +138,10 @@ type PullArtifact struct {
 
 // ArtifactResult identifies one managed definition artifact.
 type PullArtifactResult struct {
-	Path                string `json:"path"`
-	CanonicalPath       string `json:"canonical_path,omitempty"`
-	BaselineFingerprint string `json:"baseline_fingerprint,omitempty"`
+	Path                string   `json:"path"`
+	CanonicalPath       string   `json:"canonical_path,omitempty"`
+	BaselineFingerprint string   `json:"baseline_fingerprint,omitempty"`
+	Warnings            []string `json:"-"`
 }
 
 // Provenance identifies the source environment without embedding credentials.
@@ -184,6 +185,7 @@ type PullCompactResult struct {
 	MetricCount int                   `json:"metric_count"`
 	Provenance  PullProvenance        `json:"provenance"`
 	Details     string                `json:"details"`
+	Warnings    []string              `json:"warnings,omitempty"`
 	Help        []string              `json:"help"`
 }
 
@@ -195,6 +197,7 @@ type PullFullResult struct {
 	MetricCount int                   `json:"metric_count"`
 	Provenance  PullProvenance        `json:"provenance"`
 	RequestID   string                `json:"tableau_request_id,omitempty"`
+	Warnings    []string              `json:"warnings,omitempty"`
 	Help        []string              `json:"help"`
 }
 
@@ -203,7 +206,7 @@ func (o PullOutput) CompactOutput() any {
 	if o.Preview != nil {
 		return *o.Preview
 	}
-	return PullCompactResult{Status: o.Status, Definition: PullCompactDefinition{LUID: o.Definition.LUID, Name: o.Definition.Name}, Artifact: PullCompactArtifact{Path: o.Artifact.Path}, MetricCount: o.MetricCount, Provenance: o.Provenance, Details: "--full", Help: o.Help}
+	return PullCompactResult{Status: o.Status, Definition: PullCompactDefinition{LUID: o.Definition.LUID, Name: o.Definition.Name}, Artifact: PullCompactArtifact{Path: o.Artifact.Path}, MetricCount: o.MetricCount, Provenance: o.Provenance, Details: "--full", Warnings: o.Artifact.Warnings, Help: o.Help}
 }
 
 // FullOutput returns artifact provenance without embedding the full resource document.
@@ -211,7 +214,7 @@ func (o PullOutput) FullOutput() any {
 	if o.Preview != nil {
 		return *o.Preview
 	}
-	return PullFullResult{Status: o.Status, Definition: PullCompactDefinition{LUID: o.Definition.LUID, Name: o.Definition.Name}, Artifact: o.Artifact, MetricCount: o.MetricCount, Provenance: o.Provenance, RequestID: o.RequestID, Help: o.Help}
+	return PullFullResult{Status: o.Status, Definition: PullCompactDefinition{LUID: o.Definition.LUID, Name: o.Definition.Name}, Artifact: o.Artifact, MetricCount: o.MetricCount, Provenance: o.Provenance, RequestID: o.RequestID, Warnings: o.Artifact.Warnings, Help: o.Help}
 }
 
 // ValidateInput checks local selectors without resolving a site or contacting Tableau.

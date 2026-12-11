@@ -1017,7 +1017,7 @@ func replaceDirectoryWithOperations(staging, target string, operations directory
 		return nil, fmt.Errorf("sync workbook artifact root: %w", err)
 	}
 	if err := operations.removeAll(backup); err != nil {
-		return []string{fmt.Sprintf("workbook artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error"))}, nil
+		return []string{fmt.Sprintf("artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error"))}, nil
 	}
 	return nil, nil
 }

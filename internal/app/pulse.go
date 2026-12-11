@@ -574,28 +574,31 @@ type pulseDefinitionArtifactWriter struct {
 }
 
 func (w pulseDefinitionArtifactWriter) WriteDefinition(ctx context.Context, input pulsedefinition.PullArtifact) (pulsedefinition.PullArtifactResult, error) {
-	bundle := pulseDefinitionBundle(input)
-	data, err := json.MarshalIndent(bundle, "", "  ")
+	data, err := encodePulseDefinitionBundle(input)
 	if err != nil {
 		return pulsedefinition.PullArtifactResult{}, err
 	}
 	result, err := w.manager.Pull(ctx, artifact.PulseDefinitionPull{
-		Workspace: input.Workspace, Configuration: input.Configuration, Bundle: append(data, '\n'), Overwrite: input.Overwrite,
+		Workspace: input.Workspace, Configuration: input.Configuration, Bundle: data, Overwrite: input.Overwrite,
 		ExpectedWorkspaceID: input.ExpectedWorkspaceID, ExpectedPath: input.ExpectedPath,
 		Metadata: artifact.PulseDefinitionMetadata{Kind: "pulse-definition", Name: input.Name, TableauID: input.DefinitionLUID, DatasourceLUID: input.DatasourceLUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: input.Environment, SourceSite: input.Site},
 	})
 	if err != nil {
 		return pulsedefinition.PullArtifactResult{}, err
 	}
-	return pulsedefinition.PullArtifactResult{Path: result.WorkspaceRelativePath, CanonicalPath: result.CanonicalPath, BaselineFingerprint: result.BaselineFingerprint}, nil
+	return pulsedefinition.PullArtifactResult{Path: result.WorkspaceRelativePath, CanonicalPath: result.CanonicalPath, BaselineFingerprint: result.BaselineFingerprint, Warnings: result.Warnings}, nil
 }
 
-func pulseDefinitionBundle(input pulsedefinition.PullArtifact) artifact.PulseBundle {
+func encodePulseDefinitionBundle(input pulsedefinition.PullArtifact) ([]byte, error) {
 	bundle := artifact.PulseBundle{Version: 1, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, DefinitionLUID: input.DefinitionLUID, DatasourceReferences: []string{input.DatasourceLUID}, Definition: input.Configuration, Metrics: make([]artifact.PulseBundleMetric, len(input.Metrics))}
 	for i, metric := range input.Metrics {
 		bundle.Metrics[i] = artifact.PulseBundleMetric{LUID: metric.LUID, DefinitionLUID: metric.DefinitionLUID, IsDefault: metric.IsDefault, Specification: metric.Specification}
 	}
-	return bundle
+	data, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 type pulseDefinitionMutationAdapter struct{ client *tableaupulse.Client }

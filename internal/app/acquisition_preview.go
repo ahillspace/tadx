@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 
 	datasourceops "github.com/ahillspace/tadx/actions/datasource"
 	flowops "github.com/ahillspace/tadx/actions/flow"
@@ -82,8 +81,7 @@ func (w pulseDefinitionArtifactWriter) PreviewDefinition(ctx context.Context, in
 	if input.Environment == "" || input.Site == "" {
 		return value.AcquisitionPlan{}, capabilitySetupError("pulse.definition.pull.preview", "pulse.definition.pull", input.Environment, input.Site, "Pulse definition artifact requires source environment and site identity.", "Configure a complete Pulse source target before pulling.", nil)
 	}
-	bundle := pulseDefinitionBundle(pulsedefinition.PullArtifact{ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID, DefinitionLUID: item.LUID, DatasourceLUID: item.DatasourceLUID, Configuration: item.Configuration, Metrics: item.Metrics})
-	encoded, err := json.Marshal(bundle)
+	encoded, err := encodePulseDefinitionBundle(pulsedefinition.PullArtifact{ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID, DefinitionLUID: item.LUID, DatasourceLUID: item.DatasourceLUID, Configuration: item.Configuration, Metrics: item.Metrics})
 	if err == nil {
 		_, err = artifact.DecodePulseBundle(encoded)
 	}

@@ -180,10 +180,10 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 			if err != nil {
 				return PulseDefinitionPullResult{}, err
 			}
-			if fingerprint(bundle) != existing.BundleFingerprint && !input.Overwrite {
-				return PulseDefinitionPullResult{}, errors.New("Pulse bundle is dirty; use --overwrite to replace local edits")
-			}
 			if fingerprint(bundle) != existing.BundleFingerprint {
+				if !input.Overwrite {
+					return PulseDefinitionPullResult{}, errors.New("Pulse bundle is dirty; use --overwrite to replace local edits")
+				}
 				warnings = append(warnings, "Local Pulse bundle edits were replaced because --overwrite was set.")
 			}
 			if len(input.Bundle) == 0 {
