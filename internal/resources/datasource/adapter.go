@@ -83,6 +83,12 @@ func (a *Adapter) ListDatasources(ctx context.Context, input tableaudatasource.L
 		return Page{}, errors.New("datasource resource adapter is not configured")
 	}
 	if input.ProjectLUID != "" {
+		if input.PageNumber <= 0 {
+			return Page{}, errors.New("datasource page number must be positive")
+		}
+		if input.PageSize <= 0 || input.PageSize > datasourceAdapterPageSize {
+			return Page{}, fmt.Errorf("datasource page size must be between 1 and %d", datasourceAdapterPageSize)
+		}
 		return a.listDatasourcesByProjectLUID(ctx, input)
 	}
 	return a.listDatasourcesPage(ctx, input)
@@ -107,13 +113,34 @@ func (a *Adapter) listDatasourcesPage(ctx context.Context, input tableaudatasour
 	return Page{Number: upstream.Number, Size: upstream.Size, Total: upstream.Total, Items: items, RequestID: upstream.TableauRequestID}, nil
 }
 
+// CollectProjectDatasources reads one project inventory. A positive PageSize
+// retains a bounded prefix with the full match count. Zero requests --all.
+func (a *Adapter) CollectProjectDatasources(ctx context.Context, input tableaudatasource.ListRequest) (Page, error) {
+	if a == nil || a.client == nil || input.ProjectLUID == "" {
+		return Page{}, errors.New("project LUID and configured datasource adapter are required")
+	}
+	const maximumRows = 10000
+	if input.PageSize < 0 || input.PageSize > maximumRows {
+		return Page{}, errors.New("invalid datasource project inventory bound")
+	}
+	all := input.PageSize == 0
+	if all {
+		input.PageSize = maximumRows
+	}
+	input.PageNumber = 1
+	page, err := a.listDatasourcesByProjectLUID(ctx, input)
+	if err != nil {
+		return Page{}, err
+	}
+	if all && page.Total > maximumRows {
+		return Page{}, errors.New("--all exceeds the 10000-record bound; use narrower filters")
+	}
+	return page, nil
+}
+
 func (a *Adapter) listDatasourcesByProjectLUID(ctx context.Context, input tableaudatasource.ListRequest) (Page, error) {
-	if input.PageNumber <= 0 {
-		return Page{}, errors.New("datasource page number must be positive")
-	}
-	if input.PageSize <= 0 || input.PageSize > datasourceAdapterPageSize {
-		return Page{}, fmt.Errorf("datasource page size must be between 1 and %d", datasourceAdapterPageSize)
-	}
+	start := (input.PageNumber - 1) * input.PageSize
+	total := 0
 	request := input
 	request.PageSize = datasourceAdapterPageSize
 	seen := make(map[string]tableaudatasource.Datasource)
@@ -143,12 +170,15 @@ func (a *Adapter) listDatasourcesByProjectLUID(ctx context.Context, input tablea
 				return Page{}, err
 			}
 			if alreadySeen {
-				continue
+				return Page{}, fmt.Errorf("Tableau datasource list returned repeated LUID %q", item.LUID)
 			}
 			if item.ProjectLUID == input.ProjectLUID &&
 				(input.Name == "" || item.Name == input.Name) &&
 				(input.ProjectName == "" || item.ProjectName == input.ProjectName) {
-				matches = append(matches, normalizeDatasource(item, ""))
+				if total >= start && len(matches) < input.PageSize {
+					matches = append(matches, normalizeDatasource(item, ""))
+				}
+				total++
 			}
 		}
 		offset := (page.Number-1)*page.Size + len(page.Items)
@@ -165,12 +195,10 @@ func (a *Adapter) listDatasourcesByProjectLUID(ctx context.Context, input tablea
 	if expectedTotal < 0 {
 		return Page{}, errors.New("datasource project filter returned no page")
 	}
-	start := (input.PageNumber - 1) * input.PageSize
-	if start > len(matches) {
-		return Page{}, fmt.Errorf("datasource project filter page %d exceeds the filtered total %d", input.PageNumber, len(matches))
+	if start > total {
+		return Page{}, fmt.Errorf("datasource project filter page %d exceeds the filtered total %d", input.PageNumber, total)
 	}
-	end := min(start+input.PageSize, len(matches))
-	return Page{Number: input.PageNumber, Size: input.PageSize, Total: len(matches), Items: matches[start:end], RequestID: requestID}, nil
+	return Page{Number: input.PageNumber, Size: input.PageSize, Total: total, Items: matches, RequestID: requestID}, nil
 }
 
 // ResolveContentURLs maps exact datasource content URLs to authoritative

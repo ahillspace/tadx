@@ -59,7 +59,8 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 		}
 		return output, err
 	}
-	filter, err := tableaudatasource.ListFilter(tableaudatasource.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Type: input.Type, Tag: input.Tag, UpdatedAfter: input.UpdatedAfter, UpdatedBefore: input.UpdatedBefore})
+	request := tableaudatasource.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Type: input.Type, Tag: input.Tag, UpdatedAfter: input.UpdatedAfter, UpdatedBefore: input.UpdatedBefore}
+	filter, err := tableaudatasource.ListFilter(request)
 	if err != nil {
 		return datasourceops.ListOutput{}, err
 	}
@@ -69,11 +70,19 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 
-	if input.All && input.ProjectLUID != "" {
+	if input.ProjectLUID != "" && (input.All || input.Limit > 1000) {
+		request.PageSize = projectSnapshotSize(input.Limit)
+		snapshot, err := connection.datasources.CollectProjectDatasources(ctx, request)
+		if err != nil {
+			if input.All {
+				return datasourceops.ListOutput{}, inventoryRefreshError("datasource.list", input.Environment, input.Site, err)
+			}
+			return datasourceops.ListOutput{}, err
+		}
 		if discovery.projects == nil {
 			discovery.projects = resourceproject.NewDiscoveryPaths(connection.projects)
 		}
-		output, err := datasourceops.List(ctx, datasourceListReader{adapter: connection.datasources, projects: discovery.projects}, input)
+		output, err := datasourceops.List(ctx, datasourceListReader{snapshot: &snapshot, projects: discovery.projects}, input)
 		if err != nil {
 			return output, err
 		}
@@ -155,19 +164,30 @@ func (c *remoteContentCommands) InspectDatasource(ctx context.Context, input dat
 
 type datasourceListReader struct {
 	adapter  *resourcedatasource.Adapter
+	snapshot *resourcedatasource.Page
 	projects interface {
 		ResolveProjectPaths(context.Context, []string) (map[string]string, error)
 	}
 }
 
 func (r datasourceListReader) ListDatasources(ctx context.Context, input datasourceops.ListPageRequest) (datasourceops.ListPage, error) {
-	page, err := r.adapter.ListDatasources(ctx, tableaudatasource.ListRequest{
-		PageNumber: input.PageNumber, PageSize: input.PageSize, Name: input.Name, OwnerName: input.OwnerName,
-		ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Type: input.Type, Tag: input.Tag,
-		UpdatedAfter: input.UpdatedAfter, UpdatedBefore: input.UpdatedBefore,
-	})
-	if err != nil {
-		return datasourceops.ListPage{}, err
+	var page resourcedatasource.Page
+	var err error
+	if r.snapshot != nil {
+		items, err := projectSnapshotPage(r.snapshot.Items, input.PageNumber, input.PageSize)
+		if err != nil {
+			return datasourceops.ListPage{}, err
+		}
+		page = resourcedatasource.Page{Number: input.PageNumber, Size: input.PageSize, Total: r.snapshot.Total, Items: items, RequestID: r.snapshot.RequestID}
+	} else {
+		page, err = r.adapter.ListDatasources(ctx, tableaudatasource.ListRequest{
+			PageNumber: input.PageNumber, PageSize: input.PageSize, Name: input.Name, OwnerName: input.OwnerName,
+			ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Type: input.Type, Tag: input.Tag,
+			UpdatedAfter: input.UpdatedAfter, UpdatedBefore: input.UpdatedBefore,
+		})
+		if err != nil {
+			return datasourceops.ListPage{}, err
+		}
 	}
 	paths := map[string]string{}
 	if r.projects != nil && len(page.Items) > 0 {

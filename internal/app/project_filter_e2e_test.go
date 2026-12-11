@@ -1,15 +1,18 @@
 package app_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ahillspace/tadx/internal/app"
+	"github.com/ahillspace/tadx/internal/output"
 )
 
 // TestProjectIDWorkbookListThroughCLI reproduces the publication follow-up
@@ -142,6 +145,95 @@ func TestProjectIDDatasourceListThroughCLI(t *testing.T) {
 	for _, filter := range filters {
 		if strings.Contains(filter, "projectId") {
 			t.Fatalf("unsupported projectId filter sent: %q", filter)
+		}
+	}
+}
+
+func TestProjectIDListScansOnceAndRejectsRepeatedIdentities(t *testing.T) {
+	t.Setenv("PROD_PAT_NAME", "test-pat-name")
+	t.Setenv("PROD_PAT_SECRET", "test-pat-secret")
+	for _, kind := range []string{"workbook", "datasource"} {
+		for _, tc := range []struct {
+			name            string
+			total, limit    int
+			repeatedProject string
+		}{
+			{"all", 201, 0, ""},
+			{"bounded", 2001, 1001, ""},
+			{"above all bound", 10001, 1, ""},
+			{"all overflow", 10001, 0, ""},
+			{"same page duplicate", 2, 0, "project-1"},
+			{"off-project duplicate across pages", 1001, 0, "project-other"},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				var reads atomic.Int32
+				server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case strings.HasSuffix(r.URL.Path, "/auth/signin"):
+						_, _ = io.WriteString(w, `{"credentials":{"token":"test-session","site":{"id":"site-1"},"user":{"id":"user-1"}}}`)
+					case strings.HasSuffix(r.URL.Path, "/projects"):
+						_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="1"/><projects><project id="project-1" name="Ops"/></projects></tsResponse>`)
+					case strings.HasSuffix(r.URL.Path, "/"+kind+"s"):
+						reads.Add(1)
+						page, _ := strconv.Atoi(r.URL.Query().Get("pageNumber"))
+						size, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
+						_, _ = fmt.Fprintf(w, `<tsResponse><pagination pageNumber="%d" pageSize="%d" totalAvailable="%d"/><%ss>`, page, size, tc.total, kind)
+						for i := (page - 1) * size; i < min(page*size, tc.total); i++ {
+							id, project := i, "project-1"
+							if tc.repeatedProject != "" && (i == 0 || i == tc.total-1) {
+								id, project = 0, tc.repeatedProject
+							}
+							_, _ = fmt.Fprintf(w, `<%s id="item-%d" name="Item" contentUrl="item" type="hyper"><project id="%s" name="Ops"/><owner id="user-1"/></%s>`, kind, id, project, kind)
+						}
+						_, _ = fmt.Fprintf(w, `</%ss></tsResponse>`, kind)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+				args := []string{"content", kind, "list", "--environment", "production", "--project-id", "project-1", "--json", "--full"}
+				want := tc.limit
+				if tc.limit == 0 {
+					args = append(args, "--all")
+					want = tc.total
+				} else {
+					args = append(args, "--limit", strconv.Itoa(tc.limit))
+				}
+				var out strings.Builder
+				exit := app.Run(t.Context(), args, &out, app.Options{ConfigPath: writePhaseOneConfig(t, server.URL), HTTPClient: server.Client()})
+				wantError := ""
+				if tc.repeatedProject != "" {
+					wantError = "repeated"
+				} else if tc.limit == 0 && tc.total > 10000 {
+					wantError = "10000-record bound"
+				}
+				if wantError != "" {
+					if exit == 0 || !strings.Contains(out.String(), wantError) {
+						t.Fatalf("expected %q error, exit=%d %.800s", wantError, exit, out.String())
+					}
+					return
+				}
+				type record struct{ LUID string }
+				var result struct {
+					Page                   output.Page
+					Workbooks, Datasources []record
+				}
+				if err := json.Unmarshal([]byte(out.String()), &result); err != nil || exit != 0 {
+					t.Fatalf("exit=%d err=%v %.400s", exit, err, out.String())
+				}
+				rows := append(result.Workbooks, result.Datasources...)
+				if len(rows) != want || result.Page.Total != tc.total || result.Page.MoreAvailable != (want < tc.total) {
+					t.Fatalf("rows=%d page=%+v", len(rows), result.Page)
+				}
+				for i, row := range rows {
+					if row.LUID != fmt.Sprintf("item-%d", i) {
+						t.Fatalf("row %d = %q", i, row.LUID)
+					}
+				}
+				if got := int(reads.Load()); got != (tc.total+999)/1000 {
+					t.Fatalf("got %d reads for %d upstream rows", got, tc.total)
+				}
+			})
 		}
 	}
 }

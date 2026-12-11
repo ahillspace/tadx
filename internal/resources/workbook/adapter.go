@@ -131,19 +131,26 @@ func (a *Adapter) listWorkbooksPage(ctx context.Context, input tableauworkbook.L
 	return Page{Number: page.Page.Number, Size: page.Page.Size, Total: page.Page.Total, Items: items, RequestID: page.TableauRequestID}, nil
 }
 
-// CollectProjectWorkbooks obtains one validated project-filtered inventory for
-// a command's --all result. It retains no state between calls or commands.
+// CollectProjectWorkbooks reads one project inventory. A positive PageSize
+// retains a bounded prefix with the full match count. Zero requests --all.
 func (a *Adapter) CollectProjectWorkbooks(ctx context.Context, input tableauworkbook.ListRequest) (Page, error) {
 	if a == nil || a.client == nil || input.ProjectLUID == "" {
 		return Page{}, errors.New("project LUID and configured workbook adapter are required")
 	}
 	const maximumRows = 10000
-	input.PageNumber, input.PageSize = 1, maximumRows
+	if input.PageSize < 0 || input.PageSize > maximumRows {
+		return Page{}, errors.New("invalid workbook project inventory bound")
+	}
+	all := input.PageSize == 0
+	if all {
+		input.PageSize = maximumRows
+	}
+	input.PageNumber = 1
 	page, err := a.listWorkbooksByProjectLUID(ctx, input)
 	if err != nil {
 		return Page{}, err
 	}
-	if page.Total > maximumRows {
+	if all && page.Total > maximumRows {
 		return Page{}, errors.New("--all exceeds the 10000-record bound; use narrower filters")
 	}
 	return page, nil
@@ -154,6 +161,8 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 	if !ok {
 		return Page{}, errors.New("workbook inventory client is not configured")
 	}
+	start := (input.PageNumber - 1) * input.PageSize
+	total := 0
 	request := input
 	request.PageSize = adapterPageSize
 	seen := make(map[string]tableauworkbook.Workbook)
@@ -188,10 +197,16 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 			if err := recordWorkbookIdentity(seen, item); err != nil {
 				return Page{}, err
 			}
-			if !alreadySeen && item.ProjectLUID == input.ProjectLUID &&
+			if alreadySeen {
+				return Page{}, fmt.Errorf("Tableau workbook list returned repeated LUID %q", item.LUID)
+			}
+			if item.ProjectLUID == input.ProjectLUID &&
 				(input.Name == "" || item.Name == input.Name) &&
 				(input.ProjectName == "" || item.ProjectName == input.ProjectName) {
-				matches = append(matches, item)
+				if total >= start && len(matches) < input.PageSize {
+					matches = append(matches, item)
+				}
+				total++
 			}
 		}
 		offset := (page.Page.Number-1)*page.Page.Size + len(page.Items)
@@ -205,16 +220,14 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 			return Page{}, errors.New("workbook project filter exceeded the bounded page limit")
 		}
 	}
-	start := (input.PageNumber - 1) * input.PageSize
-	if start > len(matches) {
-		return Page{}, fmt.Errorf("workbook project filter page %d exceeds the filtered total %d", input.PageNumber, len(matches))
+	if start > total {
+		return Page{}, fmt.Errorf("workbook project filter page %d exceeds the filtered total %d", input.PageNumber, total)
 	}
-	end := min(start+input.PageSize, len(matches))
-	items, err := a.normalizeWorkbookItems(ctx, matches[start:end])
+	items, err := a.normalizeWorkbookItems(ctx, matches)
 	if err != nil {
 		return Page{}, err
 	}
-	return Page{Number: input.PageNumber, Size: input.PageSize, Total: len(matches), Items: items, RequestID: requestID}, nil
+	return Page{Number: input.PageNumber, Size: input.PageSize, Total: total, Items: items, RequestID: requestID}, nil
 }
 
 func (a *Adapter) normalizeWorkbookItems(ctx context.Context, rawItems []tableauworkbook.Workbook) ([]Workbook, error) {
