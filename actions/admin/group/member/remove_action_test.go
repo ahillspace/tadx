@@ -26,10 +26,15 @@ func TestRemovePreviewDoesNotRemoveMember(t *testing.T) {
 
 func (a *removeAdapter) ResolveGroup(context.Context, string) (remove.Group, error) {
 	a.reads++
-	if a.drift && a.reads == 2 {
+	return remove.Group{LUID: "group-1", Name: "Authors", Members: append([]remove.Member(nil), a.members...)}, nil
+}
+
+func (a *removeAdapter) GroupMembers(context.Context, string) ([]remove.Member, error) {
+	a.reads++
+	if a.drift {
 		a.members = append(a.members, remove.Member{LUID: "user-1"})
 	}
-	return remove.Group{LUID: "group-1", Name: "Authors", Members: append([]remove.Member(nil), a.members...)}, nil
+	return a.members, nil
 }
 
 func TestRemoveExecuteRevalidatesPlannedNoOpAfterMembershipDrift(t *testing.T) {

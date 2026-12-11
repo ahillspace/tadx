@@ -19,6 +19,10 @@ func (a *removeContractadapter) ResolveGroup(context.Context, string) (remove.Gr
 	a.reads++
 	return a.group, nil
 }
+func (a *removeContractadapter) GroupMembers(context.Context, string) ([]remove.Member, error) {
+	a.reads++
+	return a.group.Members, nil
+}
 func (a *removeContractadapter) RemoveGroupUser(context.Context, string, string) (remove.Result, error) {
 	a.writes++
 	return a.result, nil

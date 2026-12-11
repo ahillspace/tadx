@@ -421,12 +421,22 @@ func (a adminGroupMemberAdapter) ResolveUsername(ctx context.Context, username s
 
 func (a adminGroupMemberAdapter) ResolveGroup(ctx context.Context, luid string) (groupmember.Group, error) {
 	detail, err := a.adapter.ResolveGroup(ctx, resourceadmin.GroupSelector{LUID: luid}, true)
-	members := make([]groupmember.Member, len(detail.Members))
-	for i, v := range detail.Members {
+	return groupmember.Group{LUID: detail.Group.LUID, Name: detail.Group.Name, Members: groupMembers(detail.Members)}, err
+}
+
+func (a adminGroupMemberAdapter) GroupMembers(ctx context.Context, luid string) ([]groupmember.Member, error) {
+	users, err := a.adapter.GroupMembers(ctx, luid)
+	return groupMembers(users), err
+}
+
+func groupMembers(users []tableauadmin.User) []groupmember.Member {
+	members := make([]groupmember.Member, len(users))
+	for i, v := range users {
 		members[i] = groupmember.Member{LUID: v.LUID, Name: v.Name}
 	}
-	return groupmember.Group{LUID: detail.Group.LUID, Name: detail.Group.Name, Members: members}, err
+	return members
 }
+
 func (a adminGroupMemberAdapter) AddGroupUser(ctx context.Context, group, user string) (groupmember.Result, error) {
 	item, err := a.adapter.AddGroupUser(ctx, group, user)
 	return groupmember.Result{Status: item.Status, GroupLUID: group, UserLUID: item.ResourceLUID, TableauRequestID: item.RequestID}, err

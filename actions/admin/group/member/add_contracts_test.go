@@ -19,6 +19,10 @@ func (a *addContractadapter) ResolveGroup(context.Context, string) (add.Group, e
 	a.reads++
 	return a.group, nil
 }
+func (a *addContractadapter) GroupMembers(context.Context, string) ([]add.Member, error) {
+	a.reads++
+	return a.group.Members, nil
+}
 func (a *addContractadapter) AddGroupUser(context.Context, string, string) (add.Result, error) {
 	a.writes++
 	return a.result, nil

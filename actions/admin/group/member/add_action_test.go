@@ -26,10 +26,15 @@ func TestAddPreviewDoesNotAddMember(t *testing.T) {
 
 func (a *addAdapter) ResolveGroup(context.Context, string) (add.Group, error) {
 	a.reads++
-	if a.drift && a.reads == 2 {
+	return add.Group{LUID: "group-1", Name: "Authors", Members: append([]add.Member(nil), a.members...)}, nil
+}
+
+func (a *addAdapter) GroupMembers(context.Context, string) ([]add.Member, error) {
+	a.reads++
+	if a.drift {
 		a.members = []add.Member{{LUID: "other"}}
 	}
-	return add.Group{LUID: "group-1", Name: "Authors", Members: append([]add.Member(nil), a.members...)}, nil
+	return a.members, nil
 }
 
 func TestAddExecuteRevalidatesPlannedNoOpAfterMembershipDrift(t *testing.T) {

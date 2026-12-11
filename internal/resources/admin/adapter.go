@@ -217,6 +217,13 @@ func (a *Adapter) DeleteGroup(ctx context.Context, luid string) (tableau.Mutatio
 	}
 	return a.client.DeleteGroup(ctx, luid)
 }
+func (a *Adapter) GroupMembers(ctx context.Context, groupLUID string) ([]tableau.User, error) {
+	if err := a.authorize("admin.group.inspect"); err != nil {
+		return nil, err
+	}
+	return a.allMembers(ctx, groupLUID)
+}
+
 func (a *Adapter) AddGroupUser(ctx context.Context, groupLUID, userLUID string) (tableau.MutationResult, error) {
 	if err := a.authorize("admin.group.member.add"); err != nil {
 		return tableau.MutationResult{}, err
