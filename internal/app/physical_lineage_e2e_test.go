@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,6 +22,7 @@ func TestLineageInvalidInputPrecedesWorkspaceSetup(t *testing.T) {
 	}{
 		{"kind", []string{"--kind", "sheet", "--id", "item-1"}},
 		{"direction", []string{"--kind", "flow", "--id", "item-1", "--direction", "sideways"}},
+		{"zero depth", []string{"--kind", "flow", "--id", "item-1", "--depth", "0"}},
 		{"depth", []string{"--kind", "flow", "--id", "item-1", "--depth", "4"}},
 		{"flow fields", []string{"--kind", "flow", "--id", "item-1", "--fields"}},
 	} {
@@ -28,7 +30,7 @@ func TestLineageInvalidInputPrecedesWorkspaceSetup(t *testing.T) {
 			var out strings.Builder
 			args := append([]string{"catalog", "lineage", "pull"}, tc.args...)
 			args = append(args, "--json")
-			if code := app.Run(t.Context(), args, &out, app.Options{ConfigPath: missing}); code == 0 || strings.Contains(out.String(), "lineage.pull.workspace") {
+			if code := app.Run(t.Context(), args, &out, app.Options{ConfigPath: missing}); code == 0 || !strings.Contains(out.String(), `"kind":"usage"`) || strings.Contains(out.String(), "lineage.pull.workspace") {
 				t.Fatalf("code=%d output=%s", code, out.String())
 			}
 		})
@@ -40,6 +42,7 @@ func TestLineageInvalidInputPrecedesWorkspaceSetup(t *testing.T) {
 }
 
 func TestDatasourceFieldLineageRoundTripsThroughCLIAndArtifact(t *testing.T) {
+	const databasePages = 18
 	base, mutations := newGroupOneTableauServer(t)
 	defer base.Close()
 	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,16 +56,29 @@ func TestDatasourceFieldLineageRoundTripsThroughCLIAndArtifact(t *testing.T) {
 			return
 		}
 		var body struct {
-			Query string `json:"query"`
+			Query     string `json:"query"`
+			Variables struct {
+				After int `json:"after,string"`
+			} `json:"variables"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode lineage query: %v", err)
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		// Root and field queries share an ID. Each asset page has a distinct ID.
+		w.Header().Set("X-Tableau-Request-Id", "shared")
 		root := map[string]any{"id": "ds-meta", "luid": "ds-1", "name": "Sales"}
 		for _, field := range []string{"upstreamDatasourcesConnection", "upstreamFlowsConnection", "upstreamDatabasesConnection", "upstreamTablesConnection"} {
 			if strings.Contains(body.Query, field) {
+				if field == "upstreamDatabasesConnection" {
+					page := body.Variables.After + 1
+					id := fmt.Sprintf("database-%02d", page)
+					w.Header().Set("X-Tableau-Request-Id", id)
+					root[field] = map[string]any{"totalCount": databasePages, "pageInfo": map[string]any{"hasNextPage": page < databasePages, "endCursor": strconv.Itoa(page)}, "nodes": []any{map[string]any{"id": id, "name": "Database"}}}
+					break
+				}
+				w.Header().Set("X-Tableau-Request-Id", field)
 				root[field] = map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
 				break
 			}
@@ -89,7 +105,9 @@ func TestDatasourceFieldLineageRoundTripsThroughCLIAndArtifact(t *testing.T) {
 		t.Fatalf("field lineage pull: code=%d output=%s", code, out.String())
 	}
 	var receipt struct {
-		Artifact struct {
+		RequestIDs        []string `json:"request_ids"`
+		RequestIDsOmitted int      `json:"request_ids_omitted"`
+		Artifact          struct {
 			Fields      bool   `json:"fields"`
 			Complete    bool   `json:"complete"`
 			LineagePath string `json:"lineage_path"`
@@ -100,7 +118,10 @@ func TestDatasourceFieldLineageRoundTripsThroughCLIAndArtifact(t *testing.T) {
 	if err := json.Unmarshal([]byte(out.String()), &receipt); err != nil {
 		t.Fatal(err)
 	}
-	if !receipt.Artifact.Fields || !receipt.Artifact.Complete || len(receipt.Nodes) != 3 || len(receipt.Edges) != 3 {
+	if len(receipt.RequestIDs) != 20 || receipt.RequestIDsOmitted != 2 || receipt.RequestIDs[0] != "database-01" || receipt.RequestIDs[19] != "upstreamDatasourcesConnection" {
+		t.Fatalf("request IDs = %v, omitted = %d", receipt.RequestIDs, receipt.RequestIDsOmitted)
+	}
+	if !receipt.Artifact.Fields || !receipt.Artifact.Complete || len(receipt.Nodes) != databasePages+3 || len(receipt.Edges) != databasePages+3 {
 		t.Fatalf("field receipt = %s", out.String())
 	}
 	data, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(receipt.Artifact.LineagePath)))
@@ -111,7 +132,7 @@ func TestDatasourceFieldLineageRoundTripsThroughCLIAndArtifact(t *testing.T) {
 	if err := json.Unmarshal(data, &graph); err != nil {
 		t.Fatal(err)
 	}
-	if !graph.Fields || !graph.Complete || len(graph.Nodes) != 3 || len(graph.Edges) != 3 {
+	if !graph.Fields || !graph.Complete || len(graph.Nodes) != databasePages+3 || len(graph.Edges) != databasePages+3 {
 		t.Fatalf("persisted field lineage = %#v", graph)
 	}
 	var last strings.Builder
@@ -120,12 +141,13 @@ func TestDatasourceFieldLineageRoundTripsThroughCLIAndArtifact(t *testing.T) {
 	}
 	var saved struct {
 		Result struct {
-			Artifact struct {
+			RequestIDsOmitted int `json:"request_ids_omitted"`
+			Artifact          struct {
 				Fields bool `json:"fields"`
 			} `json:"artifact"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(last.String()), &saved); err != nil || !saved.Result.Artifact.Fields {
+	if err := json.Unmarshal([]byte(last.String()), &saved); err != nil || !saved.Result.Artifact.Fields || saved.Result.RequestIDsOmitted != 2 {
 		t.Fatalf("saved field result = %s, error = %v", last.String(), err)
 	}
 	if mutations.Load() != 0 {

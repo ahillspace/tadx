@@ -103,7 +103,7 @@ func Execute(ctx context.Context, resolver Resolver, reader Reader, writer Write
 		Complete: graph.Complete, CountsKnown: countsKnown, Nodes: graph.Nodes, Edges: graph.Edges, Failure: graph.Failure,
 		Warnings: warnings, WarningsOmitted: warningsOmitted,
 		Provenance: Provenance{Environment: input.Environment, Site: input.Site, ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID},
-		RequestIDs: requestIDs, RequestIDsOmitted: requestIDsOmitted,
+		RequestIDs: requestIDs, RequestIDsOmitted: graph.RequestIDsOmitted + requestIDsOmitted,
 		Help: []string{commandhint.Target(input.Environment, input.WorkspaceName, helpArgs...)},
 	}, nil
 }

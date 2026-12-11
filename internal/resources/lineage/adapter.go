@@ -43,17 +43,18 @@ type Edge = value.LineageEdge
 
 // Graph is one deterministic bounded lineage result.
 type Graph struct {
-	RootRESTLUID   string
-	RootMetadataID string
-	Direction      string
-	Depth          int
-	Fields         bool
-	Complete       bool
-	Failure        *value.LineageFailure
-	Nodes          []Node
-	Edges          []Edge
-	Warnings       []string
-	RequestIDs     []string
+	RootRESTLUID      string
+	RootMetadataID    string
+	Direction         string
+	Depth             int
+	Fields            bool
+	Complete          bool
+	Failure           *value.LineageFailure
+	Nodes             []Node
+	Edges             []Edge
+	Warnings          []string
+	RequestIDs        []string
+	RequestIDsOmitted int
 }
 
 // Adapter isolates Metadata API normalization from actions.
@@ -194,8 +195,7 @@ func normalize(request tableaumetadata.CaptureRequest, capture tableaumetadata.C
 	}
 
 	warnings := normalizeStrings(append(generatedWarnings, capture.Warnings...), MaxWarnings)
-	requestIDs := normalizeStrings(capture.RequestIDs, MaxWarnings)
-	return Graph{RootRESTLUID: request.RESTLUID, RootMetadataID: rootMetadataID, Direction: string(request.Direction), Depth: request.Depth, Fields: request.Fields, Complete: complete, Nodes: nodes, Edges: edges, Warnings: warnings, RequestIDs: requestIDs}, nil
+	return Graph{RootRESTLUID: request.RESTLUID, RootMetadataID: rootMetadataID, Direction: string(request.Direction), Depth: request.Depth, Fields: request.Fields, Complete: complete, Nodes: nodes, Edges: edges, Warnings: warnings, RequestIDs: capture.RequestIDs, RequestIDsOmitted: capture.RequestIDsOmitted}, nil
 }
 
 func nodeKey(node Node) string {

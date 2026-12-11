@@ -65,16 +65,17 @@ type Edge = value.LineageEdge
 
 // Graph is one bounded lineage capture.
 type Graph struct {
-	RootMetadataID string
-	Direction      string
-	Depth          int
-	Fields         bool
-	Complete       bool
-	Failure        *value.LineageFailure
-	Nodes          []Node
-	Edges          []Edge
-	Warnings       []string
-	RequestIDs     []string
+	RootMetadataID    string
+	Direction         string
+	Depth             int
+	Fields            bool
+	Complete          bool
+	Failure           *value.LineageFailure
+	Nodes             []Node
+	Edges             []Edge
+	Warnings          []string
+	RequestIDs        []string
+	RequestIDsOmitted int
 }
 
 // Artifact is one metadata-only lineage write request.
