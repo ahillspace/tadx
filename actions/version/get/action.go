@@ -3,10 +3,12 @@ package get
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/ahillspace/tadx/internal/errs"
+	"golang.org/x/mod/semver"
 )
 
 type Input struct{ Check bool }
@@ -63,10 +65,18 @@ func (a *Action) Execute(ctx context.Context, in Input) (Output, error) {
 	}
 	return out, nil
 }
+
 func compare(left, right string) int {
+	left = strings.TrimPrefix(left, "v")
+	right = strings.TrimPrefix(right, "v")
+	a, b := "v"+left, "v"+right
+	if semver.IsValid(a) && semver.IsValid(b) {
+		return semver.Compare(a, b)
+	}
+	// Custom builds can carry non-SemVer labels. Keep comparing their numeric prefixes.
 	parse := func(value string) [3]int {
 		var out [3]int
-		parts := strings.Split(strings.TrimPrefix(value, "v"), ".")
+		parts := strings.SplitN(value, ".", 4)
 		for i := 0; i < len(parts) && i < 3; i++ {
 			for _, r := range parts[i] {
 				if r < '0' || r > '9' {
@@ -77,14 +87,6 @@ func compare(left, right string) int {
 		}
 		return out
 	}
-	a, b := parse(left), parse(right)
-	for i := range a {
-		if a[i] < b[i] {
-			return -1
-		}
-		if a[i] > b[i] {
-			return 1
-		}
-	}
-	return 0
+	l, r := parse(left), parse(right)
+	return slices.Compare(l[:], r[:])
 }

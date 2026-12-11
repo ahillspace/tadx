@@ -19,6 +19,7 @@ Node.js runs repository maintenance scripts, extension development tools, and th
 | `gopkg.in/yaml.v3` | Nonsecret configuration and workspace manifest parsing, including preserved invalid entries | [`internal/config/codec.go`](../../internal/config/codec.go), [`internal/workspace/manager.go`](../../internal/workspace/manager.go) |
 | `modernc.org/sqlite` | Embedded, in-process cache database | [`internal/cache/store.go`](../../internal/cache/store.go) |
 | `github.com/zalando/go-keyring` | Native credential storage for explicitly approved PAT persistence | [`internal/auth/credentials.go`](../../internal/auth/credentials.go) |
+| `golang.org/x/mod` | Semantic version precedence for explicit release checks | [`actions/version/get/action.go`](../../actions/version/get/action.go) |
 | `golang.org/x/sys` | Native locks, filesystem replacement, process handling, and managed-policy protection | [`internal/lock`](../../internal/lock), [`internal/fsreplace`](../../internal/fsreplace), [`internal/managedpolicy`](../../internal/managedpolicy), [`internal/operationrun/launch_windows.go`](../../internal/operationrun/launch_windows.go) |
 | `golang.org/x/term` | Terminal input without echo and terminal-aware policy installation | [`internal/app/auth_prompt.go`](../../internal/app/auth_prompt.go), [`internal/managedpolicy/elevation_unix.go`](../../internal/managedpolicy/elevation_unix.go) |
 | `github.com/mattn/go-isatty` | Terminal detection for progress | [`internal/cli/progress/progress.go`](../../internal/cli/progress/progress.go) |

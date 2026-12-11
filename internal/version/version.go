@@ -97,13 +97,8 @@ func (c Checker) Latest(ctx context.Context) (Release, error) {
 		HTMLURL     string    `json:"html_url"`
 		PublishedAt time.Time `json:"published_at"`
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(body)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&payload); err != nil {
-		// GitHub adds fields over time, so decode a bounded response permissively.
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return Release{}, errors.New("release response is invalid")
-		}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return Release{}, errors.New("release response is invalid")
 	}
 	version := normalize(payload.TagName)
 	if version == "" || !strings.HasPrefix(payload.HTMLURL, "https://github.com/ahillspace/tadx/releases/") {
