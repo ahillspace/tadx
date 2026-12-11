@@ -83,11 +83,6 @@ func ListTables(ctx context.Context, reader TableListReader, in TableListInput) 
 	if err := ValidateTableListInput(in); err != nil {
 		return TableListOutput{}, err
 	}
-	defer func() {
-		if err == nil && out.Page.MoreAvailable {
-			out.NextCommand = tableListNextCommand(in)
-		}
-	}()
 	out = TableListOutput{Status: "listed", Environment: in.Environment, Site: in.Site, Items: []value.MetadataTable{}}
 	if reader == nil {
 		return out, tableListUsage("catalog table reader is not configured")
@@ -96,12 +91,7 @@ func ListTables(ctx context.Context, reader TableListReader, in TableListInput) 
 	out.Page.Limit = limit
 	result, readErr := paging.CollectMetadata(ctx, limit, func(ctx context.Context, size int, cursor string) (value.MetadataPage[value.MetadataTable], error) {
 		return reader.DiscoverTables(ctx, value.MetadataQuery{Name: in.Name, Limit: size, Cursor: cursor, ParentLUID: in.DatabaseID})
-	}, func(item value.MetadataTable) string {
-		if item.MetadataID != "" {
-			return item.MetadataID
-		}
-		return item.LUID
-	})
+	}, func(item value.MetadataTable) value.MetadataIdentity { return item.MetadataIdentity })
 	out.Items = result.Items
 	out.Page.Returned = len(result.Items)
 	out.Page.Total = result.Total
@@ -111,6 +101,9 @@ func ListTables(ctx context.Context, reader TableListReader, in TableListInput) 
 	out.RequestID = result.TableauRequestID
 	if readErr != nil {
 		return out, tableListFailure(in, readErr)
+	}
+	if out.Page.MoreAvailable && limit < maxListLimit {
+		out.NextCommand = tableListNextCommand(in)
 	}
 	if !out.Complete && !out.Page.MoreAvailable {
 		out.Status = "partial"

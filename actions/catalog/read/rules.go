@@ -2,8 +2,10 @@ package read
 
 import "strings"
 
+const maxListLimit = 10000
+
 func listLimitReason(limit int, all bool) string {
-	if limit < 0 || limit > 10000 {
+	if limit < 0 || limit > maxListLimit {
 		return "limit must be between 1 and 10000"
 	}
 	if all && limit != 0 {
@@ -14,7 +16,7 @@ func listLimitReason(limit int, all bool) string {
 
 func listLimit(limit int, all bool) int {
 	if all {
-		return 10000
+		return maxListLimit
 	}
 	if limit == 0 {
 		return 25

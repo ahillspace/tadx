@@ -1,6 +1,7 @@
 package paging
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
@@ -21,11 +22,12 @@ type MetadataResult[T any] struct {
 
 // CollectMetadata traverses bounded metadata pages and preserves confirmed partial results.
 // Callers own request selectors, user-facing bounds, and error and output projections.
-func CollectMetadata[T any](ctx context.Context, limit int, read func(context.Context, int, string) (value.MetadataPage[T], error), identity func(T) string) (result MetadataResult[T], err error) {
+func CollectMetadata[T any](ctx context.Context, limit int, read func(context.Context, int, string) (value.MetadataPage[T], error), identity func(T) value.MetadataIdentity) (result MetadataResult[T], err error) {
 	result.Items = []T{}
 	cursor := ""
 	seen := map[string]bool{}
-	identities := map[string]T{}
+	byMetadataID := map[string]int{}
+	byLUID := map[string]int{}
 	var coverage MetadataCoverage
 	for pageNumber := 0; pageNumber < 1000; pageNumber++ {
 		size := min(100, limit-len(result.Items))
@@ -39,21 +41,30 @@ func CollectMetadata[T any](ctx context.Context, limit int, read func(context.Co
 			return result, fmt.Errorf("inconsistent metadata page")
 		}
 		for _, item := range page.Items {
-			key := identity(item)
-			if strings.TrimSpace(key) == "" {
+			id := identity(item)
+			if strings.TrimSpace(cmp.Or(id.MetadataID, id.LUID)) == "" {
 				return result, fmt.Errorf("metadata item has no authoritative identity")
 			}
-			if prior, ok := identities[key]; ok {
-				if !reflect.DeepEqual(prior, item) {
+			prior, ok := byMetadataID[id.MetadataID]
+			if !ok {
+				prior, ok = byLUID[id.LUID]
+			}
+			if ok {
+				if !reflect.DeepEqual(result.Items[prior], item) {
 					return result, fmt.Errorf("conflicting duplicate metadata identity")
 				}
 				continue
 			}
-			identities[key] = item
+			if id.MetadataID != "" {
+				byMetadataID[id.MetadataID] = len(result.Items)
+			}
+			if id.LUID != "" {
+				byLUID[id.LUID] = len(result.Items)
+			}
 			result.Items = append(result.Items, item)
 		}
 		result.Total = page.Total
-		if err := coverage.Page(page.Total, len(identities), page.NextCursor == ""); err != nil {
+		if err := coverage.Page(page.Total, len(result.Items), page.NextCursor == ""); err != nil {
 			return result, err
 		}
 		result.Complete = page.Complete && page.NextCursor == ""

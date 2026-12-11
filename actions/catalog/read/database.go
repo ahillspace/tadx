@@ -79,11 +79,6 @@ func ListDatabases(ctx context.Context, reader DatabaseListReader, in DatabaseLi
 	if err := ValidateDatabaseListInput(in); err != nil {
 		return DatabaseListOutput{}, err
 	}
-	defer func() {
-		if err == nil && out.Page.MoreAvailable {
-			out.NextCommand = databaseListNextCommand(in)
-		}
-	}()
 	out = DatabaseListOutput{Status: "listed", Environment: in.Environment, Site: in.Site, Items: []value.MetadataDatabase{}}
 	if reader == nil {
 		return out, databaseListUsage("catalog database reader is not configured")
@@ -92,12 +87,7 @@ func ListDatabases(ctx context.Context, reader DatabaseListReader, in DatabaseLi
 	out.Page.Limit = limit
 	result, readErr := paging.CollectMetadata(ctx, limit, func(ctx context.Context, size int, cursor string) (value.MetadataPage[value.MetadataDatabase], error) {
 		return reader.DiscoverDatabases(ctx, value.MetadataQuery{Name: in.Name, Limit: size, Cursor: cursor})
-	}, func(item value.MetadataDatabase) string {
-		if item.MetadataID != "" {
-			return item.MetadataID
-		}
-		return item.LUID
-	})
+	}, func(item value.MetadataDatabase) value.MetadataIdentity { return item.MetadataIdentity })
 	out.Items = result.Items
 	out.Page.Returned = len(result.Items)
 	out.Page.Total = result.Total
@@ -107,6 +97,9 @@ func ListDatabases(ctx context.Context, reader DatabaseListReader, in DatabaseLi
 	out.RequestID = result.TableauRequestID
 	if readErr != nil {
 		return out, databaseListFailure(in, readErr)
+	}
+	if out.Page.MoreAvailable && limit < maxListLimit {
+		out.NextCommand = databaseListNextCommand(in)
 	}
 	if !out.Complete && !out.Page.MoreAvailable {
 		out.Status = "partial"

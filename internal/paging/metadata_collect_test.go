@@ -41,7 +41,7 @@ func TestCollectMetadataRetainsPartialEvidence(t *testing.T) {
 					return value.MetadataPage[metadataRow]{}, tt.readError
 				}
 				return tt.pages[calls], nil
-			}, func(row metadataRow) string { return row.ID })
+			}, func(row metadataRow) value.MetadataIdentity { return value.MetadataIdentity{MetadataID: row.ID} })
 			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
 				t.Fatalf("error = %v, want %q", err, tt.wantError)
 			}
@@ -65,7 +65,7 @@ func TestCollectMetadataDeduplicates(t *testing.T) {
 		page := pages[calls]
 		calls++
 		return page, nil
-	}, func(row metadataRow) string { return row.ID })
+	}, func(row metadataRow) value.MetadataIdentity { return value.MetadataIdentity{MetadataID: row.ID} })
 	if err != nil || len(result.Items) != 2 || !result.Complete || result.MoreAvailable || calls != 2 {
 		t.Fatalf("result = %+v, calls = %d, error = %v", result, calls, err)
 	}
@@ -79,7 +79,7 @@ func TestCollectMetadataStopsAtLimit(t *testing.T) {
 			t.Fatalf("size %d, cursor %q", size, cursor)
 		}
 		return value.MetadataPage[metadataRow]{Items: []metadataRow{{"one", "One"}, {"two", "Two"}}, Total: 3, NextCursor: "later"}, nil
-	}, func(row metadataRow) string { return row.ID })
+	}, func(row metadataRow) value.MetadataIdentity { return value.MetadataIdentity{MetadataID: row.ID} })
 	if err != nil || len(result.Items) != 2 || result.Complete || !result.MoreAvailable || calls != 1 {
 		t.Fatalf("result = %+v, calls = %d, error = %v", result, calls, err)
 	}
