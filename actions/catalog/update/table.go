@@ -144,10 +144,7 @@ func (a *TableAction) Execute(ctx context.Context, in TableInput, preview bool) 
 		acknowledged, e := a.writer.AddTableTags(ctx, in.ID, add)
 		out.Result.Tags = slices.Clone(acknowledged)
 		out.Result.TagsObserved = false
-		out.Result.AcknowledgedAdditions, out.Result.UnconfirmedAdditions = tagAdditionReceipt(add, acknowledged)
-		if e == nil {
-			e = verifyTagAcknowledgment(add, acknowledged)
-		}
+		out.Result.AcknowledgedAdditions, out.Result.UnconfirmedAdditions, e = tagAdditionReceipt(add, acknowledged, e)
 		if e != nil {
 			for _, tag := range out.Result.AcknowledgedAdditions {
 				out.Result.Completed = append(out.Result.Completed, "add_tag:"+tag)
@@ -196,6 +193,10 @@ func tableUsage(s string) error {
 	return &errs.Error{ID: "catalog.table.update.usage", Kind: errs.KindUsage, Operation: "catalog.table.update", Summary: s, Retryable: errs.Bool(false), CorrectiveAction: "Correct the requested metadata update and preview it."}
 }
 func tableFailure(in TableInput, step string, completed []string, outcome errs.Outcome, cause error) error {
-	retry, advice := errs.CompleteRetryAdvice(cause, "Inspect the exact asset before retrying: "+commandhint.Environment(in.Environment, "catalog", "table", "inspect", "--id", in.ID))
-	return &errs.Error{ID: "catalog.table.update." + step, Kind: errs.KindOperation, Operation: "catalog.table.update", Environment: in.Environment, Site: in.Site, Resource: in.ID, Summary: "Catalog table metadata update failed.", Cause: cause, Retryable: retry, CorrectiveAction: advice, TableauRequestID: errs.TableauRequestID(cause), Completed: completed, Failed: step, Phase: failurePhase(cause, outcome), Outcome: outcome}
+	return updateFailure(errs.Error{
+		ID: "catalog.table.update." + step, Kind: errs.KindOperation, Operation: "catalog.table.update",
+		Environment: in.Environment, Site: in.Site, Resource: in.ID, Summary: "Catalog table metadata update failed.",
+		Cause: cause, Completed: completed, Failed: step, Outcome: outcome,
+		CorrectiveAction: "Inspect the exact asset before retrying: " + commandhint.Environment(in.Environment, "catalog", "table", "inspect", "--id", in.ID),
+	})
 }

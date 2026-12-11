@@ -73,16 +73,7 @@ func tagChanges(tags []string, observed bool, requestedAdd, requestedRemove []st
 	return changes, add, remove
 }
 
-func verifyTagAcknowledgment(requested, acknowledged []string) error {
-	for _, tag := range requested {
-		if !slices.Contains(acknowledged, tag) {
-			return &errs.Error{Kind: errs.KindOperation, Summary: "Tag response did not confirm every requested addition.", Phase: errs.PhaseVerification, Retryable: errs.Bool(false)}
-		}
-	}
-	return nil
-}
-
-func tagAdditionReceipt(requested, acknowledged []string) (confirmed, unconfirmed []string) {
+func tagAdditionReceipt(requested, acknowledged []string, cause error) (confirmed, unconfirmed []string, err error) {
 	for _, tag := range requested {
 		if slices.Contains(acknowledged, tag) {
 			confirmed = append(confirmed, tag)
@@ -90,7 +81,10 @@ func tagAdditionReceipt(requested, acknowledged []string) (confirmed, unconfirme
 			unconfirmed = append(unconfirmed, tag)
 		}
 	}
-	return confirmed, unconfirmed
+	if cause == nil && len(unconfirmed) > 0 {
+		cause = &errs.Error{Kind: errs.KindOperation, Summary: "Tag response did not confirm every requested addition.", Phase: errs.PhaseVerification, Retryable: errs.Bool(false)}
+	}
+	return confirmed, unconfirmed, cause
 }
 
 func propertyReceipt(request value.MetadataUpdate, description *string, contact string, cause error) ([]string, error) {
@@ -123,15 +117,25 @@ func retainedIdentity(previous, observed value.MetadataIdentity) value.MetadataI
 	return observed
 }
 
-func failurePhase(cause error, outcome errs.Outcome) errs.Phase {
-	phase := errs.PhaseSubmission
-	structured, ok := errors.AsType[*errs.Error](cause)
+func updateFailure(failure errs.Error) error {
+	if failure.Outcome == errs.OutcomeNotAttempted {
+		failure.Phase = errs.PhaseValidation
+		failure.Retryable, failure.CorrectiveAction = errs.CompleteRetryAdvice(failure.Cause, failure.CorrectiveAction)
+		failure.TableauRequestID = errs.TableauRequestID(failure.Cause)
+		return &failure
+	}
+
+	write := errs.MutationFailure(failure, "")
+	structured, ok := errors.AsType[*errs.Error](failure.Cause)
 	var verification interface{ VerificationFailed() bool }
-	if (ok && structured.Phase == errs.PhaseVerification) || (errors.As(cause, &verification) && verification.VerificationFailed()) {
-		phase = errs.PhaseVerification
+	if (ok && structured.Phase == errs.PhaseVerification) || (errors.As(failure.Cause, &verification) && verification.VerificationFailed()) {
+		// A verification failure can have either a trusted receipt or no usable identity.
+		write.Phase, write.Outcome = errs.PhaseVerification, failure.Outcome
+	} else if failure.Outcome == errs.OutcomeConfirmed {
+		write.Outcome = errs.OutcomeConfirmed
+	} else if len(failure.Completed) > 0 && (write.Outcome == errs.OutcomeNotApplied || write.Outcome == errs.OutcomeNotAttempted) {
+		// Rejection of a later step does not undo completed changes.
+		write.Outcome = errs.OutcomeConfirmed
 	}
-	if outcome == errs.OutcomeNotAttempted {
-		phase = errs.PhaseValidation
-	}
-	return phase
+	return write
 }
