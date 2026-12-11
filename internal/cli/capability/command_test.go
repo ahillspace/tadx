@@ -92,7 +92,7 @@ func TestListReturnsStaticRowsWhenMutationPolicyIsUnavailable(t *testing.T) {
 	root := &cobra.Command{Use: "tadx"}
 	root.AddCommand(cliCapability.New(cliCapability.Dependencies{
 		Lister: a, Renderer: r, ListUse: "list", ListShort: "list",
-		ResolveMutationPolicy: func(string) (bool, string, error) { return false, "", policyErr },
+		DiscoveryPolicy: func(string) (bool, error) { return false, policyErr },
 	}))
 	root.SetArgs([]string{"capability", "list"})
 	err := root.Execute()

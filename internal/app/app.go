@@ -144,6 +144,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		MutationPolicy:        registryMutationPolicy{},
 		Policy:                runtime.policyDependencies(),
 		ResolveMutationPolicy: runtime.mutationPolicy,
+		DiscoveryPolicy:       source.MutationsEnabled,
 		MutationStatus:        runtime,
 		MutationSetter:        runtime,
 		LastReader:            lastaction.New(managedLastReader{runtime: runtime}),

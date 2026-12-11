@@ -120,6 +120,7 @@ type Dependencies struct {
 	MutationPolicy        MutationPolicy
 	ResolveWriteTarget    func(string) (string, error)
 	ResolveMutationPolicy func(string) (bool, string, error)
+	DiscoveryPolicy       func(string) (bool, error)
 	MutationStatus        mutationcli.Status
 	MutationSetter        mutationcli.Setter
 	LastReader            lastcli.Reader
@@ -282,15 +283,15 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 	}
 	if selection.Wants("capability") {
 		root.AddCommand(capabilitycli.New(capabilitycli.Dependencies{
-			Lister:                deps.Lister,
-			Getter:                deps.Getter,
-			Renderer:              deps.Renderer,
-			MutationsEnabled:      deps.MutationsEnabled,
-			ResolveMutationPolicy: deps.ResolveMutationPolicy,
-			ListUse:               deps.ListUse,
-			ListShort:             deps.ListShort,
-			GetUse:                deps.GetUse,
-			GetShort:              deps.GetShort,
+			Lister:           deps.Lister,
+			Getter:           deps.Getter,
+			Renderer:         deps.Renderer,
+			MutationsEnabled: deps.MutationsEnabled,
+			DiscoveryPolicy:  deps.DiscoveryPolicy,
+			ListUse:          deps.ListUse,
+			ListShort:        deps.ListShort,
+			GetUse:           deps.GetUse,
+			GetShort:         deps.GetShort,
 		}))
 	}
 	if deps.EnvironmentProfiles != nil && selection.Wants("env") {

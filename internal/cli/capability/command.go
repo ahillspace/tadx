@@ -27,15 +27,15 @@ type Renderer interface {
 
 // Dependencies contains this domain's narrow wiring.
 type Dependencies struct {
-	Lister                Lister
-	Getter                Getter
-	Renderer              Renderer
-	MutationsEnabled      bool
-	ResolveMutationPolicy func(string) (bool, string, error)
-	ListUse               string
-	ListShort             string
-	GetUse                string
-	GetShort              string
+	Lister           Lister
+	Getter           Getter
+	Renderer         Renderer
+	MutationsEnabled bool
+	DiscoveryPolicy  func(string) (bool, error)
+	ListUse          string
+	ListShort        string
+	GetUse           string
+	GetShort         string
 }
 
 // New creates the capability command and registers its implemented operations.
@@ -84,9 +84,9 @@ func newList(deps Dependencies) *cobra.Command {
 				Full: full, JSON: jsonOutput,
 			}
 			enabled := deps.MutationsEnabled
-			if deps.ResolveMutationPolicy != nil {
+			if deps.DiscoveryPolicy != nil {
 				var err error
-				enabled, _, err = deps.ResolveMutationPolicy(alias)
+				enabled, err = deps.DiscoveryPolicy(alias)
 				if err != nil {
 					// Capability metadata is local and remains useful even when
 					// the effective policy cannot be established. Keep the
@@ -141,18 +141,12 @@ func newGet(deps Dependencies) *cobra.Command {
 			return nil
 		},
 		RunE: func(command *cobra.Command, args []string) error {
-			enabled := deps.MutationsEnabled
-			if deps.ResolveMutationPolicy != nil {
-				var err error
-				alias, _ := command.Flags().GetString("environment")
-				enabled, _, err = deps.ResolveMutationPolicy(alias)
-				if err != nil {
-					return err
-				}
-			}
-			output, err := deps.Getter.Execute(command.Context(), capabilityget.Input{ID: args[0], MutationsEnabled: enabled})
+			alias, _ := command.Flags().GetString("environment")
+			output, err := deps.Getter.Execute(command.Context(), capabilityget.Input{
+				ID: args[0], Environment: alias, ExplicitConfig: command.Flags().Changed("config"),
+			})
 			if err != nil {
-				return err
+				return clierr.WithOutput(output, err)
 			}
 			return deps.Renderer.Render(output)
 		},

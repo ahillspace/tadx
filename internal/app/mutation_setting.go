@@ -166,3 +166,33 @@ func (r *runtimeDependencies) mutationPolicy(alias string) (bool, string, error)
 	state, err := r.ReadMutationSetting(context.Background(), alias)
 	return state.Enabled, state.Source, err
 }
+
+// ValidateSelection checks explicitly requested settings even when the
+// capability's availability does not depend on site consent.
+func (s registrySource) ValidateSelection(alias string) error {
+	if alias != "" {
+		_, _, err := s.runtime.environment(alias, false)
+		return err
+	}
+	_, err := s.runtime.configuration()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// MutationsEnabled describes the invocation snapshot for discovery only.
+// Execution checks current saved consent through ReadMutationSetting.
+func (s registrySource) MutationsEnabled(alias string) (bool, error) {
+	cfg, environment, err := s.runtime.environment(alias, false)
+	if err != nil {
+		if alias == "" {
+			if _, loadErr := errors.AsType[*config.LoadError](err); !loadErr || errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+		}
+		return false, err
+	}
+	state, err := siteMutationSetting(cfg, environment)
+	return state.Enabled, err
+}

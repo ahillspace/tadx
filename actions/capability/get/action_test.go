@@ -13,33 +13,43 @@ import (
 )
 
 type source struct {
-	item capabilityget.Capability
-	ok   bool
+	item    capabilityget.Capability
+	ok      bool
+	enabled bool
 }
 
 func (s source) Get(context.Context, string) (capabilityget.Capability, bool) {
 	return s.item, s.ok
 }
 
+func (s source) ValidateSelection(string) error { return errors.New("unexpected selection validation") }
+
+func (s source) MutationsEnabled(string) (bool, error) {
+	if !s.item.RemoteMutation {
+		return false, errors.New("unexpected consent lookup")
+	}
+	return s.enabled, nil
+}
+
 func TestExecuteReturnsExactCapability(t *testing.T) {
-	want := capabilityget.Capability{ID: "capability.get", Command: "capability get", Owner: "cli"}
+	want := capabilityget.Capability{ID: "capability.get", Command: "capability get", Owner: "cli", ImplementationState: "implemented"}
 	got, err := capabilityget.New(source{item: want, ok: true}).Execute(context.Background(), capabilityget.Input{ID: want.ID})
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
-	if got.Capability.ID != want.ID || got.Capability.Command != want.Command {
+	if got.Capability.ID != want.ID || got.Capability.Command != want.Command || !got.Capability.ExecutionEnabled {
 		t.Fatalf("Capability = %#v, want %#v", got.Capability, want)
 	}
 }
 
 func TestExecuteReportsMutationExecutionState(t *testing.T) {
 	item := capabilityget.Capability{ID: "workbook.publish", RemoteMutation: true, ImplementationState: "implemented"}
-	action := capabilityget.New(source{item: item, ok: true})
 	for _, test := range []struct {
 		enabled bool
 		want    bool
 	}{{false, false}, {true, true}} {
-		got, err := action.Execute(context.Background(), capabilityget.Input{ID: item.ID, MutationsEnabled: test.enabled})
+		action := capabilityget.New(source{item: item, ok: true, enabled: test.enabled})
+		got, err := action.Execute(context.Background(), capabilityget.Input{ID: item.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
