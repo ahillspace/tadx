@@ -2,7 +2,10 @@ package managedpolicy
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
+
+	"github.com/ahillspace/tadx/internal/capability"
 )
 
 // InstallOptions select a fresh template and destination, independently of the active locator.
@@ -31,7 +34,19 @@ type installBackend interface {
 	publish(string) (bool, error)
 }
 
-func installWith(ctx context.Context, out InstallResult, data []byte, backend installBackend) (InstallResult, error) {
+func installRequest(name string) (InstallResult, error) {
+	if name == "" {
+		name = "superuser"
+	}
+	name, err := templateName(name)
+	return InstallResult{Template: name, Phase: "validation"}, err
+}
+
+func installWith(ctx context.Context, out InstallResult, definitions []capability.Definition, backend installBackend) (InstallResult, error) {
+	data, err := json.MarshalIndent(templateDocument(out.Template, definitions), "", "  ")
+	if err != nil {
+		return out, err
+	}
 	out.Phase = "prepare"
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -55,7 +70,7 @@ func installWith(ctx context.Context, out InstallResult, data []byte, backend in
 		return out, err
 	}
 	out.Phase = "write"
-	if err := backend.write(out.Path, data); err != nil {
+	if err := backend.write(out.Path, append(data, '\n')); err != nil {
 		return out, err
 	}
 	out.PolicyWritten = true

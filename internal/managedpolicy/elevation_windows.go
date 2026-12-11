@@ -13,7 +13,6 @@ import (
 
 	"github.com/ahillspace/tadx/internal/capability"
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 )
 
 const installHelperArgument = "__tadx-policy-install"
@@ -27,10 +26,7 @@ func RunInstallHelper(args []string, definitions []capability.Definition) (bool,
 	if len(args) != 3 || !windows.GetCurrentProcessToken().IsElevated() {
 		return true, 1
 	}
-	out, data, err := prepareInstall(InstallOptions{Directory: args[1], Template: args[2]}, definitions)
-	if err == nil {
-		out, err = installWith(context.Background(), out, data, &windowsInstaller{root: registry.LOCAL_MACHINE, key: locatorKey, definitions: definitions})
-	}
+	out, err := runWindowsInstall(context.Background(), InstallOptions{Directory: args[1], Template: args[2]}, definitions, true, nil)
 	return true, encodeInstallExit(out, err)
 }
 

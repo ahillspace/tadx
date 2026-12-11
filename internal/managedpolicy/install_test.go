@@ -9,6 +9,7 @@ import (
 )
 
 type fixtureInstaller struct {
+	data   []byte
 	events []string
 	fail   string
 	active string
@@ -26,8 +27,11 @@ func (f *fixtureInstaller) current() (string, error)             { return f.acti
 func (f *fixtureInstaller) prepare(string) (func(), bool, error) {
 	return func() {}, true, f.step("prepare")
 }
-func (f *fixtureInstaller) write(string, []byte) error { return f.step("write") }
-func (f *fixtureInstaller) verify(string) error        { return f.step("verify") }
+func (f *fixtureInstaller) write(_ string, data []byte) error {
+	f.data = data
+	return f.step("write")
+}
+func (f *fixtureInstaller) verify(string) error { return f.step("verify") }
 func (f *fixtureInstaller) publish(string) (bool, error) {
 	err := f.step("locator")
 	return err == nil, err
@@ -35,7 +39,7 @@ func (f *fixtureInstaller) publish(string) (bool, error) {
 
 func TestInstallPublishesOnlyAfterProtectedPolicy(t *testing.T) {
 	f := &fixtureInstaller{}
-	out, err := installWith(t.Context(), InstallResult{Path: "selected/managed-policy.json", Template: "admin"}, []byte("policy"), f)
+	out, err := installWith(t.Context(), InstallResult{Path: "selected/managed-policy.json", Template: "superuser"}, testCatalog(), f)
 	if err != nil || !out.PolicyWritten || !out.LocatorPublished || !out.Active {
 		t.Fatalf("receipt=%+v error=%v", out, err)
 	}
@@ -52,7 +56,7 @@ func TestInstallFailureReceipts(t *testing.T) {
 				if alreadyActive {
 					f.active = "selected/managed-policy.json"
 				}
-				out, err := installWith(t.Context(), InstallResult{Path: "selected/managed-policy.json", Template: "admin"}, nil, f)
+				out, err := installWith(t.Context(), InstallResult{Path: "selected/managed-policy.json", Template: "superuser"}, nil, f)
 				written := fail == "verify" || fail == "locator"
 				if err == nil || out.Phase != fail || out.PolicyWritten != written || out.LocatorPublished || out.Active != (written && alreadyActive) {
 					t.Fatalf("receipt=%+v error=%v", out, err)
@@ -83,7 +87,7 @@ func TestInstallationWarningsInspectConfirmedDestinationOnly(t *testing.T) {
 		return []byte("malformed installed JSON"), []ProtectionCheck{{Kind: "ancestor-owner-acl-and-links", Reason: "unprotected"}}, nil
 	}
 	for _, result := range []InstallResult{{Path: destination}, {PolicyWritten: true}} {
-		if warnings := installationWarnings(result, read); len(warnings) != 0 {
+		if warnings := installationWarnings(result, true, read); len(warnings) != 0 {
 			t.Fatalf("unconfirmed destination warnings=%v", warnings)
 		}
 	}
@@ -91,10 +95,13 @@ func TestInstallationWarningsInspectConfirmedDestinationOnly(t *testing.T) {
 		t.Fatalf("unconfirmed destination inspected %d times", called)
 	}
 	result := InstallResult{Path: destination, PolicyWritten: true, Phase: "locator"}
-	if warnings := installationWarnings(result, read); len(warnings) != 1 || called != 1 {
+	if warnings := installationWarnings(result, false, read); len(warnings) != 0 || called != 0 {
+		t.Fatalf("Unix destination warnings=%v calls=%d", warnings, called)
+	}
+	if warnings := installationWarnings(result, true, read); len(warnings) != 1 || called != 1 {
 		t.Fatalf("confirmed destination warnings=%v calls=%d", warnings, called)
 	}
-	if warnings := installationWarnings(result, read); len(warnings) != 1 || called != 2 {
+	if warnings := installationWarnings(result, true, read); len(warnings) != 1 || called != 2 {
 		t.Fatalf("destination warning read was reused: warnings=%v calls=%d", warnings, called)
 	}
 }
@@ -115,7 +122,7 @@ func TestInstallationWarningsPreserveReadOutcomes(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			result := InstallResult{Path: "chosen/managed-policy.json", PolicyWritten: true, Phase: "verify"}
 			checks := []ProtectionCheck{{Kind: "ancestor-owner-acl-and-links", Passed: !test.ancestor}, {Kind: "owner-acl-and-links", Passed: false}}
-			warnings := installationWarnings(result, func(string) ([]byte, []ProtectionCheck, error) {
+			warnings := installationWarnings(result, true, func(string) ([]byte, []ProtectionCheck, error) {
 				return []byte("not JSON"), checks, test.err
 			})
 			if len(warnings) != test.warnings || result.Active || result.LocatorPublished || result.Phase != "verify" {
