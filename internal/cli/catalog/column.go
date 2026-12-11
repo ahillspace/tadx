@@ -17,7 +17,7 @@ func newColumn(d Dependencies, selected ...string) *cobra.Command {
 }
 func newColumnList(d Dependencies) *cobra.Command {
 	var in catalogread.ColumnListInput
-	c := &cobra.Command{Use: "list", Short: "List bounded upstream column identities.", Annotations: map[string]string{"tadx.capability": "catalog.column.list"}, Args: noArgs("catalog.column.list", func() error { return catalogread.ValidateColumnListInput(in) }), RunE: func(c *cobra.Command, _ []string) error {
+	c := &cobra.Command{Use: "list", Short: "List bounded upstream column identities.", Annotations: map[string]string{"tadx.capability": "catalog.column.list"}, Args: noArgs("catalog.column.list", func() error { return catalogread.ValidateColumnListInput(in) }, "name"), RunE: func(c *cobra.Command, _ []string) error {
 		if d.ColumnLister == nil {
 			return missing("catalog.column.list")
 		}

@@ -21,6 +21,9 @@ type DatabaseListReader interface {
 }
 
 func ValidateDatabaseListInput(in DatabaseListInput) error {
+	if reason := identityReason(in.Name); reason != "" {
+		return databaseListUsage(reason)
+	}
 	if reason := listLimitReason(in.Limit, in.All); reason != "" {
 		return databaseListUsage(reason)
 	}

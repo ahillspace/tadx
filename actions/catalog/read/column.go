@@ -3,7 +3,6 @@ package read
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/errs"
@@ -22,13 +21,13 @@ type ColumnListReader interface {
 }
 
 func ValidateColumnListInput(in ColumnListInput) error {
-	if identityReason(in.TableID) != "" {
-		return columnListUsage("parent identity must be exact and contain no surrounding whitespace or control characters")
+	if reason := identityReason(in.Name, in.TableID); reason != "" {
+		return columnListUsage(reason)
 	}
 	if reason := listLimitReason(in.Limit, in.All); reason != "" {
 		return columnListUsage(reason)
 	}
-	if strings.TrimSpace(in.TableID) == "" {
+	if in.TableID == "" {
 		return columnListUsage("column listing requires an exact --table-id")
 	}
 	return nil
@@ -146,8 +145,8 @@ func ValidateColumnInspectInput(in ColumnInspectInput) error {
 	if reason := selectorReason(in.ID, in.MetadataID); reason != "" {
 		return columnInspectUsage(reason)
 	}
-	if in.ID != "" && strings.TrimSpace(in.TableID) == "" {
-		return columnInspectUsage("--id requires --table-id for a column")
+	if in.ID != "" && in.TableID == "" || in.MetadataID != "" && in.TableID != "" {
+		return columnInspectUsage("select --metadata-id alone or --id with --table-id")
 	}
 	return nil
 }

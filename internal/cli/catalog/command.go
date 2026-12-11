@@ -4,6 +4,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	catalogaudit "github.com/ahillspace/tadx/actions/catalog/audit"
 	catalogread "github.com/ahillspace/tadx/actions/catalog/read"
@@ -79,10 +80,15 @@ func New(d Dependencies, selected ...string) *cobra.Command {
 func NewGroup() *cobra.Command {
 	return &cobra.Command{Use: "catalog", Short: "Inspect and enrich Tableau metadata, lineage, and labels."}
 }
-func noArgs(op string, validate func() error) func(*cobra.Command, []string) error {
+func noArgs(op string, validate func() error, optionalSelectors ...string) func(*cobra.Command, []string) error {
 	return func(c *cobra.Command, args []string) error {
 		if err := cobra.NoArgs(c, args); err != nil {
 			return clierr.Usage(op, err)
+		}
+		for _, name := range optionalSelectors {
+			if flag := c.Flags().Lookup(name); flag.Changed && flag.Value.String() == "" {
+				return clierr.Usage(op, fmt.Errorf("--%s cannot be empty", name))
+			}
 		}
 		return validate()
 	}

@@ -21,8 +21,8 @@ type TableListReader interface {
 }
 
 func ValidateTableListInput(in TableListInput) error {
-	if identityReason(in.DatabaseID) != "" {
-		return tableListUsage("parent identity must be exact and contain no surrounding whitespace or control characters")
+	if reason := identityReason(in.Name, in.DatabaseID); reason != "" {
+		return tableListUsage(reason)
 	}
 	if reason := listLimitReason(in.Limit, in.All); reason != "" {
 		return tableListUsage(reason)

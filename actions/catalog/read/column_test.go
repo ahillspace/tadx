@@ -2,8 +2,10 @@ package read
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/value"
 )
 
@@ -57,10 +59,16 @@ func (r *columnInspectReaderStub) DiscoverColumns(context.Context, value.Metadat
 	return value.MetadataPage[value.MetadataColumn]{Items: []value.MetadataColumn{r.item}, Complete: true}, nil
 }
 func TestColumnInspectExactSelectorBeforeRead(t *testing.T) {
-	r := &columnInspectReaderStub{}
-	_, e := InspectColumn(context.Background(), r, ColumnInspectInput{ID: "x", MetadataID: "y"})
-	if e == nil || r.calls != 0 {
-		t.Fatal("conflicting selectors reached provider")
+	for _, in := range []ColumnInspectInput{
+		{ID: "x", MetadataID: "y"},
+		{ID: "x"},
+		{MetadataID: "y", TableID: "parent"},
+	} {
+		r := &columnInspectReaderStub{}
+		_, err := InspectColumn(t.Context(), r, in)
+		if usage, ok := errors.AsType[*errs.Error](err); !ok || usage.Kind != errs.KindUsage || r.calls != 0 {
+			t.Fatalf("input %+v: calls=%d err=%v", in, r.calls, err)
+		}
 	}
 }
 func TestColumnInspectRejectWrongIdentity(t *testing.T) {
