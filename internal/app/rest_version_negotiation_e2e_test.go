@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,15 +13,17 @@ import (
 	"testing"
 
 	"github.com/ahillspace/tadx/internal/app"
+	"github.com/ahillspace/tadx/internal/errs"
 )
 
 func TestRESTVersionNegotiationThroughCLI(t *testing.T) {
 	for _, scenario := range []struct {
 		name, reported, selected string
-		unsupported              bool
+		unsupported, rejected    bool
 	}{
 		{name: "older server", reported: "3.9", selected: "3.9"},
 		{name: "newer server", reported: "4.0", selected: "3.29"},
+		{name: "rejected PAT", reported: "3.9", selected: "3.9", rejected: true},
 		{name: "below PAT minimum", reported: "3.5", unsupported: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -38,6 +41,10 @@ func TestRESTVersionNegotiationThroughCLI(t *testing.T) {
 					if scenario.unsupported || r.URL.Path != "/api/"+scenario.selected+"/auth/signin" || discoveries.Load() != 1 {
 						t.Error("sign-in did not use successful server version discovery")
 						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if scenario.rejected {
+						w.WriteHeader(http.StatusUnauthorized)
 						return
 					}
 					_, _ = io.WriteString(w, `{"credentials":{"token":"fixture-session","site":{"id":"site-id"},"user":{"id":"user-id"}}}`)
@@ -61,7 +68,20 @@ func TestRESTVersionNegotiationThroughCLI(t *testing.T) {
 			if discoveries.Load() != 1 {
 				t.Errorf("discoveries=%d; want one per command", discoveries.Load())
 			}
+			var response errs.Envelope
+			if err := json.Unmarshal([]byte(result.String()), &response); err != nil {
+				t.Fatal(err)
+			}
+			if scenario.rejected {
+				if code != 1 || signins.Load() != 1 || response.Error.Phase != "" || response.Error.Outcome != "" {
+					t.Error("a rejected sign-in must not be reported as a setup failure")
+				}
+				return
+			}
 			if scenario.unsupported {
+				if response.Error.Phase != errs.PhaseSetup || response.Error.Outcome != errs.OutcomeNotAttempted {
+					t.Errorf("discovery failure phase=%q outcome=%q", response.Error.Phase, response.Error.Outcome)
+				}
 				if code != 1 || signins.Load() != 0 || !strings.Contains(result.String(), "3.6") || !strings.Contains(result.String(), "3.5") {
 					t.Error("unsupported server must fail with both versions before sign-in")
 				}

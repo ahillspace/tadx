@@ -50,6 +50,11 @@ func (a *CheckAction) Execute(ctx context.Context, input CheckInput) (CheckOutpu
 		failure := &errs.Error{ID: "auth.check.authenticate", Kind: errs.KindOperation, Operation: "auth.check", Environment: target.Environment, Site: target.SiteContentURL, Summary: "Authentication check failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(err)}
 		if structured, ok := errors.AsType[*errs.Error](err); ok {
 			failure.Phase, failure.Outcome = structured.Phase, structured.Outcome
+		} else if _, setup := errors.AsType[interface {
+			error
+			SignInNotAttempted()
+		}](err); setup {
+			failure.Phase, failure.Outcome = errs.PhaseSetup, errs.OutcomeNotAttempted
 		}
 		return out, failure
 	}

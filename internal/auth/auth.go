@@ -63,6 +63,13 @@ type Signer interface {
 	SignIn(context.Context, SignInRequest) (SignInResponse, error)
 }
 
+// SignInSetupError reports that the signer failed before submitting credentials.
+type SignInSetupError struct{ Cause error }
+
+func (e *SignInSetupError) Error() string     { return e.Cause.Error() }
+func (e *SignInSetupError) Unwrap() error     { return e.Cause }
+func (*SignInSetupError) SignInNotAttempted() {}
+
 // SignInRequest is the internal handoff to a Tableau PAT sign-in client.
 // Its formatting methods always redact credential values.
 type SignInRequest struct {
@@ -189,7 +196,11 @@ func signIn(ctx context.Context, target Target, credentials PATCredentials, sign
 		Operation:      target.Operation,
 	})
 	if err != nil {
-		return SignInResponse{}, fmt.Errorf("sign in: %w", redactError(err, name, secret))
+		safe := redactError(err, name, secret)
+		if _, setup := errors.AsType[*SignInSetupError](err); setup {
+			safe = &SignInSetupError{Cause: safe}
+		}
+		return SignInResponse{}, fmt.Errorf("sign in: %w", safe)
 	}
 	if response.Token == "" {
 		return SignInResponse{}, errors.New("sign in returned an empty session token")

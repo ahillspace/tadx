@@ -132,7 +132,7 @@ type commandSigner struct{ runtime *runtimeDependencies }
 func (s commandSigner) SignIn(ctx context.Context, request coreauth.SignInRequest) (coreauth.SignInResponse, error) {
 	transport, err := s.runtime.transport(ctx, request.ServerURL)
 	if err != nil {
-		return coreauth.SignInResponse{}, err
+		return coreauth.SignInResponse{}, &coreauth.SignInSetupError{Cause: err}
 	}
 	return tableauauth.NewClient(transport).SignIn(ctx, request)
 }
