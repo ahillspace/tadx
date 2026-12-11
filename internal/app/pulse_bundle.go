@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	pulsedefinition "github.com/ahillspace/tadx/actions/pulse/definition"
 	"github.com/ahillspace/tadx/internal/artifact"
@@ -52,22 +53,57 @@ func (c *pulseCommands) PublishPulseDefinition(ctx context.Context, input pulsed
 
 type pulseBundleAdapter struct{ connection pulseConnection }
 
+// Decode only known destination field references. The raw contract has already
+// checked required fields and saved shapes, including partially inherited goals.
+type pulseBundleFilter struct {
+	Field string `json:"field"`
+}
+
+type pulseBundleBasic struct {
+	Measure       tableaupulse.Measure       `json:"measure"`
+	TimeDimension tableaupulse.TimeDimension `json:"time_dimension"`
+	Filters       []pulseBundleFilter        `json:"filters"`
+}
+
+type pulseBundleCompareConfig struct {
+	Overrides []struct {
+		ComparisonTime tableaupulse.TimeDimension `json:"comparison_time"`
+		ReferenceTime  tableaupulse.TimeDimension `json:"reference_time"`
+	} `json:"comparison_period_override"`
+}
+
+type pulseBundleComparison struct {
+	Config pulseBundleCompareConfig `json:"compare_config"`
+	Nested *pulseBundleComparison   `json:"nestedComparison"`
+}
+
 func (a pulseBundleAdapter) ValidateDefinition(ctx context.Context, data json.RawMessage, metrics []pulsedefinition.PublishMetric) error {
-	// The raw contract validates saved business sections before this boundary.
-	// Decode only destination-validation inputs without narrowing unrelated wire shapes.
 	var request struct {
 		Specification struct {
-			Datasource         tableaupulse.Datasource `json:"datasource"`
-			BasicSpecification struct {
-				Measure       tableaupulse.Measure       `json:"measure"`
-				TimeDimension tableaupulse.TimeDimension `json:"time_dimension"`
-				Filters       json.RawMessage            `json:"filters"`
-			} `json:"basic_specification"`
+			Datasource tableaupulse.Datasource `json:"datasource"`
+			Basic      pulseBundleBasic        `json:"basic_specification"`
 		} `json:"specification"`
 		ExtensionOptions struct {
 			AllowedDimensions    []string `json:"allowed_dimensions"`
 			AllowedGranularities []string `json:"allowed_granularities"`
+			Calendar             struct {
+				Day           string `json:"day_of_year_field"`
+				MonthName     string `json:"month_name_field"`
+				Month         string `json:"month_of_year_field"`
+				Quarter       string `json:"quarter_field"`
+				ReferenceDate string `json:"reference_date_field"`
+				Week          string `json:"week_of_year_field"`
+				Year          string `json:"year_field"`
+			} `json:"custom_calendar"`
 		} `json:"extension_options"`
+		Goals []struct {
+			Basic     pulseBundleBasic `json:"basic_specification"`
+			Threshold pulseBundleBasic `json:"threshold_basic_specification"`
+		} `json:"datasource_goals"`
+		Comparisons struct {
+			Items  []pulseBundleComparison `json:"comparisons"`
+			Nested *pulseBundleComparison  `json:"nestedComparison"`
+		} `json:"comparisons"`
 	}
 	if err := json.Unmarshal(data, &request); err != nil {
 		return err
@@ -76,54 +112,60 @@ func (a pulseBundleAdapter) ValidateDefinition(ctx context.Context, data json.Ra
 	if err != nil {
 		return err
 	}
-	fields := map[string][]fieldcatalog.Field{}
-	for _, field := range schema.Fields {
-		fields[field.ID] = append(fields[field.ID], field)
-	}
-	validator := pulseDefinitionFieldValidator{}
-	if err := validator.validateFields(fields, pulsedefinition.CreateFieldReferences{DatasourceLUID: request.Specification.Datasource.ID, MeasureField: request.Specification.BasicSpecification.Measure.Field, Aggregation: request.Specification.BasicSpecification.Measure.Aggregation, TimeDimension: request.Specification.BasicSpecification.TimeDimension.Field, AllowedDimensions: request.ExtensionOptions.AllowedDimensions}); err != nil {
+	fields := indexPulseBundleFields(schema.Fields)
+	if err := fields.basic(request.Specification.Basic); err != nil {
 		return err
 	}
-	if err := validatePulseBundleFilters(fields, request.Specification.BasicSpecification.Filters); err != nil {
-		return fmt.Errorf("fixed filters: %w", err)
+	options := request.ExtensionOptions
+	for _, id := range options.AllowedDimensions {
+		if err := fields.check(id, "dimension"); err != nil {
+			return fmt.Errorf("allowed dimension %q: %w", id, err)
+		}
+	}
+	c := options.Calendar
+	for _, id := range []string{c.Day, c.MonthName, c.Month, c.Quarter, c.ReferenceDate, c.Week, c.Year} {
+		if id != "" {
+			if err := fields.check(id, "dimension", "measure", "date"); err != nil {
+				return fmt.Errorf("custom calendar: %w", err)
+			}
+		}
+	}
+	for i, goal := range request.Goals {
+		if err := fields.basic(goal.Basic); err != nil {
+			return fmt.Errorf("datasource goal %d: %w", i, err)
+		}
+		if err := fields.basic(goal.Threshold); err != nil {
+			return fmt.Errorf("datasource goal %d threshold: %w", i, err)
+		}
+	}
+	for i := range request.Comparisons.Items {
+		if err := fields.comparison(&request.Comparisons.Items[i]); err != nil {
+			return fmt.Errorf("comparison %d: %w", i, err)
+		}
+	}
+	if err := fields.comparison(request.Comparisons.Nested); err != nil {
+		return fmt.Errorf("nested comparison: %w", err)
 	}
 	for _, metric := range metrics {
-		var specification map[string]json.RawMessage
-		if json.Unmarshal(metric.Specification, &specification) != nil || specification == nil {
-			return errors.New("metric specification must be an object")
+		var specification struct {
+			Period struct {
+				Granularity string `json:"granularity"`
+			} `json:"measurement_period"`
+			Filters    []pulseBundleFilter      `json:"filters"`
+			Comparison pulseBundleCompareConfig `json:"comparison"`
 		}
-		var period map[string]json.RawMessage
-		if json.Unmarshal(specification["measurement_period"], &period) != nil || len(period) == 0 {
-			return errors.New("metric measurement period must be complete")
+		if err := json.Unmarshal(metric.Specification, &specification); err != nil {
+			return fmt.Errorf("metric %q: %w", metric.LUID, err)
 		}
-		if err := validatePulseBundleFilters(fields, specification["filters"]); err != nil {
-			return fmt.Errorf("metric %q filters: %w", metric.LUID, err)
+		if err := fields.overrides(specification.Comparison); err != nil {
+			return fmt.Errorf("metric %q comparison: %w", metric.LUID, err)
 		}
-		var granularity string
-		if json.Unmarshal(period["granularity"], &granularity) != nil || granularity == "" {
-			return errors.New("metric measurement period granularity is missing")
+		if !slices.Contains(options.AllowedGranularities, specification.Period.Granularity) {
+			return fmt.Errorf("metric %q granularity %q is not allowed by its saved definition", metric.LUID, specification.Period.Granularity)
 		}
-		allowedGranularity := false
-		for _, allowed := range request.ExtensionOptions.AllowedGranularities {
-			if granularity == allowed {
-				allowedGranularity = true
-			}
-		}
-		if !allowedGranularity {
-			return fmt.Errorf("metric %q granularity %q is not allowed by its saved definition", metric.LUID, granularity)
-		}
-		var filters []struct {
-			Field string `json:"field"`
-		}
-		_ = json.Unmarshal(specification["filters"], &filters)
-		for _, filter := range filters {
-			allowed := false
-			for _, dimension := range request.ExtensionOptions.AllowedDimensions {
-				if filter.Field == dimension {
-					allowed = true
-				}
-			}
-			if !allowed {
+		for _, filter := range specification.Filters {
+			// Every allowed dimension was checked against the destination above.
+			if !slices.Contains(options.AllowedDimensions, filter.Field) {
 				return fmt.Errorf("metric %q filter %q is not an adjustable dimension", metric.LUID, filter.Field)
 			}
 		}
@@ -131,18 +173,85 @@ func (a pulseBundleAdapter) ValidateDefinition(ctx context.Context, data json.Ra
 	return nil
 }
 
-func validatePulseBundleFilters(fields map[string][]fieldcatalog.Field, raw json.RawMessage) error {
-	var filters []map[string]json.RawMessage
-	if json.Unmarshal(raw, &filters) != nil || filters == nil {
-		return errors.New("filters require an explicit complete array")
+type pulseBundleFields map[string]struct {
+	field *fieldcatalog.Field
+	count int
+}
+
+func indexPulseBundleFields(schema []fieldcatalog.Field) pulseBundleFields {
+	fields := make(pulseBundleFields, len(schema))
+	for i := range schema {
+		id := schema[i].ID
+		match := fields[id]
+		match.field = &schema[i]
+		match.count++
+		fields[id] = match
 	}
-	for _, filter := range filters {
-		var id string
-		if json.Unmarshal(filter["field"], &id) != nil || id == "" {
-			return errors.New("filter field identity is missing")
+	return fields
+}
+
+func (fields pulseBundleFields) exact(id string) (fieldcatalog.Field, error) {
+	match := fields[id]
+	if match.count != 1 {
+		return fieldcatalog.Field{}, fmt.Errorf("exact field ID %q matched %d fields", id, match.count)
+	}
+	return *match.field, nil
+}
+
+func (fields pulseBundleFields) check(id string, roles ...string) error {
+	field, err := fields.exact(id)
+	if err != nil {
+		return err
+	}
+	return validatePulseField(field, roles...)
+}
+
+func (fields pulseBundleFields) basic(spec pulseBundleBasic) error {
+	if id := spec.Measure.Field; id != "" {
+		measure, err := fields.exact(id)
+		if err != nil {
+			return fmt.Errorf("measure field: %w", err)
 		}
-		if _, err := exactPulseField(fields, id, "dimension", "date"); err != nil {
+		if spec.Measure.Aggregation == "" {
+			// A goal can inherit its aggregation.
+			err = validatePulseField(measure, "measure", "dimension")
+		} else {
+			err = validatePulseMeasure(measure, spec.Measure.Aggregation)
+		}
+		if err != nil {
+			return fmt.Errorf("measure field: %w", err)
+		}
+	}
+	if id := spec.TimeDimension.Field; id != "" {
+		if err := fields.check(id, "date"); err != nil {
+			return fmt.Errorf("time dimension: %w", err)
+		}
+	}
+	for _, filter := range spec.Filters {
+		if err := fields.check(filter.Field, "dimension", "date"); err != nil {
+			return fmt.Errorf("fixed filters: %w", err)
+		}
+	}
+	return nil
+}
+
+func (fields pulseBundleFields) comparison(item *pulseBundleComparison) error {
+	for ; item != nil; item = item.Nested {
+		if err := fields.overrides(item.Config); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (fields pulseBundleFields) overrides(config pulseBundleCompareConfig) error {
+	for _, override := range config.Overrides {
+		for _, id := range []string{override.ComparisonTime.Field, override.ReferenceTime.Field} {
+			if id != "" {
+				if err := fields.check(id, "date"); err != nil {
+					return fmt.Errorf("comparison period override: %w", err)
+				}
+			}
 		}
 	}
 	return nil

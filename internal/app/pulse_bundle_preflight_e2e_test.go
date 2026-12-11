@@ -28,10 +28,18 @@ type pulsePreflightFixture struct {
 
 func newPulsePreflightFixture(t *testing.T) *pulsePreflightFixture {
 	t.Helper()
+	return pullPulsePreflightFixture(t, preflightDefinition, "")
+}
+
+func pullPulsePreflightFixture(t *testing.T, definition, comparison string) *pulsePreflightFixture {
+	t.Helper()
 	fixture := &pulsePreflightFixture{}
 	specs := []string{
 		`{"measurement_period":{"granularity":"GRANULARITY_BY_MONTH","range":"RANGE_CURRENT_PARTIAL"},"filters":[]}`,
 		`{"measurement_period":{"granularity":"GRANULARITY_BY_DAY","range":"RANGE_LAST_N","last_n":17,"offset":3},"filters":[{"field":"Region","operator":"OPERATOR_NOT_EQUAL","categorical_values":[{"string_value":"West"},{"null_value":"NULL_VALUE"}],"include_null":true}]}`,
+	}
+	if comparison != "" {
+		specs[1] = strings.Replace(specs[1], `"measurement_period":`, `"comparison":`+comparison+`,"measurement_period":`, 1)
 	}
 	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fixture.requests.Add(1)
@@ -49,7 +57,7 @@ func newPulsePreflightFixture(t *testing.T) *pulsePreflightFixture {
 		case "/api/3.29/auth/signin":
 			io.WriteString(w, `{"credentials":{"token":"fixture-session","site":{"id":"site-1"},"user":{"id":"user-1"}}}`)
 		case "/api/-/pulse/definitions/source-definition":
-			io.WriteString(w, preflightDefinition)
+			io.WriteString(w, definition)
 		case "/api/-/pulse/definitions/source-definition/metrics":
 			io.WriteString(w, `{"metrics":[{"id":"source-default","definition_id":"source-definition","is_default":true},{"id":"source-variant","definition_id":"source-definition","is_default":false}]}`)
 		case "/api/-/pulse/metrics:batchGet":
@@ -57,7 +65,7 @@ func newPulsePreflightFixture(t *testing.T) *pulsePreflightFixture {
 		case "/api/3.29/sites/site-1/datasources/destination-ds":
 			io.WriteString(w, `<tsResponse><datasource id="destination-ds" name="Orders"><project id="project-1" name="Test"/></datasource></tsResponse>`)
 		case "/api/v1/vizql-data-service/read-metadata":
-			io.WriteString(w, `{"data":[{"fieldName":"Revenue","dataType":"REAL","fieldRole":"MEASURE"},{"fieldName":"Order Date","dataType":"DATE","fieldRole":"DIMENSION"},{"fieldName":"Region","dataType":"STRING","fieldRole":"DIMENSION"}]}`)
+			io.WriteString(w, `{"data":[{"fieldName":"Revenue","dataType":"REAL","fieldRole":"MEASURE"},{"fieldName":"Order Date","dataType":"DATE","fieldRole":"DIMENSION"},{"fieldName":"Region","fieldCaption":"Area","dataType":"STRING","fieldRole":"DIMENSION"}]}`)
 		default:
 			t.Errorf("unexpected fixture request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -187,5 +195,46 @@ func TestPulseBundleSupportedPeriodAndNullValuesPreviewThroughCLI(t *testing.T) 
 	}
 	if fixture.signins.Load() != 1 || !strings.Contains(out.String(), "source-variant") {
 		t.Fatalf("signins%d output%s", fixture.signins.Load(), out.String())
+	}
+}
+
+func TestPulseBundleDestinationFieldsThroughCLI(t *testing.T) {
+	const override = `{"comparison_period_override":[{"comparison_time":{"field":"Missing"},"reference_time":{"field":"Order Date"}}]}`
+	const nested = `{"nestedComparison":{"compare_config":` + override + `}}`
+	for _, tt := range []struct {
+		name, original, replacement, metricComparison, want string
+	}{
+		{"goal measure", `"datasource_goals":[]`, `"datasource_goals":[{"basic_specification":{"measure":{"field":"Missing"}}}]`, "", "Missing"},
+		{"padded goal measure", `"datasource_goals":[]`, `"datasource_goals":[{"basic_specification":{"measure":{"field":"Revenue "}}}]`, "", "exact field ID"},
+		{"goal date", `"datasource_goals":[]`, `"datasource_goals":[{"basic_specification":{"time_dimension":{"field":"Region"}}}]`, "", "expected"},
+		{"threshold filter", `"datasource_goals":[]`, `"datasource_goals":[{"threshold_basic_specification":{"filters":[{"field":"Missing","operator":"OPERATOR_EQUAL","categorical_values":[]}]}}]`, "", "Missing"},
+		{"calendar caption", `"extension_options":{`, `"extension_options":{"custom_calendar":{"year_field":"Area"},`, "", "Area"},
+		{"definition override", `"comparisons":[]`, `"comparisons":[{"compare_config":` + override + `}]`, "", "Missing"},
+		{"nested override", `"comparisons":[]`, `"comparisons":[` + nested + `]`, "", "Missing"},
+		{"root nested override", `"comparisons":[]`, `"comparisons":[],"nestedComparison":` + nested, "", "Missing"},
+		{"metric reference", "", "", `{"comparison_period_override":[{"reference_time":{"field":"Missing"}}]}`, "Missing"},
+		{"inherited and opaque", `"datasource_goals":[]`, `"datasource_goals":[{"basic_specification":{"measure":{"aggregation":"AGGREGATION_SUM"}},"threshold_basic_specification":{"time_dimension":{"field":"Order Date"}},"future":{"field":"Missing"}}]`, strings.ReplaceAll(override, "Missing", "Order Date"), ""},
+		{"calendar", `"extension_options":{`, `"extension_options":{"custom_calendar":{"reference_date_field":"Order Date","year_field":"Revenue","month_name_field":"Region","quarter_field":"","future_field":{}},`, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := pullPulsePreflightFixture(t, strings.Replace(preflightDefinition, tt.original, tt.replacement, 1), tt.metricComparison)
+			for _, preview := range []bool{true, false} {
+				args := append(fixture.args, "--full")
+				if preview {
+					args = append(args, "--preview")
+				}
+				var out bytes.Buffer
+				code := app.Run(t.Context(), args, &out, fixture.options)
+				if tt.want == "" {
+					if code != 0 {
+						t.Fatalf("valid preview=%d %s", code, out.String())
+					}
+					break
+				}
+				if code == 0 || !strings.Contains(out.String(), tt.want) || !strings.Contains(out.String(), "no objects were created") {
+					t.Errorf("preview=%t code=%d want=%s output=%s", preview, code, tt.want, out.String())
+				}
+			}
+		})
 	}
 }

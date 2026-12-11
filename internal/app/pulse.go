@@ -651,10 +651,6 @@ func (v *pulseDefinitionFieldValidator) ResolveDefinitionFields(ctx context.Cont
 	if err != nil {
 		return references, err
 	}
-	fields := make(map[string][]fieldcatalog.Field, len(schema.Fields))
-	for _, field := range schema.Fields {
-		fields[field.ID] = append(fields[field.ID], field)
-	}
 	dimensionEnd := 2 + len(references.AllowedDimensions)
 	selectors := make([]string, 0, dimensionEnd+len(references.FilterFields))
 	selectors = append(selectors, references.MeasureField, references.TimeDimension)
@@ -664,43 +660,37 @@ func (v *pulseDefinitionFieldValidator) ResolveDefinitionFields(ctx context.Cont
 	if err != nil {
 		return references, err
 	}
+	if err := validatePulseMeasure(resolved[0], references.Aggregation); err != nil {
+		return references, fmt.Errorf("measure field: %w", err)
+	}
+	if err := validatePulseField(resolved[1], "date"); err != nil {
+		return references, fmt.Errorf("time dimension: %w", err)
+	}
 	references.MeasureField, references.TimeDimension = resolved[0].ID, resolved[1].ID
 	references.AllowedDimensions = make([]string, dimensionEnd-2)
 	for i, field := range resolved[2:dimensionEnd] {
+		if err := validatePulseField(field, "dimension"); err != nil {
+			return references, fmt.Errorf("allowed dimension %q: %w", field.ID, err)
+		}
 		references.AllowedDimensions[i] = field.ID
 	}
 	references.FilterFields = make([]string, len(resolved)-dimensionEnd)
 	for i, field := range resolved[dimensionEnd:] {
+		if err := validatePulseField(field, "dimension"); err != nil {
+			return references, fmt.Errorf("fixed filter field %q: %w", field.ID, err)
+		}
 		references.FilterFields[i] = field.ID
 	}
-	return references, v.validateFields(fields, references)
+	return references, nil
 }
 
-func (v *pulseDefinitionFieldValidator) validateFields(fields map[string][]fieldcatalog.Field, references pulsedefinition.CreateFieldReferences) error {
-	aggregation := strings.ToUpper(strings.TrimSpace(references.Aggregation))
-	if aggregation == "" {
-		aggregation = "AGGREGATION_SUM"
-	}
+func validatePulseMeasure(measure fieldcatalog.Field, aggregation string) error {
 	measureRoles := []string{"measure"}
 	if aggregation == "AGGREGATION_COUNT" || aggregation == "AGGREGATION_COUNT_DISTINCT" {
 		measureRoles = append(measureRoles, "dimension")
 	}
-	measure, err := exactPulseField(fields, references.MeasureField, measureRoles...)
-	if err != nil {
-		return fmt.Errorf("measure field: %w", err)
-	}
-	if _, err := exactPulseField(fields, references.TimeDimension, "date"); err != nil {
-		return fmt.Errorf("time dimension: %w", err)
-	}
-	for _, fieldID := range references.AllowedDimensions {
-		if _, err := exactPulseField(fields, fieldID, "dimension"); err != nil {
-			return fmt.Errorf("allowed dimension %q: %w", fieldID, err)
-		}
-	}
-	for _, fieldID := range references.FilterFields {
-		if _, err := exactPulseField(fields, fieldID, "dimension"); err != nil {
-			return fmt.Errorf("fixed filter field %q: %w", fieldID, err)
-		}
+	if err := validatePulseField(measure, measureRoles...); err != nil {
+		return err
 	}
 	if measure.RequiresUserAggregation && aggregation != "AGGREGATION_USER" {
 		return fmt.Errorf("field %q is already aggregated; use --aggregation USER", measure.ID)
@@ -714,25 +704,20 @@ func (v *pulseDefinitionFieldValidator) validateFields(fields map[string][]field
 	return nil
 }
 
-func exactPulseField(fields map[string][]fieldcatalog.Field, id string, roles ...string) (fieldcatalog.Field, error) {
-	id = strings.TrimSpace(id)
-	matches := fields[id]
-	if len(matches) != 1 {
-		return fieldcatalog.Field{}, fmt.Errorf("exact field ID %q matched %d fields", id, len(matches))
-	}
-	field := matches[0]
+func validatePulseField(field fieldcatalog.Field, roles ...string) error {
+	id := field.ID
 	if field.Excluded || field.Role == "excluded" {
 		if field.ExclusionReason == "table_calc" && len(roles) > 0 && roles[0] == "measure" {
-			return fieldcatalog.Field{}, fmt.Errorf("field %q is a table calculation; table calculations cannot be used as Pulse measures", id)
+			return fmt.Errorf("field %q is a table calculation; table calculations cannot be used as Pulse measures", id)
 		}
-		return fieldcatalog.Field{}, fmt.Errorf("field %q is excluded: %s", id, field.ExclusionReason)
+		return fmt.Errorf("field %q is excluded: %s", id, field.ExclusionReason)
 	}
 	for _, role := range roles {
 		if field.Role == role {
-			return field, nil
+			return nil
 		}
 	}
-	return fieldcatalog.Field{}, fmt.Errorf("field %q has role %q, expected %q", id, field.Role, strings.Join(roles, " or "))
+	return fmt.Errorf("field %q has role %q, expected %q", id, field.Role, strings.Join(roles, " or "))
 }
 
 func numericPulseType(value string) bool {
