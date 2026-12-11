@@ -318,8 +318,7 @@ func (a *Adapter) FindProjectCollisions(ctx context.Context, name, parentLUID st
 // mutation response without waiting for the new identity to enter the search index.
 func (a *Adapter) NormalizeMutationProject(ctx context.Context, item tableauproject.Project) (Project, error) {
 	item.LUID = strings.TrimSpace(item.LUID)
-	item.Name = strings.TrimSpace(item.Name)
-	if item.LUID == "" || item.Name == "" {
+	if item.LUID == "" || strings.TrimSpace(item.Name) == "" {
 		return Project{}, errors.New("project mutation returned an incomplete authoritative identity")
 	}
 	path := item.Name
@@ -389,8 +388,7 @@ func validatePage(page tableauproject.Page, requestedNumber, requestedSize int) 
 
 func recordProject(items map[string]tableauproject.Project, item tableauproject.Project) error {
 	item.LUID = strings.TrimSpace(item.LUID)
-	item.Name = strings.TrimSpace(item.Name)
-	if item.LUID == "" || item.Name == "" {
+	if item.LUID == "" || strings.TrimSpace(item.Name) == "" {
 		return errors.New("project list returned an incomplete authoritative identity")
 	}
 	if current, exists := items[item.LUID]; exists && current != item {

@@ -32,22 +32,22 @@ func TestClientCreatesAndUpdatesProjectsWithExactContracts(t *testing.T) {
 			if request.Method != http.MethodPost || request.URL.EscapedPath() != "/api/3.29/sites/site%2Fone/projects" || request.URL.RawQuery != "" {
 				t.Fatalf("create request = %s %s?%s", request.Method, request.URL.EscapedPath(), request.URL.RawQuery)
 			}
-			want := `<tsRequest><project name="Operations" description="Direct operations" parentProjectId="parent-1" contentPermissions="LockedToProject"></project></tsRequest>`
+			want := `<tsRequest><project name=" Operations " description="Direct operations" parentProjectId="parent-1" contentPermissions="LockedToProject"></project></tsRequest>`
 			if string(body) != want {
 				t.Fatalf("create body = %q, want %q", body, want)
 			}
 			writer.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(writer, `<tsResponse><project id="project-1" name="Operations" description="Direct operations" parentProjectId="parent-1" contentPermissions="LockedToProject" controllingPermissionsProjectId="parent-1"><owner id="owner-1"/></project></tsResponse>`)
+			_, _ = io.WriteString(writer, `<tsResponse><project id="project-1" name=" Operations " description="Direct operations" parentProjectId="parent-1" contentPermissions="LockedToProject" controllingPermissionsProjectId="parent-1"><owner id="owner-1"/></project></tsResponse>`)
 		case 2:
 			if request.Method != http.MethodPut || request.URL.EscapedPath() != "/api/3.29/sites/site%2Fone/projects/project-1" || request.URL.RawQuery != "" {
 				t.Fatalf("update request = %s %s?%s", request.Method, request.URL.EscapedPath(), request.URL.RawQuery)
 			}
-			want := `<tsRequest><project name="Renamed" description="" contentPermissions="ManagedByOwner"></project></tsRequest>`
+			want := `<tsRequest><project name=" Renamed " description="" contentPermissions="ManagedByOwner"></project></tsRequest>`
 			if string(body) != want || strings.Contains(string(body), "parentProjectId") || strings.Contains(string(body), "owner") {
 				t.Fatalf("update body = %q, want %q", body, want)
 			}
 			writer.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(writer, `<tsResponse><project id="project-1" name="Renamed" description="" parentProjectId="parent-1" contentPermissions="ManagedByOwner"><owner id="owner-1"/></project></tsResponse>`)
+			_, _ = io.WriteString(writer, `<tsResponse><project id="project-1" name=" Renamed " description="" parentProjectId="parent-1" contentPermissions="ManagedByOwner"><owner id="owner-1"/></project></tsResponse>`)
 		default:
 			t.Fatalf("unexpected request %d", requestNumber)
 		}
@@ -56,23 +56,23 @@ func TestClientCreatesAndUpdatesProjectsWithExactContracts(t *testing.T) {
 
 	client := tableauproject.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
 	created, err := client.Create(context.Background(), tableauproject.CreateRequest{
-		Name: "Operations", Description: "Direct operations", ParentLUID: "parent-1", ContentPermissions: "LockedToProject",
+		Name: " Operations ", Description: "Direct operations", ParentLUID: "parent-1", ContentPermissions: "LockedToProject",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Status != "succeeded" || created.Project.LUID != "project-1" || created.Project.ParentLUID != "parent-1" || created.TableauRequestID != "project-mutation-request" {
+	if created.Status != "succeeded" || created.Project.Name != " Operations " || created.Project.LUID != "project-1" || created.Project.ParentLUID != "parent-1" || created.TableauRequestID != "project-mutation-request" {
 		t.Fatalf("created = %#v", created)
 	}
 
-	name, description, permissions := "Renamed", "", "ManagedByOwner"
+	name, description, permissions := " Renamed ", "", "ManagedByOwner"
 	updated, err := client.Update(context.Background(), tableauproject.UpdateRequest{
 		LUID: "project-1", Name: &name, Description: &description, ContentPermissions: &permissions,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Status != "succeeded" || updated.Project.LUID != "project-1" || updated.Project.Name != "Renamed" || updated.TableauRequestID != "project-mutation-request" {
+	if updated.Status != "succeeded" || updated.Project.LUID != "project-1" || updated.Project.Name != " Renamed " || updated.TableauRequestID != "project-mutation-request" {
 		t.Fatalf("updated = %#v", updated)
 	}
 	if requests.Load() != 2 {
@@ -215,5 +215,26 @@ func TestClientRejectsMalformedProjectMutationResponses(t *testing.T) {
 				t.Fatalf("protocol error = %#v", err)
 			}
 		})
+	}
+}
+
+func TestUpdateRejectsStrippedAndBlankResponseNames(t *testing.T) {
+	for _, test := range []struct {
+		requested *string
+		returned  string
+	}{
+		{requested: new(" Operations "), returned: "Operations"},
+		{returned: "   "},
+	} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, `<tsResponse><project id="project-1" name="`+test.returned+`" description="Updated"/></tsResponse>`)
+		}))
+		defer server.Close()
+		client := tableauproject.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+		request := tableauproject.UpdateRequest{LUID: "project-1", Name: test.requested, Description: new("Updated")}
+		result, err := client.Update(t.Context(), request)
+		if err == nil || result.Status == "succeeded" {
+			t.Fatalf("accepted response name %q: %+v", test.returned, result)
+		}
 	}
 }

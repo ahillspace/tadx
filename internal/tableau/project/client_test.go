@@ -131,6 +131,8 @@ func TestClientRejectsMalformedProjectEnvelopes(t *testing.T) {
 		{name: "oversized returned page", body: `<tsResponse><pagination pageNumber="1" pageSize="3" totalAvailable="0"/><projects/></tsResponse>`},
 		{name: "underfilled non-final page", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="3"/><projects><project id="project-1" name="One"/></projects></tsResponse>`},
 		{name: "conflicting duplicate LUID", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="2"/><projects><project id="project-1" name="One"/><project id="project-1" name="Two"/></projects></tsResponse>`},
+		{name: "conflicting spelling", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="2"/><projects><project id=" project-1 " name=" One "/><project id="project-1" name="One"/></projects></tsResponse>`},
+		{name: "blank name", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="1"/><projects><project id="project-1" name=" "/></projects></tsResponse>`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -162,9 +164,9 @@ func TestClientAcceptsAgreeingDuplicateRowsInServerOrder(t *testing.T) {
 	}
 }
 
-func TestClientNormalizesAuthoritativeIdentityWhitespaceBeforeDuplicateChecks(t *testing.T) {
+func TestClientNormalizesLUIDAndPreservesNameBeforeDuplicateChecks(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(writer, `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="2"/><projects><project id=" project-1 " name=" One "/><project id="project-1" name="One"/></projects></tsResponse>`)
+		_, _ = io.WriteString(writer, `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="2"/><projects><project id=" project-1 " name=" One "/><project id="project-1" name=" One "/></projects></tsResponse>`)
 	}))
 	defer server.Close()
 	client := tableauproject.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
@@ -172,7 +174,7 @@ func TestClientNormalizesAuthoritativeIdentityWhitespaceBeforeDuplicateChecks(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Items) != 2 || page.Items[0].LUID != "project-1" || page.Items[0].Name != "One" {
+	if len(page.Items) != 2 || page.Items[0].LUID != "project-1" || page.Items[0].Name != " One " {
 		t.Fatalf("items = %#v", page.Items)
 	}
 }

@@ -79,7 +79,7 @@ func (c *Client) List(ctx context.Context, input ListRequest) (Page, error) {
 	seen := make(map[string]Project, len(itemsXML))
 	for index, item := range itemsXML {
 		project := normalizeProject(item)
-		if strings.TrimSpace(project.LUID) == "" || strings.TrimSpace(project.Name) == "" {
+		if project.LUID == "" || strings.TrimSpace(project.Name) == "" {
 			return Page{}, tableau.NewProtocolError(listOperation, response, fmt.Errorf("project list response returned an incomplete authoritative identity at item %d", index), true)
 		}
 		if previous, exists := seen[project.LUID]; exists && !reflect.DeepEqual(previous, project) {
@@ -262,7 +262,7 @@ func decodeMutationProject(response tableau.Response, operation string) (Project
 		return Project{}, tableau.NewProtocolError(operation, response, fmt.Errorf("project mutation response contained %d project elements; expected 1", len(envelope.Projects)), false)
 	}
 	project := normalizeProject(envelope.Projects[0])
-	if project.LUID == "" || project.Name == "" {
+	if project.LUID == "" || strings.TrimSpace(project.Name) == "" {
 		return Project{}, tableau.NewProtocolError(operation, response, errors.New("project mutation response omitted authoritative identity"), false)
 	}
 	return project, nil
@@ -392,7 +392,7 @@ type projectXML struct {
 
 func normalizeProject(item projectXML) Project {
 	project := Project{
-		LUID: strings.TrimSpace(item.ID), Name: strings.TrimSpace(item.Name), Description: item.Description, ParentLUID: strings.TrimSpace(item.ParentProjectID),
+		LUID: strings.TrimSpace(item.ID), Name: item.Name, Description: item.Description, ParentLUID: strings.TrimSpace(item.ParentProjectID),
 		TopLevel: item.TopLevel, ContentPermissions: item.ContentPermissions,
 		ControllingPermissionsProjectID: item.ControllingPermissionsProjectID,
 		CreatedAt:                       item.CreatedAt, UpdatedAt: item.UpdatedAt,
