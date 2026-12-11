@@ -58,17 +58,28 @@ func (r managedLastReader) Read(ctx context.Context) (value.SavedExecution, erro
 	if err != nil {
 		return record, err
 	}
-	if err := r.runtime.checkManagedCapability(record.Operation); err != nil {
+	checked := map[string]bool{}
+	check := func(id string) error {
+		if checked[id] {
+			return nil
+		}
+		if err := r.runtime.checkManagedCapability(id); err != nil {
+			return err
+		}
+		checked[id] = true
+		return nil
+	}
+	if err := check(record.Operation); err != nil {
 		return value.SavedExecution{}, err
 	}
 	for _, id := range record.RequiredCapabilities {
-		if err := r.runtime.checkManagedCapability(id); err != nil {
+		if err := check(id); err != nil {
 			return value.SavedExecution{}, err
 		}
 	}
-	if record.Operation == "search.run" {
+	if record.Operation == "search.run" && (!checked["admin.user.list"] || !checked["admin.group.list"]) {
 		for _, id := range legacySearchPrerequisites(record.Result) {
-			if err := r.runtime.checkManagedCapability(id); err != nil {
+			if err := check(id); err != nil {
 				return value.SavedExecution{}, err
 			}
 		}
@@ -76,7 +87,7 @@ func (r managedLastReader) Read(ctx context.Context) (value.SavedExecution, erro
 	return record, nil
 }
 
-// Old search snapshots have no prerequisite ledger. Inspect only the known
+// The search prerequisite ledger may be missing or incomplete. Inspect only the known
 // search row shape, including the partial-result envelope, never owner fields.
 func legacySearchPrerequisites(data json.RawMessage) []string {
 	type row struct {
