@@ -66,8 +66,11 @@ func ValidateUpdateInput(in UpdateInput) error {
 	return nil
 }
 func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in UpdateInput, preview bool) (UpdateOutput, error) {
-	out := UpdateOutput{Plan: UpdatePlan{Mode: "preview", Operation: "admin.label.value.update", Environment: in.Environment, Site: in.Site, Name: in.Name, Effect: "Native create-or-update; it may create the named value if absent."}}
-	before, err := updateBaseline(ctx, reader, in)
+	out := UpdateOutput{Plan: UpdatePlan{Mode: "perform", Operation: "admin.label.value.update", Environment: in.Environment, Site: in.Site, Name: in.Name, Effect: "Native create-or-update; it may create the named value if absent."}}
+	if preview {
+		out.Plan.Mode = "preview"
+	}
+	before, occupied, err := updateBaseline(ctx, reader, in)
 	if err != nil {
 		return out, updateFail(in, "read", errs.OutcomeNotAttempted, err)
 	}
@@ -98,21 +101,26 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 		return out, updateFail(in, "value", errs.OutcomeNotAttempted, fmt.Errorf("system-managed label values cannot be edited here"))
 	}
 	out.Plan.Desired = desired
+	if occupied {
+		return out, renameConflict(in)
+	}
 	out.Plan.NoOp = before != nil && equal(*before, desired)
 	if preview {
 		return out, nil
 	}
-	out.Plan.Mode = "perform"
 	if out.Plan.NoOp {
 		out.Result = &UpdateResult{Status: "unchanged", Item: *before}
 		return out, nil
 	}
-	current, err := updateBaseline(ctx, reader, in)
+	current, occupied, err := updateBaseline(ctx, reader, in)
 	if err != nil {
 		return out, updateFail(in, "recheck", errs.OutcomeNotAttempted, err)
 	}
 	if (before == nil) != (current == nil) || (before != nil && !equal(*before, *current)) {
 		return out, updateFail(in, "conflict", errs.OutcomeNotAttempted, fmt.Errorf("label value changed after its baseline was read"))
+	}
+	if occupied {
+		return out, renameConflict(in)
 	}
 	oldName := ""
 	if before != nil {
@@ -143,19 +151,25 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 	out.Result.Item = verified
 	return out, nil
 }
-func updateBaseline(ctx context.Context, reader UpdateReader, in UpdateInput) (*value.LabelValue, error) {
+func updateBaseline(ctx context.Context, reader UpdateReader, in UpdateInput) (source *value.LabelValue, occupied bool, err error) {
 	items, err := reader.ListLabelValues(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var result *value.LabelValue
 	for _, v := range items {
 		if v.Name == in.Name {
-			copy := v
-			result = &copy
+			matched := v
+			source = &matched
+		} else if in.NewName != nil && v.Name == *in.NewName {
+			occupied = true
 		}
 	}
-	return result, nil
+	return source, occupied, nil
+}
+func renameConflict(in UpdateInput) error {
+	failure := updateFail(in, "conflict", errs.OutcomeNotAttempted, fmt.Errorf("a label value named %q already exists", *in.NewName))
+	failure.CorrectiveAction = "Choose an unused --new-name and preview the rename."
+	return failure
 }
 func equal(a, b value.LabelValue) bool {
 	return a.Name == b.Name && a.Category == b.Category && a.Description == b.Description
@@ -169,7 +183,7 @@ func validDescription(s string) bool {
 func updateUsage(s string) error {
 	return &errs.Error{ID: "admin.label.value.update.usage", Kind: errs.KindUsage, Operation: "admin.label.value.update", Summary: s, Retryable: errs.Bool(false), CorrectiveAction: "Correct the shared label definition and preview its changes."}
 }
-func updateFail(in UpdateInput, step string, outcome errs.Outcome, cause error) error {
+func updateFail(in UpdateInput, step string, outcome errs.Outcome, cause error) *errs.Error {
 	phase := errs.PhaseValidation
 	if outcome == errs.OutcomeUnknown {
 		phase = errs.PhaseSubmission
