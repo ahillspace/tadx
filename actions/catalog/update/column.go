@@ -110,6 +110,7 @@ func (a *ColumnAction) Execute(ctx context.Context, in ColumnInput, preview bool
 	if preview {
 		return out, nil
 	}
+	out.Plan.Mode = "execute"
 	current, err := a.reader.GetColumn(ctx, in.TableID, in.ID)
 	if err != nil {
 		return out, columnFailure(in, "revalidate", nil, errs.OutcomeNotAttempted, err)
@@ -118,7 +119,6 @@ func (a *ColumnAction) Execute(ctx context.Context, in ColumnInput, preview bool
 		return out, columnFailure(in, "identity", nil, errs.OutcomeNotAttempted, err)
 	}
 	request, changes, add, remove = columnChanged(current, in)
-	out.Plan.Mode = "execute"
 	out.Plan.Target = current.MetadataIdentity
 	out.Plan.Changes = changes
 	out.Plan.NoOp = len(changes) == 0

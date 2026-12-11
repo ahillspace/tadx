@@ -63,23 +63,14 @@ type TableOutput struct {
 func (o TableOutput) CompactOutput() any { return o }
 func (o TableOutput) FullOutput() any    { return o }
 func ValidateTableInput(in TableInput) error {
-	for _, id := range []string{in.ID} {
-		if id != "" && (id != strings.TrimSpace(id) || strings.ContainsAny(id, "\x00\r\n")) {
-			return tableUsage("identities must be exact and contain no surrounding whitespace or control characters")
-		}
+	if reason := validateUpdateSelectors(in.ID, in.ContactLUID); reason != "" {
+		return tableUsage(reason)
 	}
-	if strings.TrimSpace(in.ID) == "" {
-		return tableUsage("an exact REST --id is required")
-	}
-
 	if in.Description == nil && in.ContactLUID == nil && len(in.AddTags) == 0 && len(in.RemoveTags) == 0 {
 		return tableUsage("supply a description, supported contact, or tag change")
 	}
 	if in.Description != nil && (strings.TrimSpace(*in.Description) == "" || len(*in.Description) > 65536) {
 		return tableUsage("description must be nonempty and bounded; clearing is not verified")
-	}
-	if in.ContactLUID != nil && strings.TrimSpace(*in.ContactLUID) == "" {
-		return tableUsage("contact clearing is not verified; supply an exact contact LUID")
 	}
 	if reason := validateTags(in.AddTags, in.RemoveTags); reason != "" {
 		return tableUsage(reason)
@@ -109,6 +100,7 @@ func (a *TableAction) Execute(ctx context.Context, in TableInput, preview bool) 
 	if preview {
 		return out, nil
 	}
+	out.Plan.Mode = "execute"
 	current, err := a.reader.GetTable(ctx, in.ID)
 	if err != nil {
 		return out, tableFailure(in, "revalidate", nil, errs.OutcomeNotAttempted, err)
@@ -117,7 +109,6 @@ func (a *TableAction) Execute(ctx context.Context, in TableInput, preview bool) 
 		return out, tableFailure(in, "identity", nil, errs.OutcomeNotAttempted, err)
 	}
 	request, changes, add, remove = tableChanged(current, in)
-	out.Plan.Mode = "execute"
 	out.Plan.Target = current.MetadataIdentity
 	out.Plan.Changes = changes
 	out.Plan.NoOp = len(changes) == 0

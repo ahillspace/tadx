@@ -17,6 +17,22 @@ type Change struct {
 	After    string  `json:"after"`
 }
 
+func validateUpdateSelectors(id string, contact *string) string {
+	if id == "" {
+		return "an exact REST --id is required"
+	}
+	if contact != nil && strings.TrimSpace(*contact) == "" {
+		return "contact clearing is not verified; supply an exact contact LUID"
+	}
+	exact := func(s string) bool {
+		return s == strings.TrimSpace(s) && !strings.ContainsAny(s, "\x00\r\n")
+	}
+	if !exact(id) || (contact != nil && !exact(*contact)) {
+		return "identities must be exact and contain no surrounding whitespace or control characters"
+	}
+	return ""
+}
+
 func validateTags(add, remove []string) string {
 	if len(add)+len(remove) > 100 {
 		return "at most 100 tag changes are allowed per item"
