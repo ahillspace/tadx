@@ -102,7 +102,8 @@ type graphInherited struct {
 	Edges     []string `json:"edges"`
 }
 type graphEnvelope struct {
-	Data *struct {
+	coverageWarningsOnly bool
+	Data                 *struct {
 		Items   *graphPage `json:"items"`
 		Parents *struct {
 			Nodes []graphNode `json:"nodes"`
@@ -140,7 +141,7 @@ func (c *Client) graph(ctx context.Context, query string, variables map[string]a
 	if e = json.Unmarshal(r.Body, &out); e != nil {
 		return out, r, protocol("catalog.metadata.read", r, e)
 	}
-	if e = graphIssues(out.Errors, out.Warnings); e != nil {
+	if out.coverageWarningsOnly, e = graphIssues(out.Errors, out.Warnings); e != nil {
 		return out, r, protocol("catalog.metadata.read", r, e)
 	}
 	if out.Data == nil {
@@ -149,45 +150,65 @@ func (c *Client) graph(ctx context.Context, query string, variables map[string]a
 	return out, r, nil
 }
 
-// graphIssues fails closed on any GraphQL errors or warnings and carries
-// Tableau's first reason, so callers see why coverage was not established.
-func graphIssues(lists ...json.RawMessage) error {
-	var issues []graphIssue
-	present, decoded := false, true
-	for _, raw := range lists {
-		s := strings.TrimSpace(string(raw))
-		if s == "" || s == "null" || s == "[]" {
-			continue
-		}
-		present = true
-		var batch []graphIssue
-		if json.Unmarshal(raw, &batch) != nil {
-			decoded = false
-		}
-		issues = append(issues, batch...)
-	}
-	if !present {
-		return nil
-	}
+// graphIssues reports every issue as an error. Only recognized coverage
+// warnings without GraphQL errors can accompany a usable identity.
+func graphIssues(rawErrors, rawWarnings json.RawMessage) (coverageOnly bool, err error) {
 	const summary = "Metadata API returned errors or warnings; requested coverage is not established"
-	if !decoded || len(issues) == 0 || strings.TrimSpace(issues[0].Message) == "" {
-		return errors.New(summary)
+	var failures, warnings []graphIssue
+	if (len(rawErrors) != 0 && json.Unmarshal(rawErrors, &failures) != nil) ||
+		(len(rawWarnings) != 0 && json.Unmarshal(rawWarnings, &warnings) != nil) {
+		return false, errors.New(summary)
+	}
+	issues := append(failures, warnings...)
+	if len(issues) == 0 {
+		return false, nil
 	}
 	reason := strings.TrimSpace(issues[0].Message)
-	if code := strings.TrimSpace(issues[0].Extensions.Code); code != "" {
+	if reason == "" {
+		return false, errors.New(summary)
+	}
+	if code := issues[0].code(); code != "" {
 		reason = code + ": " + reason
 	}
 	if len(issues) > 1 {
 		reason = fmt.Sprintf("%s (%d issues)", reason, len(issues))
 	}
-	return fmt.Errorf("%s: %s", summary, reason)
+	coverageOnly = len(failures) == 0
+	for _, w := range warnings {
+		if !w.coverageWarning() {
+			coverageOnly = false
+			break
+		}
+	}
+	return coverageOnly, fmt.Errorf("%s: %s", summary, reason)
 }
 
 type graphIssue struct {
 	Message    string `json:"message"`
+	Code       string `json:"code"`
 	Extensions struct {
-		Code string `json:"code"`
+		Code     string `json:"code"`
+		Severity string `json:"severity"`
 	} `json:"extensions"`
+}
+
+func (i graphIssue) code() string {
+	if i.Extensions.Code != "" {
+		return strings.TrimSpace(i.Extensions.Code)
+	}
+	return strings.TrimSpace(i.Code)
+}
+
+func (i graphIssue) coverageWarning() bool {
+	if strings.TrimSpace(i.Message) == "" || (i.Code != "" && i.Code != i.code()) ||
+		(i.Extensions.Severity != "" && i.Extensions.Severity != "WARNING") {
+		return false
+	}
+	switch i.code() {
+	case "BACKFILL_RUNNING", "INHERITANCE_INCOMPLETE", "LINKED_RESULTS_INCOMPLETE", "MAX_PAGE_SIZE_EXCEEDED", "NODE_LIMIT_EXCEEDED", "TIME_LIMIT_EXCEEDED":
+		return true
+	}
+	return false
 }
 
 func normalizeQuery(q Query) (Query, map[string]any, error) {
@@ -294,9 +315,12 @@ func (c *Client) discover(ctx context.Context, q Query, kind string) (*graphPage
 		vars["parent"] = q.ParentLUID
 		body = `parents:` + parentConnection + `(filter:{luid:$parent},first:2,permissionMode:OBFUSCATE_RESULTS){nodes{luid items:` + nested + args + selection + `}}`
 	}
-	env, r, e := c.graph(ctx, `query CatalogPage(`+decl+`){`+body+`}`, vars)
-	if e != nil {
-		return nil, r, e
+	env, r, graphErr := c.graph(ctx, `query CatalogPage(`+decl+`){`+body+`}`, vars)
+	if graphErr != nil {
+		exactDatabase := kind == "database" && q.MetadataID != "" && q.Name == "" && q.Text == "" && q.Cursor == ""
+		if !exactDatabase || !env.coverageWarningsOnly || env.Data == nil {
+			return nil, r, graphErr
+		}
 	}
 	p, e := selectPage(env, q.ParentLUID)
 	if e == nil {
@@ -322,7 +346,10 @@ func (c *Client) discover(ctx context.Context, q Query, kind string) (*graphPage
 			return nil, r, protocol("catalog.metadata.read", r, errors.New("Metadata API returned a mismatched exact selector"))
 		}
 	}
-	return p, r, nil
+	if graphErr != nil && (*p.Info.More || len(p.Nodes) != 1 || strings.TrimSpace(p.Nodes[0].Name) == "") {
+		return nil, r, graphErr
+	}
+	return p, r, graphErr
 }
 func identity(n graphNode, kind string) value.MetadataIdentity {
 	t := n.Type
@@ -395,10 +422,17 @@ func mapped[T any](p *graphPage, r tableau.Response, convert func(graphNode) T) 
 }
 func (c *Client) DiscoverDatabases(ctx context.Context, q Query) (Page[value.MetadataDatabase], error) {
 	p, r, e := c.discover(ctx, q, "database")
-	if e != nil {
+	if p == nil {
 		return Page[value.MetadataDatabase]{}, e
 	}
-	return mapped(p, r, graphDatabase)
+	page, err := mapped(p, r, graphDatabase)
+	if err != nil {
+		return Page[value.MetadataDatabase]{}, err
+	}
+	if e != nil {
+		page.Complete = false
+	}
+	return page, e
 }
 func (c *Client) DiscoverTables(ctx context.Context, q Query) (Page[value.MetadataTable], error) {
 	p, r, e := c.discover(ctx, q, "table")
