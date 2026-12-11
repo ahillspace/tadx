@@ -85,7 +85,7 @@ environments:
 }
 
 func TestEnvironmentWarningsFollowReadSnapshotAndRefreshAfterRepair(t *testing.T) {
-	for _, operation := range []string{"env.profile.get", "env.profile.list", "env.profile.update"} {
+	for _, operation := range []string{"env.profile.get", "env.profile.list", "mutation.status", "env.profile.update"} {
 		t.Run(operation, func(t *testing.T) {
 			path := resilienceConfig(t, "")
 			runtime, err := newRuntime(Options{ConfigPath: path})
@@ -101,6 +101,8 @@ func TestEnvironmentWarningsFollowReadSnapshotAndRefreshAfterRepair(t *testing.T
 				capture.value, err = store.Getter(t.Context(), profile.GetInput{Alias: "broken"})
 			case "env.profile.list":
 				capture.value, err = store.Lister(t.Context(), profile.ListInput{})
+			case "mutation.status":
+				capture.value, err = runtime.ReadMutationStatus(t.Context(), "")
 			case "env.profile.update":
 				if _, err := runtime.configuration(); err != nil {
 					t.Fatal(err)

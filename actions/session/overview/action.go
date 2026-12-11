@@ -29,6 +29,7 @@ type State struct {
 	Workspace       WorkspaceSelection
 	Workspaces      []Workspace
 	Mutations       value.MutationSetting
+	Restriction     string
 }
 
 type Environment struct {
@@ -75,6 +76,7 @@ type Result[E, W any] struct {
 	Workspace        WorkspaceSelection    `json:"workspace"`
 	Workspaces       Page[W]               `json:"workspaces"`
 	Mutations        value.MutationSetting `json:"mutations"`
+	Restriction      string                `json:"restriction,omitempty"`
 	Help             []string              `json:"help"`
 }
 
@@ -148,6 +150,6 @@ func result[E, W any](state State, environments []E, workspaces []W) Result[E, W
 		Environments: Page[E]{Total: len(state.Environments), Returned: len(environments), More: len(state.Environments) > len(environments), Items: environments},
 		Workspace:    state.Workspace,
 		Workspaces:   Page[W]{Total: len(state.Workspaces), Returned: len(workspaces), More: len(state.Workspaces) > len(workspaces), Items: workspaces},
-		Mutations:    state.Mutations, Help: help,
+		Mutations:    state.Mutations, Restriction: state.Restriction, Help: help,
 	}
 }

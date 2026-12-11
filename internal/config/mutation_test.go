@@ -8,10 +8,18 @@ import (
 func TestSiteMutationIdentity(t *testing.T) {
 	cfg := Config{MutationsEnabled: new(true)}
 	target := Environment{URL: "https://TABLEAU.example.com:443/", SiteContentURL: "Sales"}
-	if saved, err := cfg.MutationSetting(target); err != nil || saved != nil {
+	index, err := IndexSiteMutations(cfg.SiteMutations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, saved, err := index.Lookup(target); err != nil || saved != nil {
 		t.Fatalf("legacy global enabled site: %v %v", saved, err)
 	}
 	if _, err := cfg.SetMutationSetting(target, true); err != nil {
+		t.Fatal(err)
+	}
+	index, err = IndexSiteMutations(cfg.SiteMutations)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
@@ -26,7 +34,7 @@ func TestSiteMutationIdentity(t *testing.T) {
 		{"server path", "https://tableau.example.com/path", "Sales", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			saved, err := cfg.MutationSetting(Environment{URL: tt.server, SiteContentURL: tt.site})
+			_, saved, err := index.Lookup(Environment{URL: tt.server, SiteContentURL: tt.site})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -67,8 +75,12 @@ func TestSiteMutationValidatesWholeListBeforeMatching(t *testing.T) {
 				{ServerURL: target.URL, SiteContentURL: target.SiteContentURL, Enabled: true},
 				{ServerURL: tt.laterServer, SiteContentURL: tt.laterSite, Enabled: false},
 			}}
-			if got, err := cfg.MutationSetting(target); got != nil || err == nil || !strings.Contains(err.Error(), tt.wantError) {
-				t.Fatalf("read got=%v err=%v, want %q", got, err, tt.wantError)
+			index, err := IndexSiteMutations(cfg.SiteMutations)
+			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("read err=%v, want %q", err, tt.wantError)
+			}
+			if _, saved, _ := index.Lookup(target); saved != nil {
+				t.Fatal("invalid list exposed consent")
 			}
 			before := append([]SiteMutation(nil), cfg.SiteMutations...)
 			if _, err := cfg.SetMutationSetting(target, false); err == nil || !strings.Contains(err.Error(), tt.wantError) {

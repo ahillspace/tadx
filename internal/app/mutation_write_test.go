@@ -106,7 +106,11 @@ site_mutations:
 		if err != nil {
 			t.Fatal(err)
 		}
-		saved, err := cfg.MutationSetting(config.Environment{URL: result.ServerURL})
+		index, err := config.IndexSiteMutations(cfg.SiteMutations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, saved, err := index.Lookup(config.Environment{URL: result.ServerURL})
 		if err != nil || len(cfg.SiteMutations) != 2 || saved == nil || *saved {
 			t.Fatalf("lost explicit default site: %+v, %v", cfg.SiteMutations, err)
 		}

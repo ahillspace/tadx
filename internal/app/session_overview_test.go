@@ -17,6 +17,7 @@ import (
 	sessionoverview "github.com/ahillspace/tadx/actions/session/overview"
 	coreauth "github.com/ahillspace/tadx/internal/auth"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/managedpolicy"
 	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
 
@@ -277,5 +278,28 @@ func TestBareOverviewDoesNotMigrateLegacyLocalFiles(t *testing.T) {
 	code, text := runOverview(t, root, []string{"--json", "--full"}, options)
 	if code != 0 || !strings.Contains(text, "local_overview") {
 		t.Fatalf("code=%d output=%s", code, text)
+	}
+}
+
+func TestBareOverviewDistinguishesConsentFromManagedRestriction(t *testing.T) {
+	options := mutationStatusOptions(t)
+	for _, remote := range []bool{false, true} {
+		options.managedPolicy = fixtureManagedPolicy{state: managedpolicy.StateActive, allowed: map[string]bool{"session.overview": true}, remote: remote}
+		for _, args := range [][]string{{"--json"}, {"--json", "--full"}} {
+			code, text := runOverview(t, filepath.Dir(options.ConfigPath), args, options)
+			var result struct {
+				Mutations struct {
+					Enabled     bool
+					Environment string
+				}
+				Restriction *string
+			}
+			if code != 0 || json.Unmarshal([]byte(text), &result) != nil || !result.Mutations.Enabled || result.Mutations.Environment != "dev" {
+				t.Fatalf("args=%v code=%d consent lost: %s", args, code, text)
+			}
+			if remote && result.Restriction != nil || !remote && (result.Restriction == nil || !strings.Contains(*result.Restriction, "blocks remote mutations") || !strings.Contains(*result.Restriction, "site consent only")) {
+				t.Errorf("args=%v remote=%v restriction incorrect: %s", args, remote, text)
+			}
+		}
 	}
 }

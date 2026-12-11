@@ -14,36 +14,52 @@ import (
 	"github.com/ahillspace/tadx/internal/value"
 )
 
-func (r *runtimeDependencies) ReadMutationStatus(ctx context.Context, alias string) (value.MutationStatus, error) {
-	out := value.MutationStatus{Sites: []value.MutationConsent{}}
+func (r *runtimeDependencies) ReadMutationStatus(_ context.Context, alias string) (value.MutationStatus, error) {
+	out := value.MutationStatus{Sites: []value.MutationConsent{}, Restriction: r.mutationRestriction()}
 	appendSetting := func(setting value.MutationSetting) {
 		out.Sites = append(out.Sites, value.MutationConsent{Environment: setting.Environment, Enabled: setting.Enabled, ServerURL: setting.ServerURL, SiteContentURL: setting.SiteContentURL, Source: setting.Source})
 	}
 	if alias != "" {
-		setting, err := r.ReadMutationSetting(ctx, alias)
+		cfg, environment, err := r.environment(alias, false)
+		if err != nil {
+			return out, err
+		}
+		setting, err := siteMutationSetting(cfg, environment)
 		if err != nil {
 			return out, err
 		}
 		appendSetting(setting)
-	} else {
-		cfg, err := config.Load(r.configPath)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	cfg, err := r.configuration()
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	index, err := config.IndexSiteMutations(cfg.SiteMutations)
+	if err != nil {
+		return out, err
+	}
+	out.Sites = make([]value.MutationConsent, 0, len(cfg.Environments))
+	for _, name := range slices.Sorted(maps.Keys(cfg.Environments)) {
+		environment := cfg.Environments[name]
+		environment.Alias = name
+		setting, err := indexedMutationSetting(index, environment)
+		if err != nil {
 			return out, err
 		}
-		for _, name := range slices.Sorted(maps.Keys(cfg.Environments)) {
-			environment := cfg.Environments[name]
-			environment.Alias = name
-			setting, err := siteMutationSetting(cfg, environment)
-			if err != nil {
-				return out, err
-			}
-			appendSetting(setting)
-		}
-	}
-	if r.managedPolicy != nil && errors.Is(r.managedPolicy.CheckRemoteMutation(), managedpolicy.ErrRemoteMutationDenied) {
-		out.Restriction = "Administrator-managed policy blocks remote mutations; enabled reports site consent only."
+		appendSetting(setting)
 	}
 	return out, nil
+}
+
+func (r *runtimeDependencies) mutationRestriction() string {
+	if r.managedPolicy != nil && errors.Is(r.managedPolicy.CheckRemoteMutation(), managedpolicy.ErrRemoteMutationDenied) {
+		return "Administrator-managed policy blocks remote mutations; enabled reports site consent only."
+	}
+	return ""
 }
 
 func (r *runtimeDependencies) ReadMutationSetting(_ context.Context, alias string) (value.MutationSetting, error) {
@@ -59,12 +75,17 @@ func (r *runtimeDependencies) ReadMutationSetting(_ context.Context, alias strin
 	}
 	return siteMutationSetting(cfg, environment)
 }
+
 func siteMutationSetting(cfg config.Config, environment config.Environment) (value.MutationSetting, error) {
-	server, err := config.CanonicalMutationServer(environment.URL)
+	index, err := config.IndexSiteMutations(cfg.SiteMutations)
 	if err != nil {
 		return value.MutationSetting{}, err
 	}
-	saved, err := cfg.MutationSetting(environment)
+	return indexedMutationSetting(index, environment)
+}
+
+func indexedMutationSetting(index config.MutationIndex, environment config.Environment) (value.MutationSetting, error) {
+	server, saved, err := index.Lookup(environment)
 	if err != nil {
 		return value.MutationSetting{}, err
 	}
