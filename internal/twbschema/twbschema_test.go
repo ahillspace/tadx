@@ -634,12 +634,53 @@ func TestLookupPathsFollowTheQuery(t *testing.T) {
 	}
 }
 
-// An element that accepts undeclared attributes answers for any attribute
-// name, with no declared type to show.
-func TestLookupOfAnUndeclaredAttributeOnAnOpenElement(t *testing.T) {
-	connection := lookup(t, "datasource", "datasource > connection", "class")
-	if len(connection) == 0 || !connection[0].OpenAttributes || len(connection[0].Attributes) != 0 {
-		t.Fatalf("connection = %#v", connection)
+// Lookups distinguish undeclared unqualified attributes from namespace
+// extensions, while keeping explicit declarations such as xml:base.
+func TestLookupAttributeNamespacesMatchValidation(t *testing.T) {
+	for _, version := range []string{"2026.1", "2026.3"} {
+		schema, err := twbschema.Load(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range []struct {
+			element, attribute, xml string
+			allowed, declared       bool
+		}{
+			{"datasource > connection", "class", "<connection class='test'/>", true, false},
+			{"datasource > connection", "xml:lang", "<connection xml:lang='en'/>", false, false},
+			{"datasource > connection", "user:colour", "<connection user:colour='red'/>", false, false},
+			{"datasource > column", "user:colour", "<column name='[x]' role='dimension' type='nominal' datatype='string' user:colour='red'/>", true, false},
+			{"datasource", "xml:base", "", true, true},
+		} {
+			t.Run(version+"/"+tt.element+"/"+tt.attribute, func(t *testing.T) {
+				doc := "<datasource inline='true' version='18.1' xmlns:user='urn:user' xml:base='example/'>" + tt.xml + "</datasource>"
+				issues := validate(t, version, doc)
+				if tt.allowed && len(issues) != 0 || !tt.allowed && (len(issues) != 1 || !strings.Contains(issues[0].Message, "no attribute")) {
+					t.Fatalf("validation issues = %#v", issues)
+				}
+				for _, root := range []string{"workbook", "datasource"} {
+					elements, err := schema.Lookup(root, tt.element, tt.attribute)
+					if !tt.allowed {
+						if err == nil || !strings.Contains(err.Error(), "unqualified") {
+							t.Errorf("%s lookup = %#v, %v", root, elements, err)
+						}
+						continue
+					}
+					if err != nil || len(elements) == 0 {
+						t.Fatalf("%s lookup = %#v, %v", root, elements, err)
+					}
+					for _, element := range elements {
+						if tt.declared {
+							if len(element.Attributes) != 1 || element.Attributes[0].Name != tt.attribute {
+								t.Errorf("%s declaration = %#v", root, element)
+							}
+						} else if !element.OpenAttributes || len(element.Attributes) != 0 {
+							t.Errorf("%s wildcard = %#v", root, element)
+						}
+					}
+				}
+			})
+		}
 	}
 }
 

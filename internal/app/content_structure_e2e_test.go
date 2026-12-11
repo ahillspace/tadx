@@ -74,3 +74,66 @@ func TestStructureDescribesWhatAnElementHolds(t *testing.T) {
 		t.Fatalf("unknown version: code=%d\n%s", code, out)
 	}
 }
+
+func TestStructureLookupRecovery(t *testing.T) {
+	options := overviewOptions(t, t.TempDir())
+	options.managedPolicy = indirectTestPolicy{}
+	for _, tt := range []struct {
+		root, element, attribute, field, summary, advice string
+	}{
+		{"workbook", "field", "bogus", "attribute", "no attribute bogus", "without --attribute"},
+		{"datasource", "semantic-values", "bogus", "attribute", "no attribute bogus", "without --attribute"},
+		{"workbook", "mark", "colour", "attribute", "it takes class", "without --attribute"},
+		{"datasource", "aliases", "bad", "attribute", "no attribute bad", "without --attribute"},
+		{"datasource", "datasource > aliases", "bad", "attribute", "it takes enabled", "without --attribute"},
+		{"workbook", "missing", "name", "element", "no element <missing>", "parent element"},
+		{"datasource", "missing", "name", "element", "no element <missing>", "parent element"},
+	} {
+		t.Run(tt.root+"/"+tt.element, func(t *testing.T) {
+			code, document, out := runStructure(t, options, tt.root, "structure", tt.element, "--attribute", tt.attribute)
+			validation, _ := structureField(t, document, "error", "validation").([]any)
+			summary := structureField(t, document, "error", "summary").(string)
+			if code != 2 || structureField(t, document, "error", "id") != tt.root+".structure.not_found" ||
+				len(validation) != 1 || validation[0].(map[string]any)["field"] != tt.field ||
+				!strings.Contains(summary, tt.summary) || strings.Contains(summary, "no attributes") ||
+				!strings.Contains(structureField(t, document, "error", "corrective_action").(string), tt.advice) {
+				t.Fatalf("code=%d\n%s", code, out)
+			}
+		})
+	}
+}
+
+func TestStructureAttributeInAlternativeDeclaration(t *testing.T) {
+	options := overviewOptions(t, t.TempDir())
+	options.managedPolicy = indirectTestPolicy{}
+	for _, tt := range []struct{ root, element, attribute string }{
+		{"datasource", "semantic-values", "semantic-role"},
+		{"workbook", "field", "name"},
+	} {
+		code, document, out := runStructure(t, options, tt.root, "structure", tt.element, "--attribute", tt.attribute)
+		elements, _ := structureField(t, document, "elements").([]any)
+		if code != 0 || len(elements) == 0 {
+			t.Fatalf("%s structure: code=%d\n%s", tt.root, code, out)
+		}
+		for _, element := range elements {
+			attrs := element.(map[string]any)["attributes"].([]any)
+			if len(attrs) != 1 || attrs[0].(map[string]any)["name"] != tt.attribute {
+				t.Fatalf("expected only %s in each result\n%s", tt.attribute, out)
+			}
+		}
+	}
+}
+
+func TestStructureHelpExamplesResolve(t *testing.T) {
+	options := overviewOptions(t, t.TempDir())
+	options.managedPolicy = indirectTestPolicy{}
+	for root, chain := range map[string]string{"workbook": "worksheet > table", "datasource": "column > aliases"} {
+		code, help := runPreviewCommand(t, []string{"content", root, "structure", "--help"}, options)
+		if code != 0 || !strings.Contains(help, chain) {
+			t.Errorf("%s help missing %q: code=%d\n%s", root, chain, code, help)
+		}
+		if code, _, out := runStructure(t, options, root, "structure", chain); code != 0 {
+			t.Errorf("%s structure %q: code=%d\n%s", root, chain, code, out)
+		}
+	}
+}
