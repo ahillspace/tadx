@@ -113,6 +113,41 @@ func TestPublicationStatusRecoveryThroughCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("submission failure and cancelled job stay failed after receipt loss", func(t *testing.T) {
+		fixture := newPublicationStatusFixture(t, publicationStatusFixtureOptions{batch: true, cancelled: true})
+		operationID, options := loadLegacyPublication(t, fixture, "batch")
+		check := func(result map[string]any) {
+			t.Helper()
+			items := publicationStatusItems(t, result)
+			if len(items) != 2 || items[0]["status"] != "failed" || items[1]["status"] != "cancelled" {
+				t.Fatalf("want original failure and cancellation, got %#v", items)
+			}
+			if result["status"] != "failed" || result["failed"] != float64(2) || result["pending"] != nil {
+				t.Errorf("status=%v failed=%v pending=%v, want failed with two failures and no pending work", result["status"], result["failed"], result["pending"])
+			}
+		}
+		check(inspectPublicationOperationThroughCLI(t, operationID, options))
+		store := operationrun.Store{Directory: options.OperationDirectory}
+		settled, err := store.Read(operationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(settled.ReceiptPaths[0]); err != nil {
+			t.Fatal(err)
+		}
+		full := inspectPublicationOperationThroughCLI(t, operationID, options, "--full")
+		check(full)
+		if !strings.Contains(fmt.Sprint(full["warnings"]), "could not be read") {
+			t.Fatalf("missing receipt warning: %v", full["warnings"])
+		}
+		if current, err := store.Read(operationID); err != nil || current.Version != settled.Version || current.Phase != operationrun.PhaseFailed {
+			t.Fatalf("after receipt loss: phase=%s revision=%d, want failed at revision %d, err=%v", current.Phase, current.Version, settled.Version, err)
+		}
+		if fixture.jobGets.Load() != 1 || fixture.destinationGets.Load() != 0 || fixture.publishes.Load() != 0 {
+			t.Fatalf("recovery requests: jobs=%d destinations=%d publishes=%d", fixture.jobGets.Load(), fixture.destinationGets.Load(), fixture.publishes.Load())
+		}
+	})
+
 	t.Run("submission failure and accepted success preserve partial failure", func(t *testing.T) {
 		fixture := newPublicationStatusFixture(t, publicationStatusFixtureOptions{batch: true, jobDestination: true})
 		operationID, options := loadLegacyPublication(t, fixture, "batch")
@@ -140,6 +175,7 @@ func TestPublicationStatusRecoveryThroughCLI(t *testing.T) {
 
 type publicationStatusFixtureOptions struct {
 	batch                 bool
+	cancelled             bool
 	jobDestination        bool
 	mismatchedDestination bool
 }
@@ -147,6 +183,7 @@ type publicationStatusFixtureOptions struct {
 type publicationStatusFixture struct {
 	server                *httptest.Server
 	batch                 bool
+	cancelled             bool
 	jobDestination        bool
 	mismatchedDestination bool
 	indexVisible          atomic.Bool
@@ -159,6 +196,7 @@ func newPublicationStatusFixture(t *testing.T, options publicationStatusFixtureO
 	t.Helper()
 	fixture := &publicationStatusFixture{
 		batch:                 options.batch,
+		cancelled:             options.cancelled,
 		jobDestination:        options.jobDestination,
 		mismatchedDestination: options.mismatchedDestination,
 	}
@@ -195,7 +233,9 @@ func (f *publicationStatusFixture) handle(w http.ResponseWriter, r *http.Request
 		http.Error(w, "recovery must not publish", http.StatusBadRequest)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs/"+jobID):
 		f.jobGets.Add(1)
-		if f.jobDestination {
+		if f.cancelled {
+			_, _ = fmt.Fprintf(w, `<tsResponse><job id="%s" type="PublishWorkbook" progress="100" finishCode="2"/></tsResponse>`, jobID)
+		} else if f.jobDestination {
 			_, _ = fmt.Fprintf(w, `<tsResponse><job id="%s" type="PublishWorkbook" progress="100" finishCode="0"><workbook id="%s"/></job></tsResponse>`, jobID, workbookID)
 		} else {
 			_, _ = fmt.Fprintf(w, `<tsResponse><job id="%s" type="PublishWorkbook" progress="100" finishCode="0"/></tsResponse>`, jobID)

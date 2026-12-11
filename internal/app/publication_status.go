@@ -713,7 +713,7 @@ func countPublicationItems(object map[string]any) {
 		switch entry["status"] {
 		case "succeeded":
 			succeeded++
-		case "failed":
+		case "failed", "cancelled":
 			failed++
 		case "skipped":
 			skipped++
@@ -757,7 +757,7 @@ func publicationHasFailure(data []byte) bool {
 	visit = func(value any) bool {
 		switch typed := value.(type) {
 		case map[string]any:
-			if status, _ := typed["status"].(string); status == "failed" || status == "partial_failure" || status == "skipped" {
+			if status, _ := typed["status"].(string); status == "failed" || status == "cancelled" || status == "partial_failure" || status == "skipped" {
 				return true
 			}
 			for _, child := range typed {
