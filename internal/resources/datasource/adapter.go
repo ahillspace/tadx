@@ -318,12 +318,13 @@ func (a *Adapter) ResolveDatasource(ctx context.Context, selector identity.Selec
 		}
 	}
 
+	filterName := datasourceNameFilter(selector.Name)
 	byLUID := make(map[string]Datasource)
 	seen := make(map[string]tableaudatasource.Datasource)
 	const pageSize = 1000
 	expectedTotal, expectedSize := -1, -1
 	for number := 1; number <= 1000; number++ {
-		page, err := a.client.List(ctx, tableaudatasource.ListRequest{PageNumber: number, PageSize: pageSize, Name: selector.Name, ProjectLUID: string(selector.ProjectLUID)})
+		page, err := a.client.List(ctx, tableaudatasource.ListRequest{PageNumber: number, PageSize: pageSize, Name: filterName, ProjectLUID: string(selector.ProjectLUID)})
 		if err != nil {
 			return Datasource{}, err
 		}
@@ -383,6 +384,14 @@ func (a *Adapter) ResolveDatasource(ctx context.Context, selector identity.Selec
 	return Datasource{}, errors.New("datasource resolution exceeded the 1000-page bound")
 }
 
+// Tableau treats commas as filter separators. Match those names locally.
+func datasourceNameFilter(name string) string {
+	if strings.Contains(name, ",") {
+		return ""
+	}
+	return name
+}
+
 // FindDatasources returns all exact name collisions in one authoritative project.
 func (a *Adapter) FindDatasources(ctx context.Context, name, projectLUID string) ([]Datasource, error) {
 	if a == nil || a.client == nil {
@@ -397,10 +406,7 @@ func (a *Adapter) FindDatasources(ctx context.Context, name, projectLUID string)
 	seen := map[string]tableaudatasource.Datasource{}
 	result := []Datasource{}
 	expectedTotal, expectedSize := -1, -1
-	filterName := name
-	if strings.Contains(filterName, ",") {
-		filterName = ""
-	}
+	filterName := datasourceNameFilter(name)
 	for number := 1; number <= 1000; number++ {
 		page, err := a.client.List(ctx, tableaudatasource.ListRequest{PageNumber: number, PageSize: pageSize, Name: filterName})
 		if err != nil {
