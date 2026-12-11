@@ -234,17 +234,8 @@ func (c *Client) Update(ctx context.Context, input UpdateRequest) (MutationResul
 		return result, tableau.NewProtocolError("workbook.update", response, fmt.Errorf("decode workbook update response: %w", err), false)
 	}
 	workbook := normalizeWorkbook(envelope.Workbook)
-	var confirmedDescription *string
-	if input.Description != nil {
-		var evidence struct {
-			Workbook struct {
-				Description *string `xml:"description,attr"`
-			} `xml:"workbook"`
-		}
-		if err := xml.Unmarshal(response.Body, &evidence); err != nil || evidence.Workbook.Description == nil || *evidence.Workbook.Description != *input.Description {
-			return MutationResult{Status: "unknown", WorkbookLUID: input.LUID, TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("workbook.update", response, errors.New("workbook update response did not confirm the requested description"), false)
-		}
-		confirmedDescription = evidence.Workbook.Description
+	if input.Description != nil && (envelope.Workbook.Description == nil || *envelope.Workbook.Description != *input.Description) {
+		return MutationResult{Status: "unknown", WorkbookLUID: input.LUID, TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("workbook.update", response, errors.New("workbook update response did not confirm the requested description"), false)
 	}
 	if workbook.LUID != input.LUID || workbook.Name == "" || workbook.ProjectLUID == "" || workbook.OwnerLUID == "" {
 		return MutationResult{Status: "unknown", WorkbookLUID: input.LUID, TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("workbook.update", response, errors.New("workbook update response omitted or changed authoritative identity"), false)
@@ -253,8 +244,8 @@ func (c *Client) Update(ctx context.Context, input UpdateRequest) (MutationResul
 		return MutationResult{Status: "unknown", WorkbookLUID: workbook.LUID, WorkbookName: workbook.Name, ProjectLUID: workbook.ProjectLUID, OwnerLUID: workbook.OwnerLUID, TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("workbook.update", response, errors.New("workbook update response did not preserve the requested changes"), false)
 	}
 	result := MutationResult{Status: "succeeded", WorkbookLUID: workbook.LUID, WorkbookName: workbook.Name, ProjectLUID: workbook.ProjectLUID, OwnerLUID: workbook.OwnerLUID, TableauRequestID: response.TableauRequestID}
-	if confirmedDescription != nil {
-		result.Description = confirmedDescription
+	if input.Description != nil {
+		result.Description = envelope.Workbook.Description
 		result.EvidenceSource = "tableau_update_response"
 	}
 	return result, nil
@@ -650,12 +641,12 @@ func optionalLUIDXML(value *string) *luidXML {
 }
 
 type workbookXML struct {
-	ID          string `xml:"id,attr"`
-	Name        string `xml:"name,attr"`
-	ContentURL  string `xml:"contentUrl,attr"`
-	Description string `xml:"description,attr"`
-	CreatedAt   string `xml:"createdAt,attr"`
-	UpdatedAt   string `xml:"updatedAt,attr"`
+	ID          string  `xml:"id,attr"`
+	Name        string  `xml:"name,attr"`
+	ContentURL  string  `xml:"contentUrl,attr"`
+	Description *string `xml:"description,attr"`
+	CreatedAt   string  `xml:"createdAt,attr"`
+	UpdatedAt   string  `xml:"updatedAt,attr"`
 	Project     struct {
 		ID   string `xml:"id,attr"`
 		Name string `xml:"name,attr"`
@@ -686,7 +677,11 @@ func normalizeWorkbook(item workbookXML) Workbook {
 		}
 	}
 	sort.Strings(tags)
-	return Workbook{LUID: item.ID, Name: item.Name, ContentURL: item.ContentURL, ProjectLUID: item.Project.ID, ProjectName: item.Project.Name, OwnerLUID: item.Owner.ID, Description: item.Description, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, Tags: tags}
+	var description string
+	if item.Description != nil {
+		description = *item.Description
+	}
+	return Workbook{LUID: item.ID, Name: item.Name, ContentURL: item.ContentURL, ProjectLUID: item.Project.ID, ProjectName: item.Project.Name, OwnerLUID: item.Owner.ID, Description: description, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, Tags: tags}
 }
 
 // ListFilter validates and encodes the workbook selectors supported by the
