@@ -25,19 +25,12 @@ type CloneOutput struct {
 	Help      []string         `json:"help"`
 }
 
-type cloneCompactOutput struct {
-	Status    string    `json:"status"`
-	Workspace Workspace `json:"workspace"`
-	Details   string    `json:"details"`
-	Help      []string  `json:"help"`
-}
-
 // CompactOutput returns the token-bounded clone result.
 func (o CloneOutput) CompactOutput() any {
 	if o.Status == "preview" {
 		return o.previewOutput()
 	}
-	return cloneCompactOutput{Status: o.Status, Workspace: o.Workspace.Workspace, Details: "--full", Help: o.Help}
+	return creationCompactOutput{Status: o.Status, Workspace: compactWorkspaceIdentity{Name: o.Workspace.Name, ID: o.Workspace.ID}, Details: "--full", Help: o.Help}
 }
 
 // FullOutput returns bounded workspace identity details.
@@ -73,7 +66,7 @@ func (a *Service) Clone(ctx context.Context, input CloneInput) (CloneOutput, err
 		return CloneOutput{}, installedConfigurationError("workspace.clone.failed", "workspace.clone", cloned.ID, "The workspace was cloned and registered, but the configuration could not be made durable.", err)
 	}
 	if err != nil {
-		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Review the exact workspace collision with tadx workspace list --full; do not overwrite or re-register it automatically. Otherwise confirm the source workspace exists and the destination path is empty, then retry.")
+		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Review the exact workspace collision with tadx workspace list --full; do not overwrite or re-register it automatically. Otherwise confirm the source workspace exists and choose a destination path that does not exist.")
 		return CloneOutput{}, &errs.Error{ID: "workspace.clone.failed", Kind: errs.KindOperation, Operation: "workspace.clone", Resource: input.Name, Summary: "Workspace clone failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction}
 	}
 	if input.Preview {

@@ -101,7 +101,12 @@ func createRoot(root string, manifest Manifest) (finalize func(bool) error, resu
 		}
 		if !empty {
 			if existing, err := ReadManifest(root); err == nil {
-				return nil, recoveryError("workspace root already contains a managed workspace", "Inspect registered workspaces with tadx workspace list. If this workspace is not registered, run: "+commandhint.Command("workspace", "register", existing.Workspace.Name, "--path", root))
+				name := existing.Workspace.Name
+				args := []string{"workspace", "register", name, "--path", root}
+				if strings.HasPrefix(name, "-") {
+					args = []string{"workspace", "register", "--path", root, "--", name}
+				}
+				return nil, recoveryError("workspace root already contains a managed workspace", "Check the selected configuration for this workspace. If it is unregistered, run "+commandhint.Command(args...))
 			}
 			return nil, recoveryError("workspace root is a nonempty directory without a valid workspace manifest", "Keep the existing files and choose a new or empty directory: "+commandhint.Command("workspace", "create", manifest.Workspace.Name, "--path", "<new-or-empty-directory>"))
 		}

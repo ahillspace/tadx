@@ -508,10 +508,11 @@ func validateDeletionRoot(root, id string) error {
 // CloneRequest identifies a source and destination and supplies the artifact
 // transaction owner that reconciles the source under snapshot ownership.
 type CloneRequest struct {
-	Source    string
-	Name      string
-	Root      string
-	Reconcile func(context.Context, *Mutation) error
+	Source          string
+	Name            string
+	Root            string
+	Reconcile       func(context.Context, *Mutation) error
+	PreviewSnapshot func(context.Context, string) error
 }
 
 // Clone copies one existing managed workspace to a new machine-local root under
@@ -531,8 +532,21 @@ func (m *Manager) Clone(ctx context.Context, request CloneRequest) (Record, erro
 	if err := config.ValidateWorkspaceName(newName); err != nil {
 		return Record{}, fmt.Errorf("workspace name: %w", err)
 	}
-	sourceRecord, err := m.Resolve(ctx, source, "")
+	cfg, err := config.Load(m.configPath)
 	if err != nil {
+		return Record{}, err
+	}
+	sourceRecord, err := m.ResolveWithConfig(ctx, cfg, source, "")
+	if err != nil {
+		return Record{}, err
+	}
+	// Reject known collisions before taking ownership of the source. The
+	// destination and registry are checked afresh after waiting for the lock.
+	destination, err := CanonicalRoot(newRoot)
+	if err != nil {
+		return Record{}, err
+	}
+	if err := checkRegistration(cfg, newName, "", destination); err != nil {
 		return Record{}, err
 	}
 	mutation, err := BeginMutation(ctx, sourceRecord.Root)
@@ -607,39 +621,8 @@ func applyRegistration(configuration config.Config, name, id, resolvedRoot strin
 
 // planRegistration checks registry collisions without requiring a newly created manifest.
 func planRegistration(configuration config.Config, name, id, resolvedRoot string) (config.Config, error) {
-	for existingName, registration := range configuration.WorkspaceRegistrations() {
-		if strings.EqualFold(existingName, name) {
-			if _, invalid := configuration.InvalidWorkspaces[existingName]; invalid {
-				return config.Config{}, fmt.Errorf("workspace name %q already exists as invalid registration %q; unregister it before reusing its name", name, existingName)
-			}
-			return config.Config{}, fmt.Errorf("workspace name %q already exists as %q (root %q, identity %q)", name, existingName, registration.Path, registration.ID)
-		}
-		if id != "" && registration.ID == id {
-			if _, invalid := configuration.InvalidWorkspaces[existingName]; !invalid {
-				return config.Config{}, fmt.Errorf("workspace identity %q is already registered as %q (root %q)", id, existingName, registration.Path)
-			}
-			return config.Config{}, fmt.Errorf("workspace identity %q is already registered as %q", id, existingName)
-		}
-		existingRoot, rootErr := CanonicalRoot(registration.Path)
-		if rootErr != nil {
-			// The registered root is currently unresolvable (for example an
-			// unavailable volume). Fall back to a lexical comparison so an
-			// offline workspace cannot block registering an unrelated one, while
-			// still rejecting an exact duplicate registration.
-			if samePath(registration.Path, resolvedRoot) {
-				if _, invalid := configuration.InvalidWorkspaces[existingName]; !invalid {
-					return config.Config{}, fmt.Errorf("workspace root %q is already registered as %q (identity %q)", resolvedRoot, existingName, registration.ID)
-				}
-				return config.Config{}, fmt.Errorf("workspace root %q is already registered as %q", resolvedRoot, existingName)
-			}
-			continue
-		}
-		if samePath(existingRoot, resolvedRoot) {
-			if _, invalid := configuration.InvalidWorkspaces[existingName]; !invalid {
-				return config.Config{}, fmt.Errorf("workspace root %q is already registered as %q (identity %q)", resolvedRoot, existingName, registration.ID)
-			}
-			return config.Config{}, fmt.Errorf("workspace root %q is already registered as %q", resolvedRoot, existingName)
-		}
+	if err := checkRegistration(configuration, name, id, resolvedRoot); err != nil {
+		return config.Config{}, err
 	}
 	if configuration.Workspaces == nil {
 		configuration.Workspaces = make(map[string]config.WorkspaceRegistration)
@@ -649,6 +632,38 @@ func planRegistration(configuration config.Config, name, id, resolvedRoot string
 		configuration.DefaultWorkspace = name
 	}
 	return configuration, nil
+}
+
+func checkRegistration(configuration config.Config, name, id, resolvedRoot string) error {
+	for existingName, registration := range configuration.WorkspaceRegistrations() {
+		if strings.EqualFold(existingName, name) {
+			if _, invalid := configuration.InvalidWorkspaces[existingName]; invalid {
+				return fmt.Errorf("workspace name %q already exists as invalid registration %q; unregister it before reusing its name", name, existingName)
+			}
+			return fmt.Errorf("workspace name %q already exists as %q (root %q, identity %q)", name, existingName, registration.Path, registration.ID)
+		}
+		if id != "" && registration.ID == id {
+			if _, invalid := configuration.InvalidWorkspaces[existingName]; !invalid {
+				return fmt.Errorf("workspace identity %q is already registered as %q (root %q)", id, existingName, registration.Path)
+			}
+			return fmt.Errorf("workspace identity %q is already registered as %q", id, existingName)
+		}
+		existingRoot, rootErr := CanonicalRoot(registration.Path)
+		if rootErr != nil {
+			// The registered root is currently unresolvable (for example an
+			// unavailable volume). Fall back to a lexical comparison so an
+			// offline workspace cannot block registering an unrelated one, while
+			// still rejecting an exact duplicate registration.
+			existingRoot = registration.Path
+		}
+		if samePath(existingRoot, resolvedRoot) {
+			if _, invalid := configuration.InvalidWorkspaces[existingName]; !invalid {
+				return fmt.Errorf("workspace root %q is already registered as %q (identity %q)", resolvedRoot, existingName, registration.ID)
+			}
+			return fmt.Errorf("workspace root %q is already registered as %q", resolvedRoot, existingName)
+		}
+	}
+	return nil
 }
 
 // Resolve resolves one logical name or the nearest configured default and validates its manifest.

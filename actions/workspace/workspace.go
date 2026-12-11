@@ -31,6 +31,7 @@ type Registration struct {
 	Workspace
 	ManifestVersion int  `json:"manifest_version"`
 	Registered      bool `json:"registered"`
+	Default         bool `json:"-"`
 }
 
 // CreatedWorkspace adds the entries created by create and clone.

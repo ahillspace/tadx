@@ -81,7 +81,7 @@ func (a *workspaceRuntime) Clone(ctx context.Context, input workspaceaction.Clon
 	if input.Preview {
 		operation = a.manager().PreviewClone
 	}
-	item, err := operation(ctx, workspacecore.CloneRequest{Source: input.Source, Name: input.Name, Root: root, Reconcile: artifact.PrepareWorkspaceSnapshot})
+	item, err := operation(ctx, workspacecore.CloneRequest{Source: input.Source, Name: input.Name, Root: root, Reconcile: artifact.PrepareWorkspaceSnapshot, PreviewSnapshot: artifact.PreviewWorkspaceSnapshot})
 	return workspaceRegistration(item), err
 }
 
@@ -451,5 +451,5 @@ func workspaceIdentity(item workspacecore.Record) workspaceaction.Workspace {
 }
 
 func workspaceRegistration(item workspacecore.Record) workspaceaction.Registration {
-	return workspaceaction.Registration{Workspace: workspaceIdentity(item), ManifestVersion: 1, Registered: item.Available && item.ManifestValid}
+	return workspaceaction.Registration{Workspace: workspaceIdentity(item), ManifestVersion: 1, Registered: item.Available && item.ManifestValid, Default: item.Default}
 }

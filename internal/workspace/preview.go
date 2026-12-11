@@ -3,8 +3,6 @@ package workspace
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,10 +47,11 @@ func (m *Manager) PreviewCreate(ctx context.Context, name, root string) (Record,
 	if err != nil {
 		return Record{}, err
 	}
-	if _, err := planRegistration(cfg, name, "", resolved); err != nil {
+	planned, err := planRegistration(cfg, name, "", resolved)
+	if err != nil {
 		return Record{}, err
 	}
-	return Record{Name: name, Root: resolved}, nil
+	return Record{Name: name, Root: resolved, Default: strings.EqualFold(planned.DefaultWorkspace, name)}, nil
 }
 
 func (m *Manager) PreviewRegister(ctx context.Context, name, root string) (Record, error) {
@@ -76,14 +75,10 @@ func (m *Manager) PreviewRegister(ctx context.Context, name, root string) (Recor
 	if err := config.ValidateWorkspaceName(name); err != nil {
 		return Record{}, err
 	}
-	cfg, err := config.Load(m.configPath)
-	if errors.Is(err, os.ErrNotExist) {
-		cfg, err = config.Config{Version: config.CurrentVersion}, nil
-	}
+	_, err = config.PreviewUpdate(m.configPath, true, func(cfg config.Config) (config.Config, error) {
+		return planRegistration(cfg, name, manifest.Workspace.ID, resolved)
+	})
 	if err != nil {
-		return Record{}, err
-	}
-	if _, err := applyRegistration(cfg, name, manifest.Workspace.ID, resolved); err != nil {
 		return Record{}, err
 	}
 	return Record{Name: name, ID: manifest.Workspace.ID, Root: resolved, Available: true, ManifestValid: true}, nil
@@ -109,29 +104,10 @@ func (m *Manager) PreviewClone(ctx context.Context, request CloneRequest) (Recor
 	if err := validateCloneRoots(src.Root, plan.Root); err != nil {
 		return Record{}, err
 	}
-	const maxEntries = 100000
-	count := 0
-	artifacts := filepath.Join(src.Root, "artifacts")
-	err = filepath.WalkDir(artifacts, func(path string, entry fs.DirEntry, walkErr error) error {
-		if errors.Is(walkErr, os.ErrNotExist) && path == artifacts {
-			return nil
-		}
-		if walkErr != nil {
-			return walkErr
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		count++
-		if count > maxEntries {
-			return errors.New("clone preview exceeds 100000 entries")
-		}
-		if entry.Type()&os.ModeSymlink != 0 || (!entry.IsDir() && !entry.Type().IsRegular()) {
-			return fmt.Errorf("workspace entry %q must be a real directory or regular file", entry.Name())
-		}
-		return nil
-	})
-	return plan, err
+	if request.PreviewSnapshot == nil {
+		return Record{}, errors.New("workspace clone preview requires artifact snapshot validation")
+	}
+	return plan, request.PreviewSnapshot(ctx, src.Root)
 }
 
 func (m *Manager) PreviewSetDefault(ctx context.Context, name string) (Record, error) {
