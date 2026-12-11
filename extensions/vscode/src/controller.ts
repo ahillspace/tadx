@@ -23,6 +23,7 @@ export class Controller implements vscode.Disposable {
   private readonly setup: SetupService;
   private readonly output = vscode.window.createOutputChannel('TADX');
   private readonly resources: vscode.Disposable[] = [];
+  private readonly cacheRefreshes = new Map<string, Promise<void>>();
   private readonly sites: InventoryTree;
   private readonly workspaces: InventoryTree;
   private readonly activity = new ActivityTree();
@@ -405,8 +406,14 @@ export class Controller implements vscode.Disposable {
     }
     if (!alias) return;
     if (!this.inventory.environments.some(environment => environment.alias === alias)) throw new Error('The selected environment is no longer configured. Reload the inventory.');
-    await this.withProgress(`Refreshing ${alias} inventory from Tableau`, signal => this.client.refreshCache(alias!, signal));
-    await this.inventory.loadSite(alias, true);
+    const site = alias;
+    const pending = this.cacheRefreshes.get(site);
+    if (pending) return pending;
+    const refresh = this.withProgress(`Refreshing ${site} inventory from Tableau`, signal => this.client.refreshCache(site, signal))
+      .then(() => this.inventory.loadSite(site, true))
+      .finally(() => { this.cacheRefreshes.delete(site); });
+    this.cacheRefreshes.set(site, refresh);
+    return refresh;
   }
   private async exclusive(task: () => Promise<void>): Promise<void> {
     if (this.choosing || this.operations.busy) throw new Error('Finish or cancel the current action before starting another.');
