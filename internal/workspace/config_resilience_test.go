@@ -74,10 +74,14 @@ func TestWorkspaceResilienceUnregisterKeepsFilesAndCountsAllEntries(t *testing.T
 			t.Fatal("invalid registration rendered entry values")
 		}
 	}
-	if _, err := manager.PreviewUnregister(t.Context(), "broken"); err != nil {
+	initial, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := workspace.PreviewUnregister(t.Context(), initial, "broken"); err != nil {
 		t.Fatalf("invalid registration could not be previewed for removal: %v", err)
 	}
-	if _, err := manager.Unregister(t.Context(), "broken"); err != nil {
+	if _, err := manager.Unregister(t.Context(), "broken", nil); err != nil {
 		t.Fatalf("invalid registration could not be removed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(child, "keep.txt")); err != nil {
@@ -144,13 +148,13 @@ func TestWorkspaceResilienceInvalidDefaultRequiresReplacement(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Unregister(t.Context(), "broken"); err == nil {
+	if _, err := manager.Unregister(t.Context(), "broken", nil); err == nil {
 		t.Fatal("invalid default registration bypassed replacement guard")
 	}
 	if _, err := manager.SetDefault(t.Context(), "good"); err != nil {
 		t.Fatalf("invalid default prevented choosing a healthy replacement: %v", err)
 	}
-	if _, err := manager.Unregister(t.Context(), "broken"); err != nil {
+	if _, err := manager.Unregister(t.Context(), "broken", nil); err != nil {
 		t.Fatalf("invalid registration remained locked after default replacement: %v", err)
 	}
 }

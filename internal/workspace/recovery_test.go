@@ -83,7 +83,7 @@ func TestReplacementGuidanceIsBoundedAndUsable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := manager.Unregister(context.Background(), "target")
+	_, err := manager.Unregister(context.Background(), "target", nil)
 	var recovery *RecoveryError
 	if !errors.As(err, &recovery) || !strings.Contains(recovery.CorrectiveAction(), "tadx workspace set-default a") || !strings.Contains(recovery.CorrectiveAction(), "a, b, c, d, e;") {
 		t.Fatalf("replacement advice: %v", err)
@@ -96,7 +96,7 @@ func TestReplacementGuidanceIsBoundedAndUsable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = manager.Unregister(context.Background(), "target")
+	_, err = manager.Unregister(context.Background(), "target", nil)
 	if !errors.As(err, &recovery) || !strings.Contains(recovery.CorrectiveAction(), "tadx env update dev --default-workspace a") {
 		t.Fatalf("environment replacement advice: %v", err)
 	}

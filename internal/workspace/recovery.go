@@ -63,7 +63,11 @@ func replacementGuidance(configuration config.Config, removed, environment strin
 		}
 		return "No available replacement workspace. Restore an existing workspace or run tadx workspace create <name>, then " + command + "."
 	}
-	command := commandhint.Command("workspace", "set-default", names[0])
+	args := []string{"workspace", "set-default"}
+	if strings.HasPrefix(names[0], "-") {
+		args = append(args, "--")
+	}
+	command := commandhint.Command(append(args, names[0])...)
 	if environment != "" {
 		command = commandhint.Command("env", "update", environment, "--default-workspace", names[0])
 	}

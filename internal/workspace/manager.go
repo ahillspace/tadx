@@ -241,7 +241,7 @@ func (m *Manager) SetDefault(ctx context.Context, name string) (Record, error) {
 }
 
 // Unregister removes one exact registry entry without changing workspace files.
-func (m *Manager) Unregister(ctx context.Context, name string) (Record, error) {
+func (m *Manager) Unregister(ctx context.Context, name string, expected *config.WorkspaceRegistration) (Record, error) {
 	if err := ctx.Err(); err != nil {
 		return Record{}, err
 	}
@@ -253,6 +253,9 @@ func (m *Manager) Unregister(ctx context.Context, name string) (Record, error) {
 		registeredName, registration, err := configuration.WorkspaceForRepair(name)
 		if err != nil {
 			return config.Config{}, err
+		}
+		if expected != nil && (name != registeredName || registration != *expected) {
+			return config.Config{}, fmt.Errorf("workspace %q registration changed after batch preparation", name)
 		}
 		if err := validateDefaultReferences(configuration, registeredName); err != nil {
 			return config.Config{}, err
@@ -441,7 +444,11 @@ func registryRecord(configuration config.Config, name string, registration confi
 		slices.Sort(fields)
 		return Record{Name: name, Default: configuration.DefaultWorkspace != "" && strings.EqualFold(configuration.DefaultWorkspace, name), Status: "invalid", Violations: fields}
 	}
-	return recordFromRegistration(name, registration, configuration.DefaultWorkspace)
+	root, err := presentedRoot(registration.Path)
+	if err != nil {
+		root = registration.Path
+	}
+	return Record{Name: name, ID: registration.ID, Root: root, Default: strings.EqualFold(configuration.DefaultWorkspace, name)}
 }
 
 func removeRegistration(configuration *config.Config, name string) {

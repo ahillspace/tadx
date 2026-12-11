@@ -60,6 +60,7 @@ type Dependencies struct {
 	Cleaner          Cleaner
 	DefaultSetter    DefaultSetter
 	Unregistrar      Unregistrar
+	BatchUnregister  func(context.Context, string) workspaceaction.UnregisterTarget
 	WorkspaceDeleter WorkspaceDeleter
 	Renderer         Renderer
 	BatchTargets     batchinput.Resolver
@@ -115,7 +116,7 @@ func newUnregister(deps Dependencies) *cobra.Command {
 		}
 		input.Name = args[0]
 		input.NameSet = true
-		return nil
+		return prepareUnregister(command.Context(), deps, &input)
 	}, RunE: func(command *cobra.Command, _ []string) error {
 		result, err := deps.Unregistrar.Unregister(command.Context(), input)
 		if err != nil {

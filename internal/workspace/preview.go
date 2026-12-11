@@ -149,23 +149,16 @@ func (m *Manager) previewResolve(ctx context.Context, name string, policy legacy
 	return m.resolveWithConfig(ctx, cfg, name, "", policy)
 }
 
-func (m *Manager) PreviewUnregister(ctx context.Context, name string) (Record, error) {
-	if m == nil || strings.TrimSpace(m.configPath) == "" {
-		return Record{}, errors.New("workspace manager is not configured")
-	}
+// PreviewUnregister returns a safe display record and the raw registration
+// for a fresh comparison under the write lock. A protected default still
+// has a key for batch duplicate detection.
+func PreviewUnregister(ctx context.Context, cfg config.Config, name string) (Record, config.WorkspaceRegistration, error) {
 	if err := ctx.Err(); err != nil {
-		return Record{}, err
-	}
-	cfg, err := config.Load(m.configPath)
-	if err != nil {
-		return Record{}, err
+		return Record{}, config.WorkspaceRegistration{}, err
 	}
 	registered, entry, err := cfg.WorkspaceForRepair(name)
 	if err != nil {
-		return Record{}, err
+		return Record{}, config.WorkspaceRegistration{}, err
 	}
-	if err := validateDefaultReferences(cfg, registered); err != nil {
-		return Record{}, err
-	}
-	return registryRecord(cfg, registered, entry), nil
+	return registryRecord(cfg, registered, entry), entry, validateDefaultReferences(cfg, registered)
 }

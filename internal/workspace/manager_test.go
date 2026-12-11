@@ -99,7 +99,7 @@ func TestUnregisterPreservesFilesAfterDefaultsAreReassigned(t *testing.T) {
 	if err := config.Save(configPath, loaded); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := manager.Unregister(context.Background(), "DEVELOPMENT")
+	removed, err := manager.Unregister(context.Background(), "DEVELOPMENT", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestRemovalRejectsDefaultReferences(t *testing.T) {
 				if operation == "delete" {
 					_, err = manager.Delete(context.Background(), workspace.DeleteRequest{Expected: record})
 				} else {
-					_, err = manager.Unregister(context.Background(), "TARGET")
+					_, err = manager.Unregister(context.Background(), "TARGET", nil)
 				}
 				if err == nil || !strings.Contains(err.Error(), "default") {
 					t.Fatalf("removal error = %v", err)

@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
 	workspaceaction "github.com/ahillspace/tadx/actions/workspace"
@@ -56,5 +57,26 @@ func prepareArtifactDelete(ctx context.Context, deps Dependencies, input *worksp
 	input.Workspace, input.Path = workspace.Name, artifact.Path
 	input.Kind, input.LUID = "", ""
 	input.ExpectedWorkspaceID, input.ExpectedArtifact = workspace.ID, &artifact
+	return nil
+}
+
+func prepareUnregister(ctx context.Context, deps Dependencies, input *workspaceaction.UnregisterInput) error {
+	if !batchinput.Active(ctx) {
+		return nil
+	}
+	if err := batchinput.Authorize(ctx, deps.BatchTargets, ""); err != nil {
+		return err
+	}
+	if deps.BatchUnregister == nil {
+		return errors.New("workspace unregister batch preparation is not configured")
+	}
+	target := deps.BatchUnregister(ctx, input.Name)
+	input.Prepared = &target
+	// Retain the positional duplicate check for unresolved rows and file
+	// selectors with surrounding whitespace. A protected default still has a key.
+	batchinput.Record(ctx, batchinput.Target{ResourceKind: "workspace.selector", ResourceID: strings.TrimSpace(input.Name)})
+	if target.Name != "" || target.Err == nil {
+		batchinput.Record(ctx, batchinput.Target{ResourceKind: "workspace.registration", ResourceID: target.Name})
+	}
 	return nil
 }

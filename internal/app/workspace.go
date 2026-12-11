@@ -29,7 +29,7 @@ func newWorkspaceCommands(runtime *runtimeDependencies) *workspacecli.Dependenci
 		Setter: shared, Registry: shared, WorkspaceStore: shared,
 	}
 	ids := []string{"workspace.create", "workspace.register", "workspace.clone", "workspace.list", "workspace.status", "workspace.set-default", "workspace.unregister", "workspace.delete", "workspace.move", "workspace.artifact.delete", "workspace.clean"}
-	return &workspacecli.Dependencies{Creator: service, Registrar: service, Cloner: service, Lister: service, Statuser: service, DefaultSetter: service, Unregistrar: service, WorkspaceDeleter: service, Mover: service, Deleter: service, Cleaner: service, Uses: registryUses(ids...), Shorts: registryShorts(ids...)}
+	return &workspacecli.Dependencies{Creator: service, Registrar: service, Cloner: service, Lister: service, Statuser: service, DefaultSetter: service, Unregistrar: service, BatchUnregister: shared.prepareUnregister, WorkspaceDeleter: service, Mover: service, Deleter: service, Cleaner: service, Uses: registryUses(ids...), Shorts: registryShorts(ids...)}
 }
 
 type workspaceRuntime struct{ runtime *runtimeDependencies }
@@ -171,12 +171,29 @@ func (a *workspaceRuntime) SetDefault(ctx context.Context, input workspaceaction
 	return workspaceIdentity(item), err
 }
 
-func (a *workspaceRuntime) Unregister(ctx context.Context, input workspaceaction.UnregisterInput) (workspaceaction.Workspace, error) {
-	operation := a.manager().Unregister
-	if input.Preview {
-		operation = a.manager().PreviewUnregister
+func (a *workspaceRuntime) prepareUnregister(ctx context.Context, name string) workspaceaction.UnregisterTarget {
+	cfg, err := a.runtime.configuration()
+	if err != nil {
+		return workspaceaction.UnregisterTarget{Err: err}
 	}
-	item, err := operation(ctx, input.Name)
+	item, entry, err := workspacecore.PreviewUnregister(ctx, cfg, name)
+	return workspaceaction.UnregisterTarget{Workspace: workspaceIdentity(item), Expected: entry, Err: err}
+}
+
+func (a *workspaceRuntime) Unregister(ctx context.Context, input workspaceaction.UnregisterInput) (workspaceaction.Workspace, error) {
+	target := input.Prepared
+	if target == nil && input.Preview {
+		target = new(a.prepareUnregister(ctx, input.Name))
+	}
+	var expected *config.WorkspaceRegistration
+	if target != nil {
+		if target.Err != nil || input.Preview {
+			return target.Workspace, target.Err
+		}
+		input.Name = target.Name
+		expected = &target.Expected
+	}
+	item, err := a.manager().Unregister(ctx, input.Name, expected)
 	return workspaceIdentity(item), err
 }
 
