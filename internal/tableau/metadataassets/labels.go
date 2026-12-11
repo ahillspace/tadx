@@ -485,16 +485,15 @@ func (c *Client) categoryWrite(ctx context.Context, old string, v value.LabelCat
 	if e := validateVocabulary(v.Name, v.Description); e != nil {
 		return value.LabelCategory{}, e
 	}
-	method := http.MethodPost
+	method, op := http.MethodPost, "admin.label.category.create"
 	parts := []string{"labelCategories"}
 	if old != "" {
 		if e := exact(old); e != nil {
 			return value.LabelCategory{}, e
 		}
-		method = http.MethodPut
+		method, op = http.MethodPut, "admin.label.category.update"
 		parts = append(parts, old)
 	}
-	op := "admin.label.category.update"
 	body := vocabEnvelope{Value: vocabXML{XMLName: xml.Name{Local: "labelCategory"}, Name: v.Name, Description: v.Description}}
 	r, e := c.rest(ctx, method, parts, nil, body, op)
 	if e != nil {
