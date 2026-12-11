@@ -5,10 +5,13 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/ahillspace/tadx/internal/tableau"
@@ -277,6 +280,10 @@ func (c *Client) ListLabelValues(ctx context.Context) ([]value.LabelValue, error
 	if err := c.authorize("admin.label.value.list"); err != nil {
 		return nil, err
 	}
+	return c.listLabelValues(ctx)
+}
+
+func (c *Client) listLabelValues(ctx context.Context) ([]value.LabelValue, error) {
 	op := "admin.label.value.list"
 	r, e := c.rest(ctx, http.MethodGet, []string{"labelValues"}, nil, nil, op)
 	if e != nil {
@@ -374,10 +381,14 @@ func (c *Client) ListLabelCategories(ctx context.Context) ([]value.LabelCategory
 	if err := c.authorize("admin.label.category.list"); err != nil {
 		return nil, err
 	}
-	return c.listLabelCategories(ctx)
+	categories, err := c.labelCategoriesByName(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Collect(maps.Values(categories)), nil
 }
 
-func (c *Client) listLabelCategories(ctx context.Context) ([]value.LabelCategory, error) {
+func (c *Client) labelCategoriesByName(ctx context.Context) (map[string]value.LabelCategory, error) {
 	op := "admin.label.category.list"
 	r, e := c.rest(ctx, http.MethodGet, []string{"labelCategories"}, nil, nil, op)
 	if e != nil {
@@ -387,38 +398,89 @@ func (c *Client) listLabelCategories(ctx context.Context) ([]value.LabelCategory
 	if e != nil {
 		return nil, e
 	}
-	out := make([]value.LabelCategory, 0, len(nodes))
+	out := make(map[string]value.LabelCategory, len(nodes))
 	for _, n := range nodes {
 		v, e := decodeCategory(n)
 		if e != nil {
 			return nil, protocol(op, r, e)
 		}
-		out = append(out, v)
-	}
-	out, e = unique(out, func(v value.LabelCategory) string { return v.Name })
-	if e != nil {
-		return nil, protocol(op, r, e)
+		if old, ok := out[v.Name]; ok && old != v {
+			return nil, protocol(op, r, errors.New("conflicting duplicate identity"))
+		}
+		out[v.Name] = v
 	}
 	return out, nil
 }
+
+// LabelCategoryInventory shares validated site reads across concurrent
+// inspectors or delete previews. Mutations use a fresh inventory per read.
+type LabelCategoryInventory struct {
+	client     *Client
+	mu         sync.Mutex
+	categories map[string]value.LabelCategory
+	occupied   map[string]bool
+}
+
+func (c *Client) NewLabelCategoryInventory() *LabelCategoryInventory {
+	return &LabelCategoryInventory{client: c}
+}
+
 func (c *Client) GetLabelCategory(ctx context.Context, name string) (value.LabelCategory, error) {
-	if err := c.authorize("admin.label.category.inspect"); err != nil {
+	return c.NewLabelCategoryInventory().GetLabelCategory(ctx, name)
+}
+
+func (c *Client) LabelCategoryHasValues(ctx context.Context, name string) (bool, error) {
+	return c.NewLabelCategoryInventory().LabelCategoryHasValues(ctx, name)
+}
+
+func (r *LabelCategoryInventory) GetLabelCategory(ctx context.Context, name string) (value.LabelCategory, error) {
+	if err := r.client.authorize("admin.label.category.inspect"); err != nil {
 		return value.LabelCategory{}, err
 	}
 	if e := exact(name); e != nil {
 		return value.LabelCategory{}, e
 	}
-	rows, e := c.listLabelCategories(ctx)
-	if e != nil {
-		return value.LabelCategory{}, e
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return value.LabelCategory{}, err
 	}
-	for _, v := range rows {
-		if v.Name == name {
-			return v, nil
+	if r.categories == nil {
+		categories, err := r.client.labelCategoriesByName(ctx)
+		if err != nil {
+			return value.LabelCategory{}, err
+		}
+		r.categories = categories
+	}
+	item, ok := r.categories[name]
+	if !ok {
+		return value.LabelCategory{}, errors.New("no label category matches exact name")
+	}
+	return item, nil
+}
+
+func (r *LabelCategoryInventory) LabelCategoryHasValues(ctx context.Context, name string) (bool, error) {
+	if err := r.client.authorize("admin.label.value.list"); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if r.occupied == nil {
+		rows, err := r.client.listLabelValues(ctx)
+		if err != nil {
+			return false, err
+		}
+		r.occupied = make(map[string]bool)
+		for _, row := range rows {
+			r.occupied[row.Category] = true
 		}
 	}
-	return value.LabelCategory{}, errors.New("no label category matches exact name")
+	return r.occupied[name], nil
 }
+
 func (c *Client) categoryWrite(ctx context.Context, old string, v value.LabelCategory) (value.LabelCategory, error) {
 	if e := validateVocabulary(v.Name, v.Description); e != nil {
 		return value.LabelCategory{}, e

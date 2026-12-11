@@ -13,7 +13,7 @@ type DeleteInput struct {
 }
 type DeleteReader interface {
 	GetLabelCategory(context.Context, string) (value.LabelCategory, error)
-	ListLabelValues(context.Context) ([]value.LabelValue, error)
+	LabelCategoryHasValues(context.Context, string) (bool, error)
 }
 type DeleteWriter interface {
 	DeleteLabelCategory(context.Context, string) (status string, err error)
@@ -47,14 +47,12 @@ func Delete(ctx context.Context, reader DeleteReader, writer DeleteWriter, in De
 		return out, deleteFailure(in, "read", e)
 	}
 	out.Item = &before
-	values, e := reader.ListLabelValues(ctx)
+	occupied, e := reader.LabelCategoryHasValues(ctx, in.Name)
 	if e != nil {
 		return out, deleteFailure(in, "members", e)
 	}
-	for _, v := range values {
-		if v.Category == in.Name {
-			return out, deleteFailure(in, "members", fmt.Errorf("category still contains label values; resolve them before deletion"))
-		}
+	if occupied {
+		return out, deleteFailure(in, "members", fmt.Errorf("category still contains label values; resolve them before deletion"))
 	}
 	out.Effect = "Delete this empty shared label category; Tableau enforces built-in restrictions."
 	if preview {

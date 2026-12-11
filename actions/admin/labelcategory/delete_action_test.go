@@ -29,11 +29,8 @@ func (s *deleteDeleteStub) GetLabelCategory(context.Context, string) (value.Labe
 	return item, nil
 }
 
-func (s *deleteDeleteStub) ListLabelValues(context.Context) ([]value.LabelValue, error) {
-	if s.members {
-		return []value.LabelValue{{Name: "Member", Category: "Definition"}}, nil
-	}
-	return nil, nil
+func (s *deleteDeleteStub) LabelCategoryHasValues(_ context.Context, name string) (bool, error) {
+	return s.members && name == "Definition", nil
 }
 func (s *deleteDeleteStub) DeleteLabelCategory(context.Context, string) (string, error) {
 	s.writes++
