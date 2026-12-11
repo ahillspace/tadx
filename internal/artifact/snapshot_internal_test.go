@@ -107,7 +107,7 @@ func TestArtifactSnapshotDistinguishesMissingAndNonregularCanonicalPayload(t *te
 					t.Fatal(err)
 				}
 			}
-			tree, current, err := artifactSnapshotFingerprints(t.Context(), root, canonical)
+			tree, current, err := artifactSnapshotFingerprints(t.Context(), root, canonical, 0)
 			switch entry {
 			case "regular":
 				if err != nil || tree == "" || current != fingerprint([]byte("<workbook/>")) {
@@ -228,5 +228,35 @@ func TestArtifactTreeFingerprintRejectsSymlinks(t *testing.T) {
 	}
 	if _, err := artifactTreeFingerprint(t.Context(), root); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("linked snapshot error = %v", err)
+	}
+}
+
+func TestSnapshotEntryLimitIncludesRootAndStopsBeforeReadingExcessEntries(t *testing.T) {
+	root := t.TempDir()
+	canonical := filepath.Join(root, "payload")
+	if err := os.WriteFile(canonical, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want, err := artifactTreeFingerprint(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, current, err := artifactSnapshotFingerprints(t.Context(), root, canonical, 2)
+	if err != nil || tree != want || current != fingerprint([]byte("payload")) {
+		t.Fatalf("snapshot at limit = %q, %q, %v", tree, current, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sidecar"), []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := artifactSnapshotFingerprints(t.Context(), root, canonical, 2); err == nil || !strings.Contains(err.Error(), "exceeds 2 entries") {
+		t.Fatalf("limit-plus-one error = %v", err)
+	}
+	var visited []string
+	err = walkArtifactTree(t.Context(), root, 2, func(_ string, _ os.DirEntry, name string) error {
+		visited = append(visited, name)
+		return nil
+	})
+	if err == nil || len(visited) != 1 || visited[0] != "payload" {
+		t.Fatalf("walk visited %v, error = %v", visited, err)
 	}
 }

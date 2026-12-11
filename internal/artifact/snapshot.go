@@ -14,13 +14,13 @@ import (
 )
 
 func artifactTreeFingerprint(ctx context.Context, root string) (string, error) {
-	tree, _, err := artifactSnapshotFingerprints(ctx, root, "")
+	tree, _, err := artifactSnapshotFingerprints(ctx, root, "", 0)
 	return tree, err
 }
 
 // artifactSnapshotFingerprints feeds the canonical file into both digests in
 // the same read. The tree digest retains its existing byte-for-byte format.
-func artifactSnapshotFingerprints(ctx context.Context, root, canonical string) (string, string, error) {
+func artifactSnapshotFingerprints(ctx context.Context, root, canonical string, maxEntries int) (string, string, error) {
 	digest := sha256.New()
 	canonicalDigest := sha256.New()
 	canonicalFound := false
@@ -32,7 +32,7 @@ func artifactSnapshotFingerprints(ctx context.Context, root, canonical string) (
 			return "", "", canonicalErr
 		}
 	}
-	err := walkArtifactTree(ctx, root, func(path string, entry os.DirEntry, name string) error {
+	err := walkArtifactTree(ctx, root, maxEntries, func(path string, entry os.DirEntry, name string) error {
 		if err := binary.Write(digest, binary.BigEndian, uint64(len(name))); err != nil {
 			return err
 		}
@@ -108,7 +108,7 @@ func canonicalPayloadInfo(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
-func walkArtifactTree(ctx context.Context, root string, visit func(string, os.DirEntry, string) error) error {
+func walkArtifactTree(ctx context.Context, root string, maxEntries int, visit func(string, os.DirEntry, string) error) error {
 	info, err := os.Lstat(root)
 	if err != nil {
 		return err
@@ -118,12 +118,17 @@ func walkArtifactTree(ctx context.Context, root string, visit func(string, os.Di
 	}
 	// WalkDir's lexical depth-first order is deterministic, so each entry can
 	// be hashed immediately without retaining a complete tree index.
+	entries := 0
 	return filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		entries++
+		if maxEntries > 0 && entries > maxEntries {
+			return fmt.Errorf("artifact move preview exceeds %d entries", maxEntries)
 		}
 		if path == root {
 			return nil
