@@ -6,8 +6,10 @@ import (
 	flowops "github.com/ahillspace/tadx/actions/flow"
 	"github.com/ahillspace/tadx/actions/structure"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
 	lineagepull "github.com/ahillspace/tadx/actions/lineage/pull"
@@ -32,7 +34,10 @@ import (
 	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
 
-type remoteContentCommands struct{ runtime *runtimeDependencies }
+type remoteContentCommands struct {
+	runtime           *runtimeDependencies
+	warnProjectDelete func() error
+}
 
 type projectMutationClient interface {
 	Create(context.Context, tableauproject.CreateRequest) (tableauproject.MutationResult, error)
@@ -41,7 +46,18 @@ type projectMutationClient interface {
 }
 
 func newRemoteContentCommands(runtime *runtimeDependencies) *remoteContentCommands {
-	return &remoteContentCommands{runtime: runtime}
+	return &remoteContentCommands{
+		runtime: runtime,
+		// Parallel delete items must all wait for the same warning before dispatch.
+		warnProjectDelete: sync.OnceValue(func() error {
+			writer := runtime.progressWriter
+			if writer == nil {
+				writer = os.Stderr
+			}
+			_, err := io.WriteString(writer, projectops.CascadeWarning+"\n")
+			return err
+		}),
+	}
 }
 
 func (c *remoteContentCommands) dependencies() *contentcli.Dependencies {
@@ -252,6 +268,16 @@ func (c *remoteContentCommands) UpdateProject(ctx context.Context, input project
 func (c *remoteContentCommands) DeleteProject(ctx context.Context, input projectops.DeleteInput, preview bool) (projectops.DeleteOutput, error) {
 	if err := projectops.ValidateDeleteInput(input); err != nil {
 		return projectops.DeleteOutput{}, err
+	}
+	if !preview {
+		if err := c.warnProjectDelete(); err != nil {
+			return projectops.DeleteOutput{}, errs.MutationFailure(errs.Error{
+				ID: "project.delete.warning", Kind: errs.KindRuntime, Operation: "project.delete",
+				Environment: input.Environment, Resource: input.ProjectLUID,
+				Summary: "Could not write the project deletion warning.", Cause: err,
+				CorrectiveAction: "Restore stderr and review the deletion with --preview.",
+			}, "not_attempted")
+		}
 	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
