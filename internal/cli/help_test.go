@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ahillspace/tadx/internal/cli/catalog"
 	"github.com/ahillspace/tadx/internal/cli/env"
 	"github.com/ahillspace/tadx/internal/cli/workspace"
 	"github.com/ahillspace/tadx/internal/errs"
@@ -312,6 +313,28 @@ func TestContentPublicationHelpExplainsNoWaitAndFlowSync(t *testing.T) {
 			writeCompactContentNotes(&output, resource, []*cobra.Command{publish})
 			if !strings.Contains(output.String(), test.want) || strings.Contains(output.String(), test.avoid) {
 				t.Fatalf("publication notes = %s", output.String())
+			}
+		})
+	}
+}
+
+func TestCatalogUpdateHelpDistinguishesClearing(t *testing.T) {
+	root := NewRoot(Dependencies{Catalog: &catalog.Dependencies{}})
+	for _, test := range []struct {
+		resource string
+		want     string
+	}{
+		{"database", "If supplied, --description and --contact-id must be nonempty."},
+		{"table", "If supplied, --description and --contact-id must be nonempty."},
+		{"column", "Empty --description clears."},
+	} {
+		t.Run(test.resource, func(t *testing.T) {
+			command, rest, err := root.Find([]string{"catalog", test.resource, "update"})
+			if err != nil || len(rest) != 0 {
+				t.Fatalf("find command: rest=%v err=%v", rest, err)
+			}
+			if got := renderedHelp(t, command); !strings.Contains(got, test.want) {
+				t.Errorf("missing %q in help:\n%s", test.want, got)
 			}
 		})
 	}

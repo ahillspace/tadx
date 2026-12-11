@@ -430,6 +430,7 @@ func referenceActionNotes(action *cobra.Command) []string {
 		return contentReferenceActionNotes(action)
 	}
 	path := strings.TrimPrefix(action.CommandPath(), action.Root().Name()+" ")
+	const catalogUpdateNote = "If supplied, --description and --contact-id must be nonempty. Repeat tag flags with exact values."
 	notes := map[string][]string{
 		"policy install":            {"Installs generated managed-policy.json (default: superuser) in --output or the platform directory: Windows native Program Files/TADX, Linux /etc/tadx, or macOS /Library/Application Support/TADX.", "Replaces any policy there with a generated template; customized JSON is not imported. See tadx policy samples -h for manual deployment.", "All templates allow reads, including administrative reads. read-only blocks Tableau mutations; read-write-no-admin blocks administrative mutations; superuser allows supported operations.", "Remote mutations also require saved consent for the selected site. User configuration cannot override the installed policy.", "Windows requests UAC approval. Unix uses sudo from an interactive terminal unless already root; enter any password only in that terminal, never through an agent.", "On Unix, the parent directory must exist and the path must be root-owned, without group or world write access, unsafe ACLs, or symlinks.", "For manual Unix elevation, use the example below: sudo might not have tadx in its PATH."},
 		"policy samples":            {"--output creates inactive read-only.json, read-write-no-admin.json, and superuser.json without overwriting files.", "Customize a candidate and run tadx policy validate <file>. To deploy it, rename it managed-policy.json and place it at the path shown by tadx policy status with administrator rights and protected permissions.", "Default paths: Windows native Program Files/TADX/managed-policy.json, Linux /etc/tadx/managed-policy.json, and macOS /Library/Application Support/TADX/managed-policy.json."},
@@ -444,8 +445,8 @@ func referenceActionNotes(action *cobra.Command) []string {
 		"catalog database inspect":  {"--id: REST LUID; --metadata-id: Metadata API identity."},
 		"catalog table inspect":     {"--id: REST LUID; --metadata-id: Metadata API identity."},
 		"catalog column inspect":    {"--id: column LUID with --table-id; --metadata-id selects directly."},
-		"catalog database update":   {"Empty --description/contact-id clears it. Tags: repeated exact values."},
-		"catalog table update":      {"Empty --description/contact-id clears it. Tags: repeated exact values."},
+		"catalog database update":   {catalogUpdateNote},
+		"catalog table update":      {catalogUpdateNote},
 		"catalog column update":     {"Changes upstream column metadata, not the published field override. Empty --description clears."},
 		"cache refresh":             {"Default: all inventory except permissions. --scope permissions opts into per-item permission reads.", "Refresh replaces requested inventory; independent schema/Pulse observations keep their timestamps."},
 		"auth login":                {"Interactive terminal: prompts for PAT name/secret. Configured environment credentials take precedence."},
