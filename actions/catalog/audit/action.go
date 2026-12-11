@@ -290,7 +290,7 @@ func Execute(ctx context.Context, reader Reader, in Input) (Output, error) {
 				return fmt.Errorf("table parent differs from audited database")
 			}
 			v.Type = "table"
-			record(v.MetadataIdentity, in.ID, v.Description, v.Tags, v.TagsObserved, nil, false, false)
+			record(v.MetadataIdentity, "", v.Description, v.Tags, v.TagsObserved, nil, false, false)
 			return columns(v.LUID)
 		}, func(observed, request string) { out.ObservedAt = observed; out.RequestID = request })
 		out.Complete = out.Complete && complete
