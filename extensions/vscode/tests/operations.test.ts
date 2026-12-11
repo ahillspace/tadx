@@ -133,6 +133,47 @@ test('mixed batch errors retain accepted identity and both successful and failed
   assert.match(h.displayed.at(-1)?.details ?? '', /Permission denied/);
 });
 
+for (const action of ['move', 'delete'] as const) {
+  test(`unknown local ${action} keeps the target and recovery when reopened from Activity`, async () => {
+    const calls: string[] = [];
+    const client = new TadxClient('synthetic-cli', { runner: async (_executable, args) => {
+      calls.push(args.includes('--preview') ? 'preview' : 'execute');
+      if (args.includes('--preview')) return { stdout: '{"status":"preview"}', stderr: '', exitCode: 0 };
+      if (action === 'move') throw new TadxError('Timed out.', 'timeout');
+      return { stdout: '{', stderr: '', exitCode: 0 };
+    } });
+    const displayed: Parameters<OperationUI['display']>[0][] = [];
+    const operations = new Operations(client, { confirm: async () => true, display: entry => displayed.push(entry), changed() {} });
+    const target = { workspace: 'alpha', artifact: 'artifacts/workbook/Sales' };
+    await assert.rejects(action === 'move' ? operations.move({ ...target, destination: 'beta' }) : operations.delete(target), TadxError);
+    const entry = operations.entries[0]!;
+    assert.equal(entry.state, 'unknown');
+    assert.deepEqual(operations.receipts(), []);
+    assert.ok(entry.summary.includes(target.artifact));
+    assert.match(entry.summary, /alpha/);
+    if (action === 'move') assert.match(entry.summary, /beta/);
+    assert.match(entry.summary, action === 'move' ? /Timed out/ : /valid JSON/);
+    assert.match(entry.summary, /Reload Inventory.*check.*workspace.*before retrying/);
+    assert.doesNotMatch(entry.summary, /Activity/);
+    operations.display(entry);
+    assert.deepEqual(displayed.map(item => item.state), ['preview', 'unknown', 'unknown']);
+    assert.equal(displayed[1]?.summary, entry.summary);
+    assert.deepEqual(displayed[2], displayed[1]);
+    assert.deepEqual(calls, ['preview', 'execute']);
+  });
+}
+
+test('a local preview timeout is a failed preview with no execution to reconcile', async () => {
+  const h = harness({ previewDelete: async () => { throw new TadxError('Timed out.', 'timeout'); } });
+  await assert.rejects(h.operations.delete({ workspace: 'alpha', artifact: 'artifacts/workbook/Sales' }), TadxError);
+  assert.equal(h.confirmations(), 0);
+  assert.deepEqual(h.calls, []);
+  const entry = h.operations.entries[0]!;
+  assert.equal(entry.state, 'failed');
+  assert.match(entry.title, /preview/);
+  assert.doesNotMatch(entry.summary, /unknown|retrying/);
+});
+
 test('unknown execution outcome preserves an accepted receipt and avoids automatic retry', async () => {
   let executions = 0;
   const receipt = { operation_id: 'op-unknown', status: 'started' };

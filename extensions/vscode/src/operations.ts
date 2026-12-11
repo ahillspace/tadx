@@ -165,7 +165,11 @@ export class Operations {
     } catch (error) {
       const result = error instanceof TadxError ? error.document : undefined;
       const state = failureState(error, executing);
-      this.record(title, `${error instanceof Error ? error.message : 'The action failed.'}${state === 'unknown' ? '\nThe outcome is unknown. Check Activity before retrying.' : ''}`, result, state);
+      const message = error instanceof Error ? error.message : 'The action failed.';
+      const recovery = state === 'unknown' && !findOperationId(result)
+        ? '\nThe outcome is unknown. Run Reload Inventory and check the artifact path in each listed workspace before retrying.'
+        : '';
+      this.record(executing ? title : `${title} preview`, `${summary}\n${message}${recovery}`, result, state);
       throw error;
     } finally {
       this.busy = false;
