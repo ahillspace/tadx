@@ -107,12 +107,12 @@ func legacyOwnershipUnchanged(root *os.Root, plans []*packagePlan) error {
 	return nil
 }
 
-// Lock both discoverable roots, including the old installer's lock location.
+// Lock the canonical root and, for Codex migration, the old installer's root.
 // Skip absent roots on uninstall so removing legacy-only packages creates no
 // canonical skills directory. All instances acquire locks in the same order.
-func lockPackages(root *os.Root, target, base string) (func(), error) {
+func lockPackages(root *os.Root, base string, includeLegacy bool) (func(), error) {
 	bases := []string{base}
-	if target == "codex" {
+	if includeLegacy {
 		bases = append(bases, legacyCodexBase)
 	}
 	var locks []*lock.Handle

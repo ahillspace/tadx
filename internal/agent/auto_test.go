@@ -69,20 +69,29 @@ func TestAutoInstallPortableFallbackAndPartialFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("partial", func(t *testing.T) {
-		home := t.TempDir()
-		for _, base := range []string{".claude/skills", ".codex/skills"} {
-			if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(base)), 0700); err != nil {
+	for _, test := range []struct{ completed, locked, directory string }{
+		{"claude", "codex", ".codex/skills"},
+		{"codex", "generic", ".agents/skills"},
+	} {
+		t.Run("locked "+test.locked, func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.Mkdir(filepath.Join(home, "."+test.completed), 0700); err != nil {
 				t.Fatal(err)
 			}
-		}
-		holdPackageLock(t, filepath.Join(home, ".codex", "skills"))
-		in := Installer{Home: func() (string, error) { return home, nil }}
-		result, err := in.Install(context.Background(), "auto", false, false)
-		if err == nil || result.Status != "partial" || len(result.Skills) != 3 || result.Skills[0].Target != "claude" || result.Skills[2].Status != "failed" {
-			t.Fatalf("partial: %#v %v", result, err)
-		}
-	})
+			writeTestBundle(t, home, test.directory, "tadx")
+			holdPackageLock(t, filepath.Join(home, test.directory))
+			in := Installer{Home: func() (string, error) { return home, nil }}
+			result, err := in.Install(t.Context(), "auto", false, false)
+			if err == nil || result.Status != "partial" || len(result.Skills) != 2 || !strings.Contains(err.Error(), test.locked+": cannot acquire") {
+				t.Fatalf("partial: %#v %v", result, err)
+			}
+			for _, skill := range result.Skills {
+				if skill.Target != test.completed || skill.Status != "installed" {
+					t.Fatalf("unexpected package state: %#v", skill)
+				}
+			}
+		})
+	}
 }
 
 func TestPackageRenameFailurePreservesCauseAndRollsBack(t *testing.T) {
@@ -163,5 +172,64 @@ func TestAutoInstallRejectsLinkedAgentConfig(t *testing.T) {
 	entries, err := os.ReadDir(outside)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("outside target changed: %v %v", entries, err)
+	}
+}
+
+func TestAutoInstallKeepsMatchingPortablePackagesInPlace(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".codex"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	in := Installer{Home: func() (string, error) { return home, nil }}
+	portable := map[string]os.FileInfo{}
+	for _, name := range []string{"tadx", "tadx-pulse"} {
+		writeTestBundle(t, home, legacyCodexBase, name)
+		location := legacyCodexBase + "/" + name
+		info, err := os.Stat(filepath.Join(home, location))
+		if err != nil {
+			t.Fatal(err)
+		}
+		portable[location] = info
+	}
+	for _, preview := range []bool{true, false} {
+		result, err := in.Install(t.Context(), "auto", preview, false)
+		if err != nil || len(result.Skills) != 4 {
+			t.Fatalf("preview=%t: %#v %v", preview, result, err)
+		}
+		seen := map[string]bool{}
+		for _, skill := range result.Skills {
+			if seen[skill.Path] {
+				t.Fatalf("duplicate destination %s", skill.Path)
+			}
+			seen[skill.Path] = true
+			if portable[skill.Path] != nil && (skill.Target != "generic" || skill.Status != "unchanged") {
+				t.Fatalf("unexpected portable plan: %#v", skill)
+			}
+		}
+		for location, before := range portable {
+			after, err := os.Stat(filepath.Join(home, location))
+			if !seen[location] || err != nil || !os.SameFile(before, after) {
+				t.Fatalf("portable package %s missing or replaced: %v", location, err)
+			}
+		}
+	}
+}
+
+func TestAutoInstallIdentifiesFailedPackage(t *testing.T) {
+	home := t.TempDir()
+	base := filepath.Join(home, ".claude", "skills")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "tadx-pulse"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	in := Installer{Home: func() (string, error) { return home, nil }}
+	want := []Skill{{Target: "claude", Name: "tadx-pulse", Path: ".claude/skills/tadx-pulse", Status: "failed"}}
+	for _, preview := range []bool{true, false} {
+		result, err := in.Install(t.Context(), "auto", preview, false)
+		if err == nil || result.Status != "partial" || !reflect.DeepEqual(result.Skills, want) {
+			t.Fatalf("preview=%t: %#v %v", preview, result, err)
+		}
 	}
 }

@@ -7,26 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 
 	"github.com/ahillspace/tadx/internal/agenttarget"
 )
 
 // installAuto refreshes only supported agent homes already present, or installs
 // portable Guidance when no client can be detected. It never writes client config.
-func (in Installer) installAuto(ctx context.Context, preview, force bool) (Result, error) {
-	if in.Home == nil {
-		return Result{}, errors.New("user home resolution is not configured")
-	}
-	home, err := in.Home()
-	if err != nil || !filepath.IsAbs(home) {
-		return Result{}, errors.New("cannot resolve an absolute user home directory")
-	}
-	root, err := os.OpenRoot(home)
-	if err != nil {
-		return Result{}, errors.New("cannot open the user home directory")
-	}
-	defer root.Close()
+func (in Installer) installAuto(ctx context.Context, root *os.Root, preview bool) (Result, error) {
 	result := Result{Status: "unchanged"}
 	for _, target := range agenttarget.SupportedTargets() {
 		if err := ctx.Err(); err != nil {
@@ -61,16 +48,16 @@ func (in Installer) installAuto(ctx context.Context, preview, force bool) (Resul
 		result.Targets = []string{"generic"}
 		result.Warnings = append(result.Warnings, "No supported agent configuration detected; portable Guidance uses .agents/skills. Select --target explicitly if your agent does not discover that directory.")
 	}
-	// Resolve home once for the whole operation, even when a caller supplied a
-	// dynamic resolver. Each target retains its own atomic package transaction.
-	in.Home = func() (string, error) { return home, nil }
 	var failures []error
 	for _, target := range result.Targets {
 		if err := ctx.Err(); err != nil {
 			failures = append(failures, err)
 			break
 		}
-		installed, err := in.Install(ctx, target, preview, force)
+		// Auto detects .agents as generic, so only explicit Codex installs
+		// migrate legacy packages from that directory.
+		base, _ := agenttarget.TargetPath(target)
+		installed, err := in.installTarget(ctx, root, base, preview, false)
 		for _, skill := range installed.Skills {
 			skill.Target = target
 			result.Skills = append(result.Skills, skill)
@@ -78,10 +65,6 @@ func (in Installer) installAuto(ctx context.Context, preview, force bool) (Resul
 		result.Warnings = append(result.Warnings, installed.Warnings...)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", target, err))
-			// A target that stopped with packages changed reports them instead.
-			if len(installed.Skills) == 0 {
-				result.Skills = append(result.Skills, Skill{Target: target, Name: "tadx", Status: "failed"})
-			}
 		} else if installed.Status == "installed" {
 			result.Status = "installed"
 		}

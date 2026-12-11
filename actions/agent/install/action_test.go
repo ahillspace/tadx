@@ -36,12 +36,12 @@ func (i *installer) Install(_ context.Context, target string, preview, force boo
 }
 
 func TestInstallPartialFailureKeepsCompletedTargetsAndFieldTags(t *testing.T) {
-	cause := errors.New("second target locked")
+	cause := errors.New("cannot inspect tadx-pulse")
 	dependency := &installer{result: value.AgentGuidanceResult{
 		Targets: []string{"claude", "codex"}, Status: "partial",
 		Skills: []value.AgentGuidanceSkill{
 			{Target: "claude", Name: "tadx", Status: "installed", Path: ".claude/skills/tadx", SHA256: "digest", Files: 2},
-			{Target: "codex", Name: "tadx", Status: "failed"},
+			{Target: "codex", Name: "tadx-pulse", Status: "failed", Path: ".codex/skills/tadx-pulse"},
 		},
 	}, err: cause}
 	result, err := install.New(dependency).Execute(t.Context(), install.Input{Target: "auto"})
@@ -53,7 +53,7 @@ func TestInstallPartialFailureKeepsCompletedTargetsAndFieldTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFull := `{"targets":["claude","codex"],"status":"partial","target":"auto","skills":[{"target":"claude","name":"tadx","status":"installed","path":".claude/skills/tadx","sha256":"digest","files":2},{"target":"codex","name":"tadx","status":"failed","path":"","sha256":"","files":0}],"help":["tadx capability list","tadx capability get agent.install --full"]}`
+	wantFull := `{"targets":["claude","codex"],"status":"partial","target":"auto","skills":[{"target":"claude","name":"tadx","status":"installed","path":".claude/skills/tadx","sha256":"digest","files":2},{"target":"codex","name":"tadx-pulse","status":"failed","path":".codex/skills/tadx-pulse","sha256":"","files":0}],"help":["tadx capability list","tadx capability get agent.install --full"]}`
 	if string(full) != wantFull {
 		t.Fatalf("full=%s", full)
 	}
@@ -61,7 +61,7 @@ func TestInstallPartialFailureKeepsCompletedTargetsAndFieldTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCompact := `{"targets":["claude","codex"],"status":"partial","target":"auto","skills":[{"target":"claude","name":"tadx","status":"installed","path":".claude/skills/tadx"},{"target":"codex","name":"tadx","status":"failed","path":""}],"details":"--full","help":["tadx capability list","tadx capability get agent.install --full"]}`
+	wantCompact := `{"targets":["claude","codex"],"status":"partial","target":"auto","skills":[{"target":"claude","name":"tadx","status":"installed","path":".claude/skills/tadx"},{"target":"codex","name":"tadx-pulse","status":"failed","path":".codex/skills/tadx-pulse"}],"details":"--full","help":["tadx capability list","tadx capability get agent.install --full"]}`
 	if string(compact) != wantCompact {
 		t.Fatalf("compact=%s", compact)
 	}

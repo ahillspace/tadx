@@ -64,6 +64,13 @@ func TestIdenticalInstallSeedsReceiptOutsideSkillDiscovery(t *testing.T) {
 	if err != nil || len(receipt.Packages) != 2 {
 		t.Fatalf("receipt: %#v %v", receipt, err)
 	}
+	installer.commitReceipt = func(*os.Root, string, string) error {
+		t.Fatal("identical refresh tried to commit a current receipt")
+		return nil
+	}
+	if result, err := installer.Install(t.Context(), "codex", false, false); err != nil || result.Status != "unchanged" {
+		t.Fatalf("repeat install: %#v %v", result, err)
+	}
 	for name, digest := range receipt.Packages {
 		installed, err := fingerprint(root, ".codex/skills/"+name)
 		if err != nil || installed != digest {

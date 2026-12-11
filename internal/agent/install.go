@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -129,7 +130,7 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 		}
 		return result, nil
 	}
-	unlock, err := lockPackages(root, target, base)
+	unlock, err := lockPackages(root, base, target == "codex")
 	if err != nil {
 		return Result{}, err
 	}
@@ -210,11 +211,8 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 // Install stages complete packages before replacing destinations.
 // Replacements retain the previous directory as a recoverable backup.
 func (in Installer) Install(ctx context.Context, target string, preview, force bool) (Result, error) {
-	if target == "auto" {
-		return in.installAuto(ctx, preview, force)
-	}
 	base, ok := agenttarget.TargetPath(target)
-	if !ok {
+	if target != "auto" && !ok {
 		return Result{}, errors.New("unsupported agent target")
 	}
 	if in.Home == nil {
@@ -229,6 +227,13 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 		return Result{}, errors.New("cannot open the user home directory")
 	}
 	defer root.Close()
+	if target == "auto" {
+		return in.installAuto(ctx, root, preview)
+	}
+	return in.installTarget(ctx, root, base, preview, target == "codex")
+}
+
+func (in Installer) installTarget(ctx context.Context, root *os.Root, base string, preview, migrateLegacy bool) (Result, error) {
 	if err := checkParents(root, base); err != nil {
 		return Result{}, err
 	}
@@ -248,7 +253,8 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 		destination := path.Join(base, name)
 		before, err := fingerprint(root, destination)
 		if err != nil {
-			return Result{}, fmt.Errorf("cannot inspect %s: %s", name, err)
+			failed := Skill{Name: name, Path: destination, Status: "failed"}
+			return Result{Status: "failed", Skills: []Skill{failed}}, fmt.Errorf("cannot inspect %s: %s", name, err)
 		}
 		digest := bundleFingerprint(files)
 		status := "install"
@@ -262,7 +268,7 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 		}
 		plans = append(plans, &packagePlan{skill: Skill{Name: name, Status: status, Path: destination, SHA256: digest, Files: len(files)}, files: files, before: before})
 	}
-	if target == "codex" {
+	if migrateLegacy {
 		legacy, err := legacyPlans(ctx, root)
 		if err != nil {
 			return Result{}, err
@@ -289,7 +295,7 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 	if err := checkParents(root, base); err != nil {
 		return Result{}, err
 	}
-	unlock, err := lockPackages(root, target, base)
+	unlock, err := lockPackages(root, base, migrateLegacy)
 	if err != nil {
 		return Result{}, err
 	}
@@ -421,8 +427,10 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 			packages[plan.skill.Name] = plan.skill.SHA256
 		}
 	}
-	if err := in.writeReceipt(root, base, packages); err != nil {
-		return rollback(err)
+	if !maps.Equal(receipt.Packages, packages) {
+		if err := in.writeReceipt(root, base, packages); err != nil {
+			return rollback(err)
+		}
 	}
 	if changed {
 		result.Status = "installed"
