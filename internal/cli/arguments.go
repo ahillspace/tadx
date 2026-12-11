@@ -45,22 +45,22 @@ func argumentFlag(command *cobra.Command, token string) (*pflag.Flag, bool) {
 		if name == "" {
 			return nil, false
 		}
-		if flag := command.Flags().Lookup(name); flag != nil {
-			return flag, !attached
-		}
-		return command.InheritedFlags().Lookup(name), !attached
+		return command.Flag(name), !attached
 	}
 	if len(token) > 1 && token[0] == '-' {
 		for index := 1; index < len(token); index++ {
 			name := token[index : index+1]
 			flag := command.Flags().ShorthandLookup(name)
 			if flag == nil {
+				flag = command.PersistentFlags().ShorthandLookup(name)
+			}
+			if flag == nil {
 				flag = command.InheritedFlags().ShorthandLookup(name)
 			}
 			if flag == nil {
 				return nil, false // Cobra reports unknown shorthand flags.
 			}
-			if flag.NoOptDefVal == "" {
+			if flag.NoOptDefVal == "" || index == len(token)-1 || token[index+1] == '=' {
 				return flag, index == len(token)-1
 			}
 		}

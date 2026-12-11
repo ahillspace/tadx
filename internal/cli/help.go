@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,62 +90,61 @@ func helpPathTokens(args []string) []string {
 // ValidateHelpArgs validates a help-bearing invocation before Cobra dispatches
 // a grouping command's built-in help short circuit.
 func ValidateHelpArgs(root *cobra.Command, args []string) error {
-	if root == nil || !hasHelpArgument(args) {
+	if root == nil || !slices.ContainsFunc(args, isHelpArgument) {
 		return nil
 	}
-	pathArgs := args
-	if len(pathArgs) > 0 && pathArgs[0] == "help" {
-		pathArgs = pathArgs[1:]
-	}
-	path := helpRoutePath(root, pathArgs)
-	target, remaining, err := root.Find(path)
-	if err != nil {
-		return helpPathError(root, target, path, err)
-	}
-	if len(remaining) == 0 {
-		return nil
-	}
-	// Keep the established root-help fallback for the not-registered config
-	// spelling. Configuration remains a global --config flag, not a command.
-	if len(path) == 1 && path[0] == "config" && target == root {
-		return nil
-	}
-	return helpPathError(root, target, path, nil)
-}
-
-func hasHelpArgument(args []string) bool {
-	for _, arg := range args {
-		if arg == "-h" || arg == "--help" || strings.HasPrefix(arg, "--help=") {
-			return true
-		}
-	}
-	return false
-}
-
-func helpRoutePath(root *cobra.Command, args []string) []string {
-	path := make([]string, 0, len(args))
+	target := root
+	var path []string
+	explicit, invalid := false, false
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		if arg == "--" {
 			break
 		}
 		if strings.HasPrefix(arg, "-") {
-			if len(path) > 0 {
-				break
+			if isHelpArgument(arg) {
+				continue
 			}
-			name := strings.TrimLeft(arg, "-")
-			if flagName, _, found := strings.Cut(name, "="); found {
-				name = flagName
+			flag, separate := argumentFlag(target, arg)
+			if flag == nil {
+				break // Leave unrecognized options and their possible values to Cobra.
 			}
-			flag := root.PersistentFlags().Lookup(name)
-			if flag != nil && flag.NoOptDefVal == "" && !strings.Contains(arg, "=") && index+1 < len(args) {
+			if separate && flag.NoOptDefVal == "" {
 				index++
 			}
 			continue
 		}
+		if !explicit && len(path) == 0 && arg == "help" {
+			explicit = true
+			continue
+		}
 		path = append(path, arg)
+		if invalid {
+			continue
+		}
+		next, remaining, err := target.Find([]string{arg})
+		if err != nil {
+			return helpPathError(root, target, path, err)
+		}
+		if len(remaining) != 0 {
+			invalid = true
+			continue
+		}
+		target = next
+		// Direct help ignores leaf inputs. Explicit help requires an exact path.
+		if !explicit && target.Runnable() && !target.HasSubCommands() {
+			return nil
+		}
 	}
-	return path
+	// Keep the established root-help fallback for the unregistered config spelling.
+	if invalid && !(len(path) == 1 && path[0] == "config" && !explicit) {
+		return helpPathError(root, target, path, nil)
+	}
+	return nil
+}
+
+func isHelpArgument(arg string) bool {
+	return arg == "-h" || arg == "--help" || strings.HasPrefix(arg, "--help=")
 }
 
 func visibleHelpChildren(command *cobra.Command) []*cobra.Command {
