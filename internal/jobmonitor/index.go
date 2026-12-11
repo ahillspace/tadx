@@ -45,10 +45,13 @@ func (s Store) Register(ctx context.Context, r Receipt) (string, error) {
 	if slices.Contains(paths, name) {
 		return path, nil
 	}
-	// Completed entries leave the active index; their receipts remain intact.
+	// Drop missing and completed receipts, retaining other read errors for the monitor.
 	active := paths[:0]
 	for _, p := range paths {
 		previous, readErr := readReceipt(filepath.Join(s.Directory, p))
+		if errors.Is(readErr, os.ErrNotExist) {
+			continue
+		}
 		if readErr != nil || !previous.Observation.Terminal() {
 			active = append(active, p)
 		}

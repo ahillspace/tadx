@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -45,6 +46,50 @@ func TestPoolChecksActualRegisteredJobsTogether(t *testing.T) {
 	}
 	if rounds != 1 || requests != 2 {
 		t.Fatalf("rounds=%d requests=%d", rounds, requests)
+	}
+}
+
+func TestWaitSkipsOnlyMissingPeersAndRegistrationPrunesThem(t *testing.T) {
+	now := time.Now().UTC()
+	store := Store{Directory: t.TempDir()}
+	target, peer := receipt("target", now), receipt("peer", now)
+	for _, job := range []Receipt{target, peer} {
+		if _, err := store.Register(t.Context(), job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	monitor := Monitor{Store: store, Observe: func(context.Context, []Receipt) []CheckResult {
+		t.Fatal("observed jobs despite invalid or missing required receipt")
+		return nil
+	}}
+	if err := os.WriteFile(store.Path(peer), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := monitor.Wait(t.Context(), target); err == nil {
+		t.Fatal("accepted malformed peer")
+	}
+	if err := os.Remove(store.Path(peer)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := monitor.Wait(t.Context(), peer); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing target error = %v", err)
+	}
+	monitor.Observe = func(_ context.Context, jobs []Receipt) []CheckResult {
+		if len(jobs) != 1 || jobs[0].Observation.ID != target.Observation.ID {
+			t.Fatalf("unexpected jobs: %+v", jobs)
+		}
+		return []CheckResult{{Status: value.JobStatus{ID: target.Observation.ID, Status: "succeeded"}}}
+	}
+	if got, err := monitor.Wait(t.Context(), target); err != nil || got.Observation.Status != "succeeded" {
+		t.Errorf("wait with missing peer: got=%+v err=%v", got, err)
+	}
+	path, err := store.Register(t.Context(), receipt("new", now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := readIndex(store.indexPath(target.CoordinationKey))
+	if err != nil || len(paths) != 1 || paths[0] != filepath.Base(path) {
+		t.Fatalf("active jobs=%v err=%v", paths, err)
 	}
 }
 

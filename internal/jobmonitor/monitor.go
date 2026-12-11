@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -151,6 +152,9 @@ func (m Monitor) round(ctx context.Context, target *Receipt) error {
 			continue
 		}
 		other, err := readReceipt(filepath.Join(m.Store.Directory, p))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("read shared job receipt: %w", err)
 		}
