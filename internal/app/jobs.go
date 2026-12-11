@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,50 +63,64 @@ func (c *jobCommands) Wait(ctx context.Context, input jobactions.WaitInput) (job
 	}
 	receipt, path, err := c.resolveReceipt(ctx, store, input)
 	if err != nil && input.Receipt == "" && errors.Is(err, os.ErrNotExist) {
-		receipt, path, err = c.startObservation(ctx, store, input)
+		return c.startObservation(ctx, store, input)
 	}
 	if err != nil {
 		return jobactions.WaitResult{}, &errs.Error{ID: "job.wait.receipt", Kind: errs.KindOperation, Operation: "job.wait", Resource: input.ID, Environment: input.Environment, Site: input.Site, Summary: "The accepted job receipt could not be recovered.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: "Provide the exact durable receipt path or job ID returned by the accepted operation.", Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted}
 	}
+	result := waitResult(receipt, path)
 	if input.Environment != "" && input.Environment != receipt.Environment {
-		return jobactions.WaitResult{Status: receipt.Observation, Environment: receipt.Environment, Site: receipt.Site, ReceiptPath: filepath.ToSlash(path)}, c.receiptTargetError(receipt, path, input.Environment, input.Site, "The requested environment does not match the durable job target.", nil)
+		return result, c.receiptTargetError(receipt, path, input.Environment, input.Site, "The requested environment does not match the durable job target.", nil)
 	}
 	if input.Site != "" && input.Site != receipt.Site {
-		return jobactions.WaitResult{Status: receipt.Observation, Environment: receipt.Environment, Site: receipt.Site, ReceiptPath: filepath.ToSlash(path)}, c.receiptTargetError(receipt, path, receipt.Environment, input.Site, "The requested site does not match the durable job target.", nil)
+		return result, c.receiptTargetError(receipt, path, receipt.Environment, input.Site, "The requested site does not match the durable job target.", nil)
 	}
 	if receipt.Observation.Terminal() {
-		return jobactions.WaitResult{Status: receipt.Observation, Environment: receipt.Environment, Site: receipt.Site, ReceiptPath: filepath.ToSlash(path)}, nil
+		return result, nil
 	}
 	connection, err := c.runtime.tableauConnection(ctx, receipt.Environment, false)
 	if err != nil {
-		return jobactions.WaitResult{Status: receipt.Observation, Environment: receipt.Environment, Site: receipt.Site, ReceiptPath: filepath.ToSlash(path)}, c.receiptRecoveryError(receipt, path, "The saved job target could not be authenticated for recovery.", err, errs.PhaseSetup, errs.OutcomeNotAttempted)
+		return result, c.receiptRecoveryError(receipt, path, "The saved job target could not be authenticated for recovery.", err, errs.PhaseSetup, errs.OutcomeNotAttempted)
 	}
 	if err := verifyReceiptTarget(connection, receipt); err != nil {
-		return jobactions.WaitResult{Status: receipt.Observation, Environment: receipt.Environment, Site: receipt.Site, ReceiptPath: filepath.ToSlash(path)}, c.receiptTargetError(receipt, path, receipt.Environment, receipt.Site, "The saved job receipt does not match the authenticated environment and site.", err)
+		return result, c.receiptTargetError(receipt, path, receipt.Environment, receipt.Site, "The saved job receipt does not match the authenticated environment and site.", err)
 	}
 	// An explicit recovery request is a deliberate fresh-read authorization.
 	// Clear only local backoff/error state; the accepted remote identity and
 	// pending observation remain unchanged, and no request is resubmitted.
-	if receipt.ReadFailures != 0 || receipt.LastReadError != "" || !receipt.NextCheck.IsZero() {
-		receipt.ReadFailures = 0
-		receipt.LastReadError = ""
-		receipt.NextCheck = time.Time{}
-	}
+	receipt.ReadFailures = 0
+	receipt.LastReadError = ""
+	receipt.NextCheck = time.Time{}
 	// Re-register every recovered active receipt. Acceptance may have been
 	// durably saved even when the original active-index write failed.
 	receipt.ManualOnly = false
 	receipt.WaitUntil = time.Now().Add(publicationWaitLimit)
 	if _, err := store.Register(ctx, receipt); err != nil {
-		return jobactions.WaitResult{Status: receipt.Observation, Environment: receipt.Environment, Site: receipt.Site, ReceiptPath: filepath.ToSlash(path)}, &errs.Error{ID: "job.wait.register", Kind: errs.KindOperation, Operation: "job.wait", Resource: receipt.Observation.ID, Environment: receipt.Environment, Site: receipt.Site, TableauJobID: receipt.Observation.ID, Summary: "The accepted job could not be restored to the local monitoring pool.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: c.receiptRecoveryHint(receipt, path), Phase: errs.PhasePersistence, Outcome: errs.OutcomeUnknown}
+		return result, &errs.Error{ID: "job.wait.register", Kind: errs.KindOperation, Operation: "job.wait", Resource: receipt.Observation.ID, Environment: receipt.Environment, Site: receipt.Site, TableauJobID: receipt.Observation.ID, Summary: "The accepted job could not be restored to the local monitoring pool.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: c.receiptRecoveryHint(receipt, path), Phase: errs.PhasePersistence, Outcome: errs.OutcomeUnknown}
 	}
+	return c.monitorJob(ctx, store, receipt, path, connection)
+}
+
+func waitResult(receipt jobmonitor.Receipt, path string) jobactions.WaitResult {
+	return jobactions.WaitResult{Status: receipt.Observation, Environment: receipt.Environment, Site: receipt.Site, ReceiptPath: filepath.ToSlash(path)}
+}
+
+func (c *jobCommands) monitorJob(ctx context.Context, store jobmonitor.Store, receipt jobmonitor.Receipt, path string, connection authenticatedTableau) (jobactions.WaitResult, error) {
 	if err := c.runtime.commandSessions().Suspend(ctx); err != nil {
-		return jobactions.WaitResult{Status: receipt.Observation, Environment: receipt.Environment, Site: receipt.Site, ReceiptPath: filepath.ToSlash(path)}, c.receiptRecoveryError(receipt, path, "Credential coordination could not be released before job monitoring.", err, errs.PhaseSetup, errs.OutcomeUnknown)
+		return waitResult(receipt, path), c.receiptRecoveryError(receipt, path, "Credential coordination could not be released before job monitoring.", err, errs.PhaseSetup, errs.OutcomeUnknown)
 	}
 	monitor := jobmonitor.Monitor{Store: store, Deadline: receipt.WaitUntil, Observe: c.observer(connection)}
 	latest, err := monitor.Wait(ctx, receipt)
-	result := jobactions.WaitResult{Status: latest.Observation, Environment: latest.Environment, Site: latest.Site, ReceiptPath: filepath.ToSlash(path)}
+	result := waitResult(latest, path)
+	if _, ok := errors.AsType[*jobmonitor.PersistenceError](err); ok {
+		return result, c.persistenceError(latest, path, err)
+	}
 	if err != nil && !errors.Is(err, jobmonitor.ErrWaitLimit) {
-		return result, c.receiptRecoveryError(receipt, path, "Job monitoring stopped without establishing the remote terminal outcome.", err, errs.PhaseVerification, errs.OutcomeUnknown)
+		failure := c.receiptRecoveryError(latest, path, "Job monitoring stopped without establishing the remote terminal outcome.", err, errs.PhaseVerification, errs.OutcomeUnknown)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			failure.ID = "job.wait.cancelled"
+		}
+		return result, failure
 	}
 	return result, nil
 }
@@ -208,19 +221,15 @@ func (c *jobCommands) resolveReceipt(ctx context.Context, store jobmonitor.Store
 	return store.FindByJobID(ctx, input.ID, input.Environment, input.Site)
 }
 
-func (c *jobCommands) startObservation(ctx context.Context, store jobmonitor.Store, input jobactions.WaitInput) (jobmonitor.Receipt, string, error) {
+func (c *jobCommands) startObservation(ctx context.Context, store jobmonitor.Store, input jobactions.WaitInput) (jobactions.WaitResult, error) {
 	connection, err := c.connection(ctx, input.Environment, input.Site, "job.wait", input.ID)
 	if err != nil {
-		return jobmonitor.Receipt{}, "", err
+		return jobactions.WaitResult{}, err
 	}
 	client := tableaujob.NewClient(connection.transport, connection.session, connection.environment.URL)
 	status, err := client.Inspect(ctx, input.ID)
 	if err != nil {
-		return jobmonitor.Receipt{}, "", c.observationError("job.wait", connection.environment.Alias, connection.environment.SiteContentURL, input.ID, "The exact job could not be established for monitoring.", err)
-	}
-	key, err := c.runtime.commandSessions().CoordinationKey(ctx, authTarget(connection))
-	if err != nil {
-		return jobmonitor.Receipt{}, "", err
+		return jobactions.WaitResult{}, c.observationError("job.wait", connection.environment.Alias, connection.environment.SiteContentURL, input.ID, "The exact job could not be established for monitoring.", err)
 	}
 	receipt := jobmonitor.Receipt{
 		Version:           1,
@@ -230,17 +239,52 @@ func (c *jobCommands) startObservation(ctx context.Context, store jobmonitor.Sto
 		Site:              connection.environment.SiteContentURL,
 		SiteID:            connection.session.SiteLUID(),
 		ConfigPath:        c.runtime.configPath,
-		CoordinationKey:   key,
-		TrackingStartedAt: time.Now().UTC(),
+		TrackingStartedAt: status.CheckedAt,
 		Observation:       status,
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	path, err := store.Save(saveCtx, receipt)
+	receipt.CoordinationKey, err = c.runtime.commandSessions().CoordinationKey(saveCtx, authTarget(connection))
 	if err != nil {
-		return receipt, path, fmt.Errorf("save observation receipt: %w", err)
+		failure := c.receiptRecoveryError(receipt, "", "Credential coordination failed after reading the exact job.", err, errs.PhaseSetup, observationOutcome(receipt))
+		failure.TableauRequestID = status.RequestID
+		return waitResult(receipt, ""), failure
 	}
-	return receipt, path, nil
+	if !status.Terminal() {
+		receipt.WaitUntil = receipt.TrackingStartedAt.Add(publicationWaitLimit)
+		receipt.ScheduleNext(receipt.TrackingStartedAt)
+	}
+	path, err := store.Register(saveCtx, receipt)
+	if err != nil {
+		return waitResult(receipt, path), c.persistenceError(receipt, path, err)
+	}
+	if status.Terminal() {
+		return waitResult(receipt, path), nil
+	}
+	return c.monitorJob(ctx, store, receipt, path, connection)
+}
+
+func observationOutcome(receipt jobmonitor.Receipt) errs.Outcome {
+	if receipt.Observation.Terminal() {
+		return errs.OutcomeConfirmed
+	}
+	return errs.OutcomeUnknown
+}
+
+func (c *jobCommands) persistenceError(receipt jobmonitor.Receipt, path string, cause error) error {
+	summary := "The job observation could not be saved."
+	outcome := observationOutcome(receipt)
+	advice := c.receiptRecoveryHint(receipt, path)
+	if failure, ok := errors.AsType[*jobmonitor.PersistenceError](cause); ok && failure.Peer {
+		summary = "The target job was saved, but a shared job observation could not be saved."
+	} else if errors.Is(cause, jobmonitor.ErrTerminalConflict) {
+		summary = "The observed terminal status conflicts with the saved terminal status."
+		outcome = errs.OutcomeUnknown
+		advice = "Inspect the exact job again with " + commandhint.Environment(receipt.Environment, "job", "inspect", "--id", receipt.Observation.ID)
+	} else if !ok && path != "" {
+		summary = "The job receipt was saved, but the local monitoring pool could not be updated."
+	}
+	return &errs.Error{ID: "job.wait.persistence", Kind: errs.KindOperation, Operation: "job.wait", Resource: receipt.Observation.ID, Environment: receipt.Environment, Site: receipt.Site, TableauJobID: receipt.Observation.ID, TableauRequestID: receipt.Observation.RequestID, Summary: summary, Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: advice, Phase: errs.PhasePersistence, Outcome: outcome}
 }
 
 func (c *jobCommands) observer(connection authenticatedTableau) func(context.Context, []jobmonitor.Receipt) []jobmonitor.CheckResult {
@@ -271,7 +315,7 @@ func (c *jobCommands) receiptTargetError(receipt jobmonitor.Receipt, path, envir
 	return &errs.Error{ID: "job.wait.target", Kind: errs.KindOperation, Operation: "job.wait", Resource: receipt.Observation.ID, Environment: environment, Site: site, TableauJobID: receipt.Observation.ID, Summary: summary, Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: c.receiptRecoveryHint(receipt, path), Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted}
 }
 
-func (c *jobCommands) receiptRecoveryError(receipt jobmonitor.Receipt, path, summary string, cause error, phase errs.Phase, outcome errs.Outcome) error {
+func (c *jobCommands) receiptRecoveryError(receipt jobmonitor.Receipt, path, summary string, cause error, phase errs.Phase, outcome errs.Outcome) *errs.Error {
 	return &errs.Error{ID: "job.wait.recovery", Kind: errs.KindOperation, Operation: "job.wait", Resource: receipt.Observation.ID, Environment: receipt.Environment, Site: receipt.Site, TableauJobID: receipt.Observation.ID, Summary: summary, Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: c.receiptRecoveryHint(receipt, path), Phase: phase, Outcome: outcome}
 }
 
@@ -279,6 +323,13 @@ func (c *jobCommands) receiptRecoveryHint(receipt jobmonitor.Receipt, path strin
 	args := make([]string, 0, 5)
 	if receipt.ConfigPath != "" {
 		args = append(args, "--config", receipt.ConfigPath)
+	}
+	if path == "" {
+		args = append(args, "job", "wait", "--id", receipt.Observation.ID, "--environment", receipt.Environment)
+		if receipt.Site != "" {
+			args = append(args, "--site", receipt.Site)
+		}
+		return "Recover the exact job with " + commandhint.Command(args...)
 	}
 	args = append(args, "job", "wait", "--receipt", filepath.ToSlash(path))
 	return "Recover the accepted job with its saved target: " + commandhint.Command(args...)

@@ -66,11 +66,11 @@ func Wait(ctx context.Context, wait func(context.Context, WaitInput) (WaitResult
 	}
 	result, err := wait(ctx, input)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return projectWait(result, input), waitError("job.wait.cancelled", errs.KindOperation, input, "Job monitoring stopped before an authoritative terminal result was returned.", err)
-		}
 		if _, ok := errors.AsType[*errs.Error](err); ok {
 			return projectWait(result, input), err
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return projectWait(result, input), waitError("job.wait.cancelled", errs.KindOperation, input, "Job monitoring stopped before an authoritative terminal result was returned.", err)
 		}
 		return projectWait(result, input), waitError("job.wait.failed", errs.KindOperation, input, "Job recovery failed without changing the accepted remote job.", err)
 	}

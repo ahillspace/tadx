@@ -19,6 +19,21 @@ const (
 // ErrWaitLimit stops observation without cancelling or failing accepted work.
 var ErrWaitLimit = errors.New("foreground waiting ended after twenty minutes; check the saved job status")
 
+// PersistenceError distinguishes local write failures from unavailable observations.
+type PersistenceError struct {
+	Peer bool
+	Err  error
+}
+
+func (e *PersistenceError) Error() string {
+	if e.Peer {
+		return "save shared job state: " + e.Err.Error()
+	}
+	return "save observed job state: " + e.Err.Error()
+}
+
+func (e *PersistenceError) Unwrap() error { return e.Err }
+
 type CheckResult struct {
 	Status value.JobStatus
 	Err    error
@@ -76,10 +91,10 @@ func (m Monitor) Wait(ctx context.Context, accepted Receipt) (Receipt, error) {
 		if !m.now().Before(deadline) || (m.StopRequested != nil && m.StopRequested()) {
 			latest.ManualOnly = true
 			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_, saveErr := m.Store.Save(saveCtx, latest)
+			_, saveErr := m.Store.save(saveCtx, &latest)
 			cancel()
 			if saveErr != nil {
-				return latest, fmt.Errorf("save stopped observation: %w", saveErr)
+				return latest, &PersistenceError{Err: saveErr}
 			}
 			return latest, ErrWaitLimit
 		}
@@ -96,10 +111,10 @@ func (m Monitor) Wait(ctx context.Context, accepted Receipt) (Receipt, error) {
 			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, deadline.Sub(m.now()))
-		err = m.round(readCtx, latest)
+		err = m.round(readCtx, &latest)
 		cancel()
 		if err != nil {
-			if !m.now().Before(deadline) {
+			if _, persisting := errors.AsType[*PersistenceError](err); !persisting && !m.now().Before(deadline) {
 				continue
 			}
 			return latest, err
@@ -107,7 +122,7 @@ func (m Monitor) Wait(ctx context.Context, accepted Receipt) (Receipt, error) {
 	}
 }
 
-func (m Monitor) round(ctx context.Context, target Receipt) error {
+func (m Monitor) round(ctx context.Context, target *Receipt) error {
 	if m.Observe == nil {
 		return errors.New("job observer is unavailable")
 	}
@@ -117,10 +132,11 @@ func (m Monitor) round(ctx context.Context, target Receipt) error {
 	}
 	defer guard.Release()
 	now := m.now()
-	current, err := m.Store.Read(target)
+	current, err := m.Store.Read(*target)
 	if err != nil {
 		return err
 	}
+	*target = current
 	if current.Observation.Terminal() || current.NextCheck.After(now) {
 		return nil
 	}
@@ -169,16 +185,25 @@ func (m Monitor) round(ctx context.Context, target Receipt) error {
 			job.ReadFailures = 0
 			job.LastReadError = ""
 		}
-		started := job.AcceptedAt
-		if started.IsZero() {
-			started = job.TrackingStartedAt
+		job.ScheduleNext(m.now())
+		_, err := m.Store.save(saveCtx, &job)
+		if i == 0 {
+			*target = job
 		}
-		job.NextCheck = m.now().Add(pollInterval(m.now().Sub(started)))
-		if _, err := m.Store.Save(saveCtx, job); err != nil {
-			return fmt.Errorf("save observed job state: %w", err)
+		if err != nil {
+			return &PersistenceError{Peer: i != 0, Err: err}
 		}
 	}
 	return nil
+}
+
+// ScheduleNext applies the same cadence after the first and later observations.
+func (r *Receipt) ScheduleNext(now time.Time) {
+	started := r.AcceptedAt
+	if started.IsZero() {
+		started = r.TrackingStartedAt
+	}
+	r.NextCheck = now.Add(pollInterval(now.Sub(started)))
 }
 
 func pollInterval(age time.Duration) time.Duration {

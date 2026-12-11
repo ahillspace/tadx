@@ -101,3 +101,111 @@ func TestReadFailuresAndInterruptionNeverChangeRemoteJobToFailed(t *testing.T) {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
 }
+
+func TestObservationSurvivesSaveFailureAtDeadline(t *testing.T) {
+	for _, blocked := range []string{"target", "peer"} {
+		t.Run(blocked, func(t *testing.T) {
+			store := Store{Directory: t.TempDir()}
+			now := time.Now().UTC()
+			target, peer := receipt("target", now), receipt("peer", now)
+			for _, job := range []Receipt{target, peer} {
+				if _, err := store.Register(t.Context(), job); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reads := 0
+			monitor := Monitor{Store: store, Now: func() time.Time { return now }, Deadline: now.Add(time.Minute), Observe: func(_ context.Context, jobs []Receipt) []CheckResult {
+				reads++
+				now = now.Add(time.Minute)
+				results := make([]CheckResult, len(jobs))
+				for i, job := range jobs {
+					if job.Observation.ID == blocked {
+						path := store.Path(job) + ".lock"
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Mkdir(path, 0700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					results[i].Status = value.JobStatus{ID: job.Observation.ID, Status: "succeeded", RequestID: "req-" + job.Observation.ID}
+				}
+				return results
+			}}
+			got, err := monitor.Wait(t.Context(), target)
+			if err == nil || errors.Is(err, ErrWaitLimit) || reads != 1 || got.Observation.Status != "succeeded" || got.Observation.RequestID != "req-target" {
+				t.Fatalf("reads=%d got=%+v err=%v", reads, got, err)
+			}
+			saved, err := store.Read(target)
+			if err != nil || saved.Observation.Terminal() != (blocked == "peer") {
+				t.Fatalf("saved=%+v err=%v", saved, err)
+			}
+		})
+	}
+}
+
+func TestFreshObservationSurvivesIndexFailureAndWaitsUntilDue(t *testing.T) {
+	store := Store{Directory: t.TempDir()}
+	now := time.Now().UTC()
+	target := receipt("fresh", now)
+	target.AcceptedAt = time.Time{}
+	target.TrackingStartedAt = now
+	target.Observation.CheckedAt = now
+	target.Observation.Status = "running"
+	target.ScheduleNext(now)
+	index := store.indexPath(target.CoordinationKey)
+	if err := os.Mkdir(index, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path, err := store.Register(t.Context(), target)
+	if err == nil || path == "" {
+		t.Fatalf("registration path=%q err=%v", path, err)
+	}
+	saved, err := store.ReadPath(path)
+	if err != nil || saved.Observation != target.Observation || saved.NextCheck.Sub(now) != 2*time.Second {
+		t.Fatalf("saved=%+v err=%v", saved, err)
+	}
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Register(t.Context(), saved); err != nil {
+		t.Fatal(err)
+	}
+	monitor := Monitor{Store: store, Now: func() time.Time { return now }, Sleep: func(_ context.Context, delay time.Duration) error {
+		now = now.Add(delay)
+		return nil
+	}, Observe: func(_ context.Context, jobs []Receipt) []CheckResult {
+		if !now.Equal(saved.NextCheck) {
+			t.Fatalf("read at %v, due %v", now, saved.NextCheck)
+		}
+		return []CheckResult{{Status: value.JobStatus{ID: "fresh", Status: "succeeded"}}}
+	}}
+	got, err := monitor.Wait(t.Context(), saved)
+	if err != nil || got.Observation.Status != "succeeded" {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+}
+
+func TestConflictingTerminalObservationDoesNotReplaceSavedOutcome(t *testing.T) {
+	store := Store{Directory: t.TempDir()}
+	target := receipt("conflict", time.Now().UTC())
+	if _, err := store.Register(t.Context(), target); err != nil {
+		t.Fatal(err)
+	}
+	monitor := Monitor{Store: store, Observe: func(_ context.Context, _ []Receipt) []CheckResult {
+		other := target
+		other.Observation.Status = "failed"
+		if _, err := store.Save(t.Context(), other); err != nil {
+			t.Fatal(err)
+		}
+		return []CheckResult{{Status: value.JobStatus{ID: "conflict", Status: "succeeded"}}}
+	}}
+	got, err := monitor.Wait(t.Context(), target)
+	if !errors.Is(err, ErrTerminalConflict) || got.Observation.Status != "succeeded" {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	saved, err := store.Read(target)
+	if err != nil || saved.Observation.Status != "failed" {
+		t.Fatalf("saved=%+v err=%v", saved, err)
+	}
+}

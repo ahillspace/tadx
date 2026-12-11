@@ -21,6 +21,9 @@ import (
 const maxReceiptBytes = 64 << 10
 const maxReceiptEntries = 10000
 
+// ErrTerminalConflict means two terminal observations disagree for the same job.
+var ErrTerminalConflict = errors.New("job observation conflicts with its saved terminal outcome")
+
 // Receipt preserves accepted identity before any wait, independently of last.
 // CoordinationKey is an opaque credential/site hash, never a PAT or session.
 type Receipt struct {
@@ -127,13 +130,18 @@ func (s Store) Path(r Receipt) string {
 }
 
 func (s Store) Save(ctx context.Context, r Receipt) (string, error) {
-	if !validReceipt(r) || s.Directory == "" {
+	return s.save(ctx, &r)
+}
+
+// save retains the state selected under the receipt lock for the monitor.
+func (s Store) save(ctx context.Context, r *Receipt) (string, error) {
+	if !validReceipt(*r) || s.Directory == "" {
 		return "", errors.New("accepted job receipt is incomplete")
 	}
 	if err := os.MkdirAll(s.Directory, 0700); err != nil {
 		return "", err
 	}
-	path := s.Path(r)
+	path := s.Path(*r)
 	guard, err := lock.AcquireContext(ctx, path+".lock")
 	if err != nil {
 		return path, err
@@ -141,7 +149,7 @@ func (s Store) Save(ctx context.Context, r Receipt) (string, error) {
 	defer guard.Release()
 	if previous, readErr := readReceipt(path); readErr == nil {
 		if previous.Observation.Terminal() && r.Observation.Terminal() && previous.Observation.Status != r.Observation.Status {
-			return path, errors.New("job observation conflicts with its saved terminal outcome")
+			return path, ErrTerminalConflict
 		}
 		if (previous.Observation.Terminal() && !r.Observation.Terminal()) || previous.Observation.CheckedAt.After(r.Observation.CheckedAt) {
 			r.Observation = previous.Observation

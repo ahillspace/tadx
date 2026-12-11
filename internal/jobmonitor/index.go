@@ -18,14 +18,18 @@ func (s Store) indexPath(key string) string {
 }
 
 // Register saves acceptance before adding the job to the shared monitoring pool.
-// An index failure still leaves the accepted receipt available for recovery.
+// A nonempty path always identifies a saved receipt, even on index failure.
+// Terminal jobs need only the receipt.
 func (s Store) Register(ctx context.Context, r Receipt) (string, error) {
 	if r.Observation.ID == "" {
 		return "", errors.New("only an accepted remote job can enter monitoring")
 	}
-	path, err := s.Save(ctx, r)
+	path, err := s.save(ctx, &r)
 	if err != nil {
-		return path, err
+		return "", err
+	}
+	if r.Observation.Terminal() {
+		return path, nil
 	}
 	indexPath := s.indexPath(r.CoordinationKey)
 	guard, err := lock.AcquireContext(ctx, indexPath+".lock")
