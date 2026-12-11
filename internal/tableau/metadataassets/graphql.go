@@ -301,6 +301,15 @@ func (c *Client) discover(ctx context.Context, q Query, kind string) (*graphPage
 		if n.ID == "" || n.Name == "" {
 			return nil, r, protocol("catalog.metadata.read", r, errors.New("Metadata API returned an incomplete or obfuscated identity"))
 		}
+		if q.ParentLUID != "" {
+			parent := n.Database
+			if kind == "column" {
+				parent = n.Table
+			}
+			if parent != nil && parent.LUID != "" && parent.LUID != q.ParentLUID {
+				return nil, r, protocol("catalog.metadata.read", r, errors.New("Metadata API returned a child with a mismatched parent LUID"))
+			}
+		}
 		if (q.LUID != "" && n.LUID != q.LUID) || (q.MetadataID != "" && n.ID != q.MetadataID) || (q.Name != "" && n.Name != q.Name) {
 			return nil, r, protocol("catalog.metadata.read", r, errors.New("Metadata API returned a mismatched exact selector"))
 		}
