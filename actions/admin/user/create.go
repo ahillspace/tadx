@@ -152,10 +152,13 @@ func createRecoveryHint(input CreateInput, id string) string {
 	return commandhint.Environment(input.Environment, "admin", "user", "inspect", "--name", input.Name)
 }
 
-// ValidateInput checks local options without requiring a resolved site or remote session.
+// ValidateCreateInput checks local options without requiring a resolved site or remote session.
 func ValidateCreateInput(in CreateInput) error {
 	if strings.TrimSpace(in.Environment) == "" || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.SiteRole) == "" {
 		return createUsage("selector", "admin user create requires --environment, --name, and --site-role; the environment selects the site")
+	}
+	if in.IdPConfigurationID != "" && strings.TrimSpace(in.IdPConfigurationID) == "" {
+		return createUsage("idp_configuration_id", "--idp-configuration-id cannot be blank")
 	}
 	if (in.AuthSetting == "") == (in.IdPConfigurationID == "") {
 		return createUsage("auth_setting", "admin user create requires exactly one explicit auth setting or IdP configuration ID")

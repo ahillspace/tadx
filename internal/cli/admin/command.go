@@ -230,7 +230,10 @@ func newUserCreate(deps Dependencies) *cobra.Command {
 		if err := noArgs("admin.user.create")(cmd, args); err != nil {
 			return err
 		}
-		return requireMutation(cmd, "admin.user.create", in.Environment)
+		if err := requireMutation(cmd, "admin.user.create", in.Environment); err != nil {
+			return err
+		}
+		return userops.ValidateCreateInput(in)
 	}, func(cmd *cobra.Command) error {
 		out, err := deps.UserCreator.CreateAdminUser(cmd.Context(), in, preview)
 		if err != nil {

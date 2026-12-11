@@ -415,7 +415,7 @@ func TestEveryRemoteMutationDispatchesPreviewWithoutWrites(t *testing.T) {
 		"admin.group.update":        "--id group --name Renamed",
 		"admin.permission.create":   "--kind workbook --id book --principal-type user --principal-id user --capability Read --mode Allow",
 		"admin.permission.delete":   "--kind workbook --id book --principal-type user --principal-id user --capability Read --mode Allow",
-		"admin.user.create":         "--name person@example.com --site-role Unlicensed",
+		"admin.user.create":         "--name person@example.com --site-role Unlicensed --auth-setting SAML",
 		"admin.user.delete":         "--id user",
 		"admin.user.update":         "--id user --site-role Unlicensed",
 		"datasource.delete":         "--id source",
