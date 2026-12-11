@@ -6,6 +6,7 @@ import (
 	workbookops "github.com/ahillspace/tadx/actions/workbook"
 
 	"github.com/ahillspace/tadx/internal/cache"
+	"github.com/ahillspace/tadx/internal/errs"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
 	resourceworkbook "github.com/ahillspace/tadx/internal/resources/workbook"
 	tableaucache "github.com/ahillspace/tadx/internal/tableau/cache"
@@ -45,7 +46,7 @@ func (c *remoteContentCommands) ListWorkbooks(ctx context.Context, input workboo
 	request := tableauworkbook.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Tag: input.Tag}
 	filter, err := tableauworkbook.ListFilter(request)
 	if err != nil {
-		return workbookops.ListOutput{}, err
+		return workbookops.ListOutput{}, errs.New(errs.KindUsage, err.Error())
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {

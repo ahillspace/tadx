@@ -6,6 +6,7 @@ import (
 
 	"github.com/ahillspace/tadx/internal/cache"
 	"github.com/ahillspace/tadx/internal/commandhint"
+	"github.com/ahillspace/tadx/internal/errs"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
 	resourceproject "github.com/ahillspace/tadx/internal/resources/project"
 	tableaucache "github.com/ahillspace/tadx/internal/tableau/cache"
@@ -62,7 +63,7 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 	request := tableaudatasource.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Type: input.Type, Tag: input.Tag, UpdatedAfter: input.UpdatedAfter, UpdatedBefore: input.UpdatedBefore}
 	filter, err := tableaudatasource.ListFilter(request)
 	if err != nil {
-		return datasourceops.ListOutput{}, err
+		return datasourceops.ListOutput{}, errs.New(errs.KindUsage, err.Error())
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {

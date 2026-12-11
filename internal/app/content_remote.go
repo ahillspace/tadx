@@ -18,6 +18,7 @@ import (
 	contentcli "github.com/ahillspace/tadx/internal/cli/content"
 	"github.com/ahillspace/tadx/internal/cli/progress"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/identity"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
 	resourceflow "github.com/ahillspace/tadx/internal/resources/flow"
@@ -130,7 +131,7 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 	request := tableauproject.ListRequest{Name: input.Name, ParentLUID: input.ParentLUID, OwnerName: input.OwnerName, TopLevel: input.TopLevel}
 	filter, err := tableauproject.ListFilter(request)
 	if err != nil {
-		return projectops.ListOutput{}, err
+		return projectops.ListOutput{}, errs.New(errs.KindUsage, err.Error())
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -293,7 +294,7 @@ func (c *remoteContentCommands) ListFlows(ctx context.Context, input flowops.Lis
 	}
 	filter, err := tableauflow.ListFilter(tableauflow.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName})
 	if err != nil {
-		return flowops.ListOutput{}, err
+		return flowops.ListOutput{}, errs.New(errs.KindUsage, err.Error())
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {

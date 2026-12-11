@@ -8,8 +8,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ahillspace/tadx/internal/app"
+	"github.com/ahillspace/tadx/internal/cache"
 )
 
 func TestInventoryProviderFilterParityThroughCLI(t *testing.T) {
@@ -97,6 +99,39 @@ func TestInventoryEmptyAndInvalidFiltersThroughCLI(t *testing.T) {
 				t.Fatalf("invalid time bounds made resource requests: flags=%v all=%t filters=%v exit=%d output=%s", flags, all, filters, exit, output)
 			}
 		}
+	}
+}
+
+func TestContentFilterSeparatorsThroughCLI(t *testing.T) {
+	calls := 0
+	options := app.Options{
+		ConfigPath: writePhaseOneConfig(t, "https://tableau.example.com"),
+		HTTPClient: &http.Client{Transport: flagValidationTransport{&calls}},
+	}
+	t.Setenv("PROD_PAT_NAME", "test-pat-name")
+	t.Setenv("PROD_PAT_SECRET", "test-pat-secret")
+	for _, kind := range []string{"workbook", "datasource", "flow", "project"} {
+		for _, flags := range [][]string{{"--name", "Sales, Inc"}, {"--name", "Sales, Inc", "--all"}} {
+			exit, result := resultContractJSON(t, append([]string{"content", kind, "list"}, flags...), options)
+			failure := contractObject(t, result["error"])
+			if _, hasCause := failure["upstream_cause"]; exit != 2 || failure["kind"] != "usage" || hasCause || calls != 0 {
+				t.Errorf("kind=%s flags=%v exit=%d requests=%d result=%v", kind, flags, exit, calls, result)
+			}
+		}
+	}
+
+	store := targetCacheFixture(t, options.ConfigPath, nil)
+	_, err := store.ReplaceResourceScope(t.Context(), cache.ResourceScopeReplacement{
+		Environment: "production", Kind: "flow", Source: "fixture", GeneratedAt: time.Now(),
+		Entries: []cache.ResourceEntry{{LUID: "selected", Name: "Sales, Inc"}, {LUID: "other", Name: "Sales"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit, result := resultContractJSON(t, []string{"content", "flow", "list", "--cache", "--name", "Sales, Inc"}, options)
+	flows, _ := result["flows"].([]any)
+	if exit != 0 || calls != 0 || len(flows) != 1 || contractObject(t, flows[0])["name"] != "Sales, Inc" {
+		t.Fatalf("cached name filter: exit=%d requests=%d result=%v", exit, calls, result)
 	}
 }
 
