@@ -484,7 +484,7 @@ func (c *remoteContentCommands) MoveFlow(ctx context.Context, input flowops.Move
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	adapter := flowMoveAdapter{Adapter: connection.flows, projects: connection.projects, changes: connection.flowChanges}
+	adapter := flowMutationAdapter{Adapter: connection.flows, projects: connection.projects, changes: connection.flowChanges}
 	return flowops.Move(ctx, adapter, adapter, input, preview)
 }
 
@@ -498,7 +498,7 @@ func (c *remoteContentCommands) DeleteFlow(ctx context.Context, input flowops.De
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	adapter := flowDeleteAdapter{Adapter: connection.flows, changes: connection.flowChanges}
+	adapter := flowMutationAdapter{Adapter: connection.flows, projects: connection.projects, changes: connection.flowChanges}
 	return flowops.Delete(ctx, adapter, adapter, input, preview)
 }
 
@@ -794,25 +794,20 @@ func (p preparedFlowPublish) Commit(ctx context.Context) (flowops.PublishResult,
 	return flowops.PublishResult{Status: result.Status, FlowLUID: result.FlowLUID, FlowName: result.FlowName, ProjectLUID: result.ProjectLUID, TableauRequestID: result.TableauRequestID}, err
 }
 
-type flowMoveAdapter struct {
+type flowMutationAdapter struct {
 	*resourceflow.Adapter
 	projects *resourceproject.Adapter
 	changes  *resourceflow.MutationAdapter
 }
 
-func (a flowMoveAdapter) ResolveProject(ctx context.Context, selector identity.Selector) (flowops.Project, error) {
+func (a flowMutationAdapter) ResolveProject(ctx context.Context, selector identity.Selector) (flowops.Project, error) {
 	item, err := a.projects.ResolveProject(ctx, selector)
 	return flowops.Project{LUID: item.LUID, Name: item.Name, Path: item.Path}, err
 }
 
-func (a flowMoveAdapter) MoveFlow(ctx context.Context, flowLUID, projectLUID string) (flowops.MoveResult, error) {
+func (a flowMutationAdapter) MoveFlow(ctx context.Context, flowLUID, projectLUID string) (flowops.MoveResult, error) {
 	result, err := a.changes.MoveFlow(ctx, flowLUID, projectLUID)
 	return flowops.MoveResult{Status: result.Status, FlowLUID: result.FlowLUID, ProjectLUID: result.ProjectLUID, TableauRequestID: result.TableauRequestID}, err
-}
-
-type flowDeleteAdapter struct {
-	*resourceflow.Adapter
-	changes *resourceflow.MutationAdapter
 }
 
 func (a workbookMutationAdapter) DeleteWorkbook(ctx context.Context, luid string) (workbookops.DeleteResult, error) {
@@ -820,7 +815,7 @@ func (a workbookMutationAdapter) DeleteWorkbook(ctx context.Context, luid string
 	return workbookops.DeleteResult{Status: result.Status, WorkbookLUID: result.WorkbookLUID, TableauRequestID: result.TableauRequestID}, err
 }
 
-func (a flowDeleteAdapter) DeleteFlow(ctx context.Context, luid string) (flowops.DeleteResult, error) {
+func (a flowMutationAdapter) DeleteFlow(ctx context.Context, luid string) (flowops.DeleteResult, error) {
 	result, err := a.changes.DeleteFlow(ctx, luid)
 	return flowops.DeleteResult{Status: result.Status, FlowLUID: result.FlowLUID, TableauRequestID: result.TableauRequestID}, err
 }

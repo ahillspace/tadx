@@ -25,7 +25,7 @@ func (a datasourceMutationAdapter) BeginProjectResolution(ctx context.Context) c
 func (a datasourcePublishAdapter) BeginProjectResolution(ctx context.Context) context.Context {
 	return a.projects.BeginProjectResolution(ctx)
 }
-func (a flowMoveAdapter) BeginProjectResolution(ctx context.Context) context.Context {
+func (a flowMutationAdapter) BeginProjectResolution(ctx context.Context) context.Context {
 	return a.projects.BeginProjectResolution(ctx)
 }
 func (a flowPublishAdapter) BeginProjectResolution(ctx context.Context) context.Context {

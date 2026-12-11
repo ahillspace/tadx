@@ -19,6 +19,7 @@ func TestNamedMutationProjectResolutionPhases(t *testing.T) {
 		{"workbook", "update", false},
 		{"datasource", "delete", false},
 		{"datasource", "update", false},
+		{"flow", "delete", false},
 		{"workbook", "delete", true},
 		{"datasource", "delete", true},
 		{"flow", "delete", true},
