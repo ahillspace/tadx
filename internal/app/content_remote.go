@@ -677,15 +677,10 @@ func (r flowPullReader) CaptureLineage(ctx context.Context, input flowops.PullLi
 }
 
 func flowPullLineage(graph resourcelineage.Graph) flowops.PullLineage {
-	nodes := make([]flowops.PullLineageNode, len(graph.Nodes))
-	for index, node := range graph.Nodes {
-		nodes[index] = flowops.PullLineageNode{MetadataID: node.MetadataID, Kind: node.Kind, RESTLUID: node.RESTLUID, Name: node.Name}
+	return flowops.PullLineage{
+		Complete: graph.Complete, Direction: graph.Direction, Depth: graph.Depth, Failure: graph.Failure,
+		Nodes: graph.Nodes, Edges: graph.Edges, Warnings: append([]string(nil), graph.Warnings...),
 	}
-	edges := make([]flowops.PullLineageEdge, len(graph.Edges))
-	for index, edge := range graph.Edges {
-		edges[index] = flowops.PullLineageEdge{FromMetadataID: edge.FromMetadataID, ToMetadataID: edge.ToMetadataID, Relationship: edge.Relationship}
-	}
-	return flowops.PullLineage{Complete: graph.Complete, Direction: graph.Direction, Depth: graph.Depth, Failure: graph.Failure, Nodes: nodes, Edges: edges, Warnings: append([]string(nil), graph.Warnings...)}
 }
 
 type flowArtifactWriter struct{ manager *artifact.FlowManager }
