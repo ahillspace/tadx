@@ -2,8 +2,8 @@ package user
 
 import (
 	"context"
-	"errors"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -32,7 +32,7 @@ type UpdateRequest struct{ FullName, Email, SiteRole, AuthSetting, IdentityPoolN
 type UpdateChange struct {
 	Field  string `json:"field"`
 	Before string `json:"before,omitempty"`
-	After  string `json:"after,omitempty"`
+	After  string `json:"after"`
 }
 type UpdatePlan struct {
 	Mode        string         `json:"mode"`
@@ -103,8 +103,9 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 	user := updateUser(record)
 	changes := userChanges(user, record.PresentFields, req)
 	plan := UpdatePlan{Mode: "preview", Operation: "admin.user.update", Environment: in.Environment, Site: in.Site, Target: user, Changes: changes, NoOp: len(changes) == 0}
-	out := UpdateOutput{Plan: plan, Help: []string{"Run without --preview to update this exact user."}}
+	out := UpdateOutput{Plan: plan}
 	if preview {
+		out.Help = []string{"Run without --preview to update this exact user."}
 		return out, nil
 	}
 	out.Plan.Mode = "execute"
@@ -113,26 +114,30 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 		return UpdateOutput{}, err
 	}
 	if !reflect.DeepEqual(updateUser(current), user) || !reflect.DeepEqual(userChanges(updateUser(current), current.PresentFields, req), changes) {
-		return UpdateOutput{}, errors.New("the user update target changed during revalidation")
+		return UpdateOutput{}, &errs.Error{
+			ID: "admin.user.update.target_changed", Kind: errs.KindOperation, Operation: plan.Operation,
+			Resource: user.LUID, Environment: in.Environment, Site: in.Site,
+			Summary:   "The user update target changed during revalidation.",
+			Retryable: errs.Bool(false), CorrectiveAction: "Review a new preview before updating this user.",
+			Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
+		}
 	}
 	if plan.NoOp {
+		out.Help = []string{commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", user.LUID)}
 		out.Result = &UpdateResult{Status: "unchanged", UserLUID: user.LUID, User: new(user)}
 		return out, nil
 	}
+	// A full-name write requires separate authorization even when the value is unchanged.
+	submission := req
+	if !slices.ContainsFunc(changes, func(change UpdateChange) bool { return change.Field == "full_name" }) {
+		submission.FullName = nil
+	}
 	if validator, ok := updater.(UpdateValidator); ok {
-		validationRequest := req
-		validationRequest.FullName = nil
-		for _, change := range changes {
-			if change.Field == "full_name" {
-				validationRequest.FullName = req.FullName
-				break
-			}
-		}
-		if err := validator.ValidateUpdate(ctx, validationRequest); err != nil {
+		if err := validator.ValidateUpdate(ctx, submission); err != nil {
 			return out, err
 		}
 	}
-	updatedRecord, err := updater.UpdateUser(ctx, user.LUID, req)
+	updatedRecord, err := updater.UpdateUser(ctx, user.LUID, submission)
 	updated := updateUser(updatedRecord)
 	updated.RequestID, updated.MutationStatus = updatedRecord.RequestID, updatedRecord.MutationStatus
 	if err != nil {

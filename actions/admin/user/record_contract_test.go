@@ -3,7 +3,10 @@ package user
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
+
+	"github.com/ahillspace/tadx/internal/errs"
 )
 
 type recordBackend struct {
@@ -51,6 +54,12 @@ func TestMutationRevalidationKeepsOperationSnapshotScope(t *testing.T) {
 					}
 					out, updateErr := Update(t.Context(), backend, backend, in, false)
 					err = updateErr
+					if relevant {
+						failure, ok := errors.AsType[*errs.Error](err)
+						if !ok || failure.Resource != before.LUID || failure.Phase != errs.PhaseValidation || failure.Outcome != errs.OutcomeNotAttempted {
+							t.Fatalf("missing revalidation evidence: %#v", err)
+						}
+					}
 					if err == nil && (out.Result.TableauRequestID != "write" || out.Plan.Target.RequestID != "") {
 						t.Fatalf("diagnostic projection changed: %#v", out)
 					}
