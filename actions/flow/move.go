@@ -40,12 +40,16 @@ func Move(ctx context.Context, resolver MoveResolver, mover Mover, input MoveInp
 		return MoveOutput{}, &errs.Error{ID: "flow.move.project", Kind: errs.KindOperation, Operation: "flow.move", Environment: input.Environment, Site: input.Site, Summary: "Destination project resolution failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(err)}
 	}
 	plan := MovePlan{Mode: "preview", Operation: "flow.move", Environment: input.Environment, Site: input.Site, Source: contentIdentity(flow), Destination: project, NoOp: flow.ProjectLUID == project.LUID}
-	output := MoveOutput{Plan: plan, Help: []string{"Run without --preview to move this exact flow."}}
+	output := MoveOutput{Plan: plan}
 	if preview {
+		if plan.NoOp {
+			output.Help = []string{}
+		} else {
+			output.Help = []string{"Run without --preview to move this exact flow."}
+		}
 		return output, nil
 	}
 	output.Plan.Mode = "execute"
-	output.Help = nil
 	ctx = beginProjectResolution(ctx, resolver)
 	current, err := resolver.ResolveFlow(ctx, input.FlowSelector)
 	if err != nil {
