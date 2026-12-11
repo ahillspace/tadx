@@ -311,11 +311,18 @@ func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return out, policyToolError("policy.samples", "The output directory could not be created.", err)
 	}
+	// A parent component after a symlink must follow the directory traversal
+	// used by MkdirAll. Cleaning the path can select a different directory.
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return out, policyToolError("policy.samples", "The output directory could not be opened.", err)
+	}
+	defer root.Close()
 	names := []string{"read-only", "read-write-no-admin", "superuser"}
 	// Reject existing targets before writing any candidate, then create exclusively
 	// to preserve the same protection against races.
 	for _, name := range names {
-		if _, err := os.Lstat(filepath.Join(directory, name+".json")); !errors.Is(err, os.ErrNotExist) {
+		if _, err := root.Lstat(name + ".json"); !errors.Is(err, os.ErrNotExist) {
 			if err == nil {
 				err = errors.New("candidate already exists")
 			}
@@ -335,18 +342,20 @@ func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string
 		if err != nil {
 			return out, policySampleWriteError(out, err)
 		}
-		filePath := filepath.Join(directory, name+".json")
-		file, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		file, err := root.OpenFile(name+".json", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return out, policySampleWriteError(out, err)
 		}
+		out.Status = "partial"
+		filePath := filepath.ToSlash(file.Name())
 		_, writeErr := file.Write(append(data, '\n'))
 		closeErr := file.Close()
 		if err := errors.Join(writeErr, closeErr); err != nil {
-			return out, policySampleWriteError(out, err)
+			failure := policySampleWriteError(out, err)
+			failure.Resource = filePath
+			return out, failure
 		}
-		out.Files = append(out.Files, filepath.ToSlash(filePath))
-		out.Status = "partial"
+		out.Files = append(out.Files, filePath)
 	}
 	out.Status = "created"
 	return out, nil
@@ -354,6 +363,6 @@ func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string
 func policyToolError(operation, summary string, cause error) error {
 	return &errs.Error{ID: operation + ".failed", Kind: errs.KindOperation, Operation: operation, Summary: summary, Cause: cause, Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false), CorrectiveAction: "Review the candidate path and reported error; no active managed policy was changed."}
 }
-func policySampleWriteError(out policyops.SamplesOutput, cause error) error {
+func policySampleWriteError(out policyops.SamplesOutput, cause error) *errs.Error {
 	return &errs.Error{ID: "policy.samples.write", Kind: errs.KindOperation, Operation: "policy.samples", Summary: "Policy sample creation stopped.", Cause: cause, Completed: out.Files, Phase: errs.PhasePersistence, Outcome: errs.OutcomeUnknown, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the returned files and output directory before retrying; existing files are never overwritten."}
 }
