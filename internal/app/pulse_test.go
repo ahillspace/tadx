@@ -123,6 +123,7 @@ environments:
 	now := time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC)
 	definition := tableaupulse.Definition{LUID: "definition-1", Name: "Revenue", DatasourceLUID: "datasource-1", MeasureField: "[Revenue]", TimeDimension: "[Order Date]", Configuration: json.RawMessage(`{"metadata":{"id":"definition-1","name":"Revenue"},"specification":{"datasource":{"id":"datasource-1"}}}`)}
 	metric := tableaupulse.Metric{LUID: "metric-1", Name: "Revenue this month", DefinitionLUID: definition.LUID, SiteLUID: "site-1", Specification: map[string]any{"measurement_period": map[string]any{"range": "RANGE_CURRENT_PARTIAL"}}}
+	metric.Specification["provider_extension"] = json.Number("9007199254740993")
 	follower := tableaupulse.Subscription{LUID: "subscription-1", MetricLUID: metric.LUID, FollowerType: "USER", FollowerLUID: "user-1", FollowerName: "User One"}
 	entries := []cache.ResourceEntry{
 		pulseCacheEntry(t, now, pulseDefinitionKind, definition.LUID, definition.Name, "", "", definition),
@@ -175,6 +176,12 @@ environments:
 	}
 	if gotMetric.Metric.LUID != metric.LUID || gotMetric.Source == nil || gotMetric.Source.Mode != "cache" || gotMetric.RequestID != "" {
 		t.Fatalf("metric = %#v", gotMetric)
+	}
+	for name, specification := range map[string]map[string]any{"list": metrics.Metrics[0].Specification, "inspect": gotMetric.Metric.Specification} {
+		value, err := json.Marshal(specification["provider_extension"])
+		if err != nil || string(value) != "9007199254740993" {
+			t.Errorf("cached %s extension = %s, %v", name, value, err)
+		}
 	}
 	if len(followers.Subscriptions) != 1 || followers.Source == nil || followers.Source.Mode != "cache" || followers.RequestID != "" {
 		t.Fatalf("followers = %#v", followers)

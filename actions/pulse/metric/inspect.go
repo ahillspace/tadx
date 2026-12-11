@@ -64,7 +64,7 @@ type InspectCompactMetric struct {
 	LUID           string `json:"luid"`
 	Name           string `json:"name,omitempty"`
 	DefinitionLUID string `json:"definition_luid"`
-	IsDefault      bool   `json:"is_default"`
+	IsDefault      *bool  `json:"is_default,omitempty"`
 }
 type InspectCompactResult struct {
 	Status      string               `json:"status"`
@@ -75,21 +75,40 @@ type InspectCompactResult struct {
 	Help        []string             `json:"help"`
 	Source      *readsource.Metadata `json:"source,omitempty"`
 }
+type InspectFullMetric struct {
+	LUID           string         `json:"luid"`
+	Name           string         `json:"name,omitempty"`
+	DefinitionLUID string         `json:"definition_luid"`
+	SiteLUID       string         `json:"site_luid,omitempty"`
+	IsDefault      *bool          `json:"is_default,omitempty"`
+	Specification  map[string]any `json:"specification"`
+}
 type InspectFullResult struct {
 	Status      string               `json:"status"`
 	Environment string               `json:"environment,omitempty"`
 	Site        string               `json:"site,omitempty"`
-	Metric      Metric               `json:"metric"`
+	Metric      InspectFullMetric    `json:"metric"`
 	RequestID   string               `json:"tableau_request_id,omitempty"`
 	Help        []string             `json:"help"`
 	Source      *readsource.Metadata `json:"source,omitempty"`
 }
 
+func (m Metric) observedDefault() *bool {
+	if !m.DefaultKnown {
+		return nil
+	}
+	return new(m.IsDefault)
+}
+
 func (o InspectOutput) CompactOutput() any {
-	return InspectCompactResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Metric: InspectCompactMetric{LUID: o.Metric.LUID, Name: o.Metric.Name, DefinitionLUID: o.Metric.DefinitionLUID, IsDefault: o.Metric.IsDefault}, Details: "--full", Help: o.Help, Source: o.Source}
+	return InspectCompactResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Metric: InspectCompactMetric{LUID: o.Metric.LUID, Name: o.Metric.Name, DefinitionLUID: o.Metric.DefinitionLUID, IsDefault: o.Metric.observedDefault()}, Details: "--full", Help: o.Help, Source: o.Source}
 }
 func (o InspectOutput) FullOutput() any {
-	return InspectFullResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Metric: o.Metric, RequestID: o.RequestID, Help: o.Help, Source: o.Source}
+	metric := InspectFullMetric{
+		LUID: o.Metric.LUID, Name: o.Metric.Name, DefinitionLUID: o.Metric.DefinitionLUID,
+		SiteLUID: o.Metric.SiteLUID, IsDefault: o.Metric.observedDefault(), Specification: o.Metric.Specification,
+	}
+	return InspectFullResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Metric: metric, RequestID: o.RequestID, Help: o.Help, Source: o.Source}
 }
 
 // ValidateInput checks local selectors without resolving a site or contacting Tableau.

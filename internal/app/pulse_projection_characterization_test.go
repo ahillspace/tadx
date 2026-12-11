@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	pulsedefinition "github.com/ahillspace/tadx/actions/pulse/definition"
 	pulsemetric "github.com/ahillspace/tadx/actions/pulse/metric"
+	render "github.com/ahillspace/tadx/internal/output"
 	tableaupulse "github.com/ahillspace/tadx/internal/tableau/pulse"
 )
 
@@ -22,7 +24,7 @@ func TestPulseProjectionRequiredEmptyFields(t *testing.T) {
 		want  string
 	}{
 		{"metric list", metricListItem(tableaupulse.Metric{}), `{"luid":"","definition_luid":"","is_default":false}`},
-		{"metric inspect", metricGetItem(tableaupulse.Metric{}), `{"luid":"","definition_luid":"","is_default":false,"specification":null}`},
+		{"metric inspect", pulsemetric.InspectOutput{}.FullOutput().(pulsemetric.InspectFullResult).Metric, `{"luid":"","definition_luid":"","specification":null}`},
 		{"follower snapshot", pulseFollowerSnapshot{Version: 1, MetricLUID: "metric", Subscriptions: []pulsemetric.Subscription{{LUID: "subscription"}}}, `{"version":1,"metric_luid":"metric","subscriptions":[{"luid":"subscription","metric_luid":"","follower_type":"","follower_luid":""}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,8 +45,7 @@ func TestPulseLiveObservationKeepsOperationSpecificProjections(t *testing.T) {
 		case "/api/3.29/auth/signin":
 			_, _ = io.WriteString(w, `{"credentials":{"token":"test-session","site":{"id":"site-1"},"user":{"id":"user-1"}}}`)
 		case "/api/-/pulse/definitions/definition-1":
-			// The provider preserves unknown raw properties, while inspect decodes them into float64.
-			_, _ = io.WriteString(w, `{"metadata":{"id":"definition-1","name":"Revenue"},"specification":{"datasource":{"id":"datasource-1"}},"extension":1e1000}`)
+			_, _ = io.WriteString(w, `{"metadata":{"id":"definition-1","name":"Revenue"},"specification":{"datasource":{"id":"datasource-1"}},"extension":1e+1000,"datasource_goals":[{"value":9007199254740993}]}`)
 		case "/api/-/pulse/metrics/unknown":
 			_, _ = io.WriteString(w, `{"metadata":{"id":"unknown"},"definition_id":"definition-1","specification":{}}`)
 		case "/api/-/pulse/metrics/known":
@@ -68,8 +69,22 @@ func TestPulseLiveObservationKeepsOperationSpecificProjections(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runtime.Close() })
 	commands := newPulseCommands(runtime)
-	if _, err := commands.InspectPulseDefinition(t.Context(), pulsedefinition.InspectInput{LUID: "definition-1"}); err == nil {
-		t.Fatal("inspect unexpectedly accepted a configuration number outside float64")
+	for _, cached := range []bool{false, true} {
+		inspected, err := commands.InspectPulseDefinition(t.Context(), pulsedefinition.InspectInput{LUID: "definition-1", Cache: cached})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, asJSON := range []bool{false, true} {
+			var out strings.Builder
+			if err := render.RenderWithOptions(&out, inspected, render.Options{Full: true, JSON: asJSON}); err != nil {
+				t.Fatal(err)
+			}
+			for _, number := range []string{"9007199254740993", "1e+1000"} {
+				if !strings.Contains(out.String(), number) || strings.Contains(out.String(), `"`+number+`"`) {
+					t.Errorf("cache=%t JSON=%t lost numeric configuration %s: %s", cached, asJSON, number, out.String())
+				}
+			}
+		}
 	}
 	definition, err := commands.DeletePulseDefinition(t.Context(), pulsedefinition.DeleteInput{LUID: "definition-1", Preview: true})
 	if err != nil {
@@ -103,8 +118,10 @@ func TestPulseLiveObservationKeepsOperationSpecificProjections(t *testing.T) {
 }
 
 func TestPulseInspectConversionPreservesCopyAndDecodeBoundaries(t *testing.T) {
-	if _, err := definitionGetItem(tableaupulse.Definition{Configuration: []byte(`invalid`)}); err == nil {
-		t.Fatal("inspect accepted malformed definition configuration")
+	for _, invalid := range []string{"invalid", "{} {}", "{} bad", "[]"} {
+		if _, err := definitionGetItem(tableaupulse.Definition{Configuration: []byte(invalid)}); err == nil {
+			t.Fatalf("inspect accepted invalid definition configuration %q", invalid)
+		}
 	}
 	original := tableaupulse.Metric{Specification: map[string]any{"nested": map[string]any{"value": "original"}}, Configuration: []byte(`{}`)}
 	converted := metricGetItem(original)

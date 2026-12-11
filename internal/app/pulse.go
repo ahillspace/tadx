@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -882,10 +883,23 @@ func definitionListItem(item tableaupulse.Definition) pulsedefinition.ListDefini
 	return pulsedefinition.ListDefinition{LUID: item.LUID, Name: item.Name, Description: item.Description, DatasourceLUID: item.DatasourceLUID, MeasureField: item.MeasureField, Aggregation: item.Aggregation, TimeDimension: item.TimeDimension, AllowedDimensions: append([]string(nil), item.AllowedDimensions...)}
 }
 
+// Pulse configurations and specifications may contain numbers outside float64 precision.
+func decodePulseJSON(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("unexpected data after Pulse JSON value")
+	}
+	return nil
+}
+
 func definitionGetItem(item tableaupulse.Definition) (pulsedefinition.Definition, error) {
 	configuration := map[string]any{}
 	if len(item.Configuration) != 0 {
-		if err := json.Unmarshal(item.Configuration, &configuration); err != nil {
+		if err := decodePulseJSON(item.Configuration, &configuration); err != nil {
 			return pulsedefinition.Definition{}, fmt.Errorf("decode Pulse definition configuration: %w", err)
 		}
 	}
@@ -927,7 +941,7 @@ func (r *cachePulseDefinitionListReader) ListDefinitions(ctx context.Context, re
 	items := make([]pulsedefinition.ListDefinition, len(result.Entries))
 	for index, entry := range result.Entries {
 		var item tableaupulse.Definition
-		if err := json.Unmarshal(entry.Payload, &item); err != nil {
+		if err := decodePulseJSON(entry.Payload, &item); err != nil {
 			return pulsedefinition.ListPage{}, fmt.Errorf("decode cache Pulse definition %q: %w", entry.LUID, err)
 		}
 		items[index] = definitionListItem(item)
@@ -949,7 +963,7 @@ func (r *cachePulseDefinitionGetReader) GetDefinition(ctx context.Context, luid 
 	}
 	r.source = cacheRecordSource(result, result.Entries[0])
 	var item tableaupulse.Definition
-	if err := json.Unmarshal(result.Entries[0].Payload, &item); err != nil {
+	if err := decodePulseJSON(result.Entries[0].Payload, &item); err != nil {
 		return pulsedefinition.Definition{}, fmt.Errorf("decode cache Pulse definition %q: %w", luid, err)
 	}
 	item.TableauRequestID = ""
@@ -976,7 +990,7 @@ func (r *cachePulseMetricListReader) ListMetrics(ctx context.Context, definition
 	items := make([]pulsemetric.ListMetric, len(result.Entries))
 	for index, entry := range result.Entries {
 		var item tableaupulse.Metric
-		if err := json.Unmarshal(entry.Payload, &item); err != nil {
+		if err := decodePulseJSON(entry.Payload, &item); err != nil {
 			return pulsemetric.ListPage{}, fmt.Errorf("decode cache Pulse metric %q: %w", entry.LUID, err)
 		}
 		items[index] = metricListItem(item)
@@ -998,7 +1012,7 @@ func (r *cachePulseMetricGetReader) GetMetric(ctx context.Context, luid string) 
 	}
 	r.source = cacheRecordSource(result, result.Entries[0])
 	var item tableaupulse.Metric
-	if err := json.Unmarshal(result.Entries[0].Payload, &item); err != nil {
+	if err := decodePulseJSON(result.Entries[0].Payload, &item); err != nil {
 		return pulsemetric.Metric{}, fmt.Errorf("decode cache Pulse metric %q: %w", luid, err)
 	}
 	item.TableauRequestID = ""
@@ -1107,9 +1121,7 @@ func cloneJSONMap(input map[string]any) map[string]any {
 		return nil
 	}
 	var output map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if decoder.Decode(&output) != nil {
+	if decodePulseJSON(data, &output) != nil {
 		return nil
 	}
 	return output

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	pulsedefinition "github.com/ahillspace/tadx/actions/pulse/definition"
@@ -43,12 +44,13 @@ type inspectReader struct {
 	definition pulsedefinition.Definition
 	luid       string
 	calls      int
+	err        error
 }
 
 func (r *inspectReader) GetDefinition(_ context.Context, luid string) (pulsedefinition.Definition, error) {
 	r.calls++
 	r.luid = luid
-	return r.definition, nil
+	return r.definition, r.err
 }
 
 func TestInspectRequiresAndVerifiesExactLUID(t *testing.T) {
@@ -101,5 +103,37 @@ func TestInspectRejectsMissingOrMismatchedLUID(t *testing.T) {
 				t.Fatalf("error=%#v", err)
 			}
 		})
+	}
+}
+
+type inspectHTTPError int
+
+func (e inspectHTTPError) HTTPStatus() int        { return int(e) }
+func (inspectHTTPError) Error() string            { return "provider error" }
+func (inspectHTTPError) RequestID() string        { return "request-1" }
+func (inspectHTTPError) Retryable() bool          { return false }
+func (inspectHTTPError) CorrectiveAction() string { return "Verify the REST API version." }
+
+func TestInspectMissingDefinitionRecovery(t *testing.T) {
+	input := pulsedefinition.InspectInput{Environment: "dev", Site: "sales", LUID: "definition-1"}
+	cause := inspectHTTPError(404)
+	_, err := inspect(t.Context(), &inspectReader{err: cause}, input)
+	var failure *errs.Error
+	if !errors.As(err, &failure) || failure.ID != "pulse.definition.inspect.not_found" || failure.Resource != input.LUID || failure.Phase != errs.PhaseVerification || failure.Outcome != errs.OutcomeNotAttempted || failure.Retryable == nil || *failure.Retryable || failure.TableauRequestID != "request-1" || !errors.Is(err, cause) {
+		t.Fatalf("missing definition error = %#v", err)
+	}
+	for _, want := range []string{input.LUID, input.Environment, input.Site, "access"} {
+		if !strings.Contains(failure.CorrectiveAction, want) || strings.Contains(failure.CorrectiveAction, "API version") {
+			t.Fatalf("recovery = %q", failure.CorrectiveAction)
+		}
+	}
+	_, err = inspect(t.Context(), &inspectReader{err: inspectHTTPError(403)}, input)
+	if !errors.As(err, &failure) || failure.ID != "pulse.definition.inspect.failed" {
+		t.Fatalf("forbidden = %#v", err)
+	}
+	input.Cache = true
+	cached := &errs.Error{ID: "cache.missing", Cause: cause}
+	if _, err := inspect(t.Context(), &inspectReader{err: cached}, input); err != cached {
+		t.Fatalf("cache failure = %#v", err)
 	}
 }
