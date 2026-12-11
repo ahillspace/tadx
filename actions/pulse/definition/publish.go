@@ -50,7 +50,8 @@ func publishDatasourceMappings(values []string) (map[string]string, error) {
 	result := map[string]string{}
 	for _, value := range values {
 		source, destination, ok := strings.Cut(value, "=")
-		if !ok || strings.TrimSpace(source) == "" || strings.TrimSpace(destination) == "" || strings.Contains(destination, "=") {
+		if !ok || source == "" || destination == "" || strings.Contains(destination, "=") ||
+			strings.TrimSpace(source) != source || strings.TrimSpace(destination) != destination {
 			return nil, errors.New("mapping must use exact source=destination datasource LUIDs")
 		}
 		if _, exists := result[source]; exists {
@@ -73,11 +74,6 @@ func Publish(ctx context.Context, validator PublishValidator, writer PublishWrit
 	}
 	if input.Preview {
 		return output, nil
-	}
-	if err := validator.ValidateDefinition(ctx, document, plan.Metrics); err != nil {
-		output.Status = "invalid"
-		output.Complete = false
-		return output, publishFailureState(input, "revalidation", errs.KindOperation, "Destination datasource field revalidation failed; no objects were created.", err, errs.PhaseValidation, errs.OutcomeNotAttempted)
 	}
 	output.Status = "failed"
 	output.Complete = false
@@ -195,8 +191,22 @@ func publishCreateDocument(configuration []byte, destination string, metricCount
 		case "metadata":
 			document["name"], _ = json.Marshal(metadata.Name)
 			document["description"], _ = json.Marshal(metadata.Description)
-		case "specification", "extension_options", "representation_options", "insights_options", "comparisons", "datasource_goals", "related_links", "certification":
+		case "specification", "extension_options", "representation_options", "insights_options", "comparisons", "datasource_goals", "related_links":
 			document[section] = raw
+		case "certification":
+			var certification map[string]json.RawMessage
+			if json.Unmarshal(raw, &certification) != nil || certification == nil {
+				return nil, "", errors.New("definition.certification must be a JSON object")
+			}
+			// Only the destination can attribute changes to its certification.
+			for _, key := range []string{"modified_by", "modified_at"} {
+				var value *string
+				if audit, exists := certification[key]; exists && (json.Unmarshal(audit, &value) != nil || value == nil) {
+					return nil, "", fmt.Errorf("definition.certification.%s must be a JSON string", key)
+				}
+				delete(certification, key)
+			}
+			document[section], _ = json.Marshal(certification)
 		case "metrics", "tags":
 			var items []json.RawMessage
 			if json.Unmarshal(raw, &items) != nil || items == nil || len(items) != 0 {

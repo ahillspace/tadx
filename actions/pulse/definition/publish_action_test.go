@@ -15,7 +15,7 @@ import (
 type publishDependencies struct {
 	bundle                                       pulsedefinition.PublishBundle
 	validations, writes                          int
-	failValidation                               int
+	failValidation                               bool
 	failCreate, failMetric, failVerify           bool
 	definitionVerifications, metricVerifications int
 	failDefinitionVerify                         bool
@@ -25,7 +25,7 @@ type publishDependencies struct {
 func (d *publishDependencies) ValidateDefinition(context.Context, json.RawMessage, []pulsedefinition.PublishMetric) error {
 	d.events = append(d.events, "validate")
 	d.validations++
-	if d.validations == d.failValidation {
+	if d.failValidation {
 		return errors.New("invalid destination field")
 	}
 	return nil
@@ -72,7 +72,7 @@ func TestPublishVerifiesSharedDefinitionOnceBeforeMetrics(t *testing.T) {
 	if err != nil || !output.Complete || d.definitionVerifications != 1 || d.metricVerifications != 2 {
 		t.Fatalf("output=%#v err=%v definition checks=%d metric checks=%d", output, err, d.definitionVerifications, d.metricVerifications)
 	}
-	want := []string{"validate", "validate", "create definition", "verify definition", "create metric", "verify metric", "create metric", "verify metric"}
+	want := []string{"validate", "create definition", "verify definition", "create metric", "verify metric", "create metric", "verify metric"}
 	if !reflect.DeepEqual(d.events, want) {
 		t.Fatalf("events = %v; want %v", d.events, want)
 	}
@@ -149,9 +149,19 @@ func TestPublishRetainsConfirmedIdentitiesOnPartialFailure(t *testing.T) {
 }
 
 func TestPublishRevalidatesBeforeWriting(t *testing.T) {
-	d := &publishDependencies{bundle: publishBundleFixture(), failValidation: 2}
-	output, err := publish(context.Background(), d, publishInputFixture())
-	if err == nil || d.writes != 0 || d.validations != 2 || output.Complete {
+	d := &publishDependencies{bundle: publishBundleFixture()}
+	input := publishInputFixture()
+	input.Preview = true
+	if output, err := publish(context.Background(), d, input); err != nil || !output.Complete || d.writes != 0 || d.validations != 1 {
+		t.Fatalf("preview=%#v err=%v writes=%d", output, err, d.writes)
+	}
+
+	d.failValidation = true
+	input.Preview = false
+	output, err := publish(context.Background(), d, input)
+	failure, ok := errors.AsType[*errs.Error](err)
+	if !ok || failure.Phase != errs.PhaseValidation || failure.Outcome != errs.OutcomeNotAttempted ||
+		d.writes != 0 || d.validations != 2 || output.Complete || output.Status != "invalid" {
 		t.Fatalf("output=%#v err=%v writes=%d", output, err, d.writes)
 	}
 }
@@ -236,6 +246,9 @@ func TestPublishRejectsUnrepresentedReturnedObservations(t *testing.T) {
 		{"populated tags", "tags", `["important"]`},
 		{"null tags", "tags", `null`},
 		{"object tags", "tags", `{}`},
+		{"null certification", "certification", `null`},
+		{"array certification", "certification", `[]`},
+		{"invalid certification modifier", "certification", `{"modified_by":42}`},
 		{"wrong metric total", "total_metrics", `"2"`},
 		{"numeric metric total", "total_metrics", `1`},
 		{"null metric total", "total_metrics", `null`},

@@ -52,7 +52,7 @@ func TestPulseBundlePublishReadbackSemanticsThroughCLI(t *testing.T) {
 
 func testPulseBundleRoundTrip(t *testing.T, destinationSite string, change pulseBundleReadbackChange) {
 	t.Helper()
-	definition := `{"metadata":{"id":"source-definition","name":"Revenue","description":"Portable"},"specification":{"datasource":{"id":"source-ds"},"basic_specification":{"measure":{"field":"Revenue","aggregation":"AGGREGATION_SUM"},"time_dimension":{"field":"Order Date"},"filters":[{"field":"Region","operator":"OPERATOR_NOT_EQUAL","categorical_values":[{"string_value":"East"}],"include_null":true}]},"is_running_total":false,"temporality":"TEMPORALITY_OVER_TIME"},"extension_options":{"allowed_dimensions":["Region"],"allowed_granularities":["GRANULARITY_BY_DAY","GRANULARITY_BY_MONTH"],"offset_from_today":2,"use_dynamic_offset":true},"representation_options":{"type":"NUMBER_FORMAT_TYPE_NUMBER","sentiment_type":"SENTIMENT_TYPE_UP_IS_GOOD"},"insights_options":{"show_insights":true,"settings":[]},"comparisons":{"comparisons":[]},"datasource_goals":[],"related_links":[],"certification":{"is_certified":false}}`
+	definition := `{"metadata":{"id":"source-definition","name":"Revenue","description":"Portable"},"specification":{"datasource":{"id":"source-ds"},"basic_specification":{"measure":{"field":"Revenue","aggregation":"AGGREGATION_SUM"},"time_dimension":{"field":"Order Date"},"filters":[{"field":"Region","operator":"OPERATOR_NOT_EQUAL","categorical_values":[{"string_value":"East"}],"include_null":true}]},"is_running_total":false,"temporality":"TEMPORALITY_OVER_TIME"},"extension_options":{"allowed_dimensions":["Region"],"allowed_granularities":["GRANULARITY_BY_DAY","GRANULARITY_BY_MONTH"],"offset_from_today":2,"use_dynamic_offset":true},"representation_options":{"type":"NUMBER_FORMAT_TYPE_NUMBER","sentiment_type":"SENTIMENT_TYPE_UP_IS_GOOD"},"insights_options":{"show_insights":true,"settings":[]},"comparisons":{"comparisons":[]},"datasource_goals":[],"related_links":[],"certification":{"is_certified":false,"modified_by":"source-user","modified_at":"2025-01-01","extra":"preserve"}}`
 	if change.sourceOld != "" {
 		if strings.Count(definition, change.sourceOld) != 1 {
 			t.Fatal("source fixture edit must match exactly once")
@@ -68,6 +68,7 @@ func testPulseBundleRoundTrip(t *testing.T, destinationSite string, change pulse
 	posts := 0
 	definitionReads := 0
 	requests := 0
+	datasourceReads, metadataReads := 0, 0
 	currentSite := "site-1"
 	invalidFields, incompletePull := false, false
 	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,8 +90,10 @@ func testPulseBundleRoundTrip(t *testing.T, destinationSite string, change pulse
 				map[string]any{"id": "source-variant", "definition_id": "source-definition", "site_id": "site-1", "is_default": false, "specification": specs[1]},
 			}})
 		case r.URL.Path == "/api/3.29/sites/"+destinationSite+"/datasources/destination-ds":
+			datasourceReads++
 			_, _ = io.WriteString(w, `<tsResponse><datasource id="destination-ds" name="Orders"><project id="project-1" name="Test"/></datasource></tsResponse>`)
 		case r.URL.Path == "/api/v1/vizql-data-service/read-metadata":
+			metadataReads++
 			if invalidFields {
 				_, _ = io.WriteString(w, `{"data":[{"fieldName":"Revenue","dataType":"REAL","fieldRole":"MEASURE"},{"fieldName":"Order Date","dataType":"DATE","fieldRole":"DIMENSION"}]}`)
 				return
@@ -128,6 +131,7 @@ func testPulseBundleRoundTrip(t *testing.T, destinationSite string, change pulse
 			for key, value := range created {
 				readback[key] = value
 			}
+			readback["certification"] = map[string]any{"is_certified": false, "extra": "preserve", "modified_by": "destination-user", "modified_at": "2026-01-01"}
 			delete(readback, "name")
 			delete(readback, "description")
 			readback["metadata"] = map[string]any{"id": "destination-definition", "name": created["name"], "description": created["description"]}
@@ -199,7 +203,13 @@ func testPulseBundleRoundTrip(t *testing.T, destinationSite string, change pulse
 	currentSite = destinationSite
 	rel, _ := filepath.Rel(workspace, filepath.Dir(paths[0]))
 	baseArgs := []string{"pulse", "definition", "publish", "--artifact", filepath.ToSlash(rel), "--workspace", "portable", "--environment", "destination"}
-	for _, mapping := range [][]string{nil, {"--datasource-map", "other=destination-ds"}, {"--datasource-map", "source-ds=destination-ds", "--datasource-map", "source-ds=duplicate"}} {
+	for _, mapping := range [][]string{
+		nil,
+		{"--datasource-map", "other=destination-ds"},
+		{"--datasource-map", "source-ds=destination-ds", "--datasource-map", "source-ds=duplicate"},
+		{"--datasource-map", " source-ds=destination-ds"},
+		{"--datasource-map", "source-ds=destination-ds "},
+	} {
 		before := requests
 		code, out := run(append(append([]string(nil), baseArgs...), mapping...)...)
 		if code == 0 || requests != before {
@@ -219,10 +229,35 @@ func testPulseBundleRoundTrip(t *testing.T, destinationSite string, change pulse
 			t.Fatalf("selector preview failed: %d %s", code, out)
 		}
 	}
-	if code, out := run(append(args, "--preview")...); code != 0 || posts != 0 || !strings.Contains(out, "destination-ds") || !strings.Contains(out, "source-variant") {
+	datasourceReads, metadataReads = 0, 0
+	code, out := run(append(args, "--preview", "--full", "--json")...)
+	if code != 0 || posts != 0 || !strings.Contains(out, "destination-ds") || !strings.Contains(out, "source-variant") {
 		t.Fatalf("preview=%d posts=%d %s", code, posts, out)
 	}
-	code, out := run(append(args, "--full")...)
+	wantCertification := map[string]any{"is_certified": false, "extra": "preserve"}
+	var preview struct {
+		Plan struct {
+			Definition map[string]any `json:"definition_configuration"`
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &preview); err != nil || !reflect.DeepEqual(preview.Plan.Definition["certification"], wantCertification) {
+		t.Errorf("unexpected preview certification: %v err=%v", preview.Plan.Definition["certification"], err)
+	}
+	if datasourceReads != 1 || metadataReads != 1 {
+		t.Fatalf("preview datasource reads=%d metadata reads=%d", datasourceReads, metadataReads)
+	}
+	requests, datasourceReads, metadataReads = 0, 0, 0
+	code, out = run(append(args, "--full")...)
+	if datasourceReads != 1 || metadataReads != 1 {
+		t.Errorf("publish datasource reads=%d metadata reads=%d", datasourceReads, metadataReads)
+	}
+	if !reflect.DeepEqual(created["certification"], wantCertification) {
+		t.Errorf("submitted certification=%v", created["certification"])
+	}
+	after, err = os.ReadFile(paths[0])
+	if err != nil || !bytes.Equal(bundle, after) || !bytes.Contains(bundle, []byte("source-user")) {
+		t.Fatalf("source certification was not retained: %v", err)
+	}
 	if change.mismatchSection != "" {
 		if code == 0 || posts != 1 || definitionReads != 1 || len(saved) != 0 ||
 			!strings.Contains(out, "definition_reconciliation") || !strings.Contains(out, change.mismatchSection) ||
@@ -234,6 +269,9 @@ func testPulseBundleRoundTrip(t *testing.T, destinationSite string, change pulse
 	}
 	if code != 0 || !strings.Contains(out, "destination-definition") || !strings.Contains(out, "source-variant") {
 		t.Fatalf("publish=%d %s", code, out)
+	}
+	if requests != 10 {
+		t.Errorf("publish requests=%d, want 10 for two metrics", requests)
 	}
 	if len(saved) != 2 || !reflect.DeepEqual(saved["destination-default"], specs[0]) || !reflect.DeepEqual(saved["destination-metric-1"], specs[1]) {
 		t.Fatalf("specifications changed: %#v", saved)
