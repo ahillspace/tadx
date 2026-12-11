@@ -91,7 +91,7 @@ func (m *Manager) PreviewRegister(ctx context.Context, name, root string) (Recor
 
 func (m *Manager) PreviewClone(ctx context.Context, request CloneRequest) (Record, error) {
 	source, name, root := request.Source, request.Name, request.Root
-	src, err := m.previewResolve(ctx, source)
+	src, err := m.previewResolve(ctx, source, requireIdentity)
 	if err != nil {
 		return Record{}, err
 	}
@@ -135,10 +135,10 @@ func (m *Manager) PreviewClone(ctx context.Context, request CloneRequest) (Recor
 }
 
 func (m *Manager) PreviewSetDefault(ctx context.Context, name string) (Record, error) {
-	return m.previewResolve(ctx, name)
+	return m.previewResolve(ctx, name, previewLegacy)
 }
 
-func (m *Manager) previewResolve(ctx context.Context, name string) (Record, error) {
+func (m *Manager) previewResolve(ctx context.Context, name string, policy legacyPolicy) (Record, error) {
 	if m == nil || strings.TrimSpace(m.configPath) == "" {
 		return Record{}, errors.New("workspace manager is not configured")
 	}
@@ -146,7 +146,7 @@ func (m *Manager) previewResolve(ctx context.Context, name string) (Record, erro
 	if err != nil {
 		return Record{}, err
 	}
-	return m.ResolveReadOnlyWithConfig(ctx, cfg, name, "")
+	return m.resolveWithConfig(ctx, cfg, name, "", policy)
 }
 
 func (m *Manager) PreviewUnregister(ctx context.Context, name string) (Record, error) {

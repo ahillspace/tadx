@@ -70,3 +70,28 @@ func TestListExecuteReturnsBoundedCompactAndFullPage(t *testing.T) {
 	}
 	assertGolden(t, full.Bytes(), "testdata/list/output_full.toon")
 }
+
+func TestListShowsIdentityMismatchAndRecommendsOnlyUsableWorkspace(t *testing.T) {
+	items := []workspaceaction.ListedWorkspace{
+		{Workspace: workspaceaction.Workspace{Name: "mismatch"}, Available: true},
+		{Workspace: workspaceaction.Workspace{Name: "missing"}},
+		{Workspace: workspaceaction.Workspace{Name: "usable"}, Available: true, ManifestValid: true},
+	}
+	for _, count := range []int{2, 3} {
+		lister := &listRecordingLister{page: workspaceaction.ListPage{Returned: count, Total: count, Items: items[:count]}}
+		got, err := (&workspaceaction.Service{Lister: lister}).List(t.Context(), workspaceaction.ListInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count == 2 && len(got.Help) != 0 || count == 3 && (len(got.Help) != 1 || got.Help[0] != "tadx workspace status --workspace usable") {
+			t.Fatalf("help = %v", got.Help)
+		}
+		var compact bytes.Buffer
+		if err := output.Render(&compact, got); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(compact.Bytes(), []byte("mismatch,false,true,false")) || !bytes.Contains(compact.Bytes(), []byte("missing,false,false,false")) {
+			t.Fatalf("compact output:\n%s", compact.String())
+		}
+	}
+}

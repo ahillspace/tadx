@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -204,14 +205,27 @@ func (m *Manager) SetDefault(ctx context.Context, name string) (Record, error) {
 	if m == nil || strings.TrimSpace(m.configPath) == "" {
 		return Record{}, errors.New("workspace manager is not configured")
 	}
-	resolved, err := m.Resolve(ctx, name, "")
+	snapshot, err := config.Load(m.configPath)
 	if err != nil {
 		return Record{}, err
 	}
+	selected, err := selectWorkspace(snapshot, name, "")
+	if err != nil {
+		return Record{}, err
+	}
+	var resolved Record
 	updated, err := m.updateConfig(false, func(configuration config.Config) (config.Config, error) {
-		registeredName, registration, ok := exactRegistration(configuration, resolved.Name)
-		if !ok || registration.ID != resolved.ID || !samePath(registration.Path, resolved.Root) {
+		registeredName := selected.Name
+		registration, ok := configuration.Workspaces[registeredName]
+		if !ok || registration.ID != selected.ID || !samePath(registration.Path, selected.Root) {
 			return config.Config{}, errors.New("workspace registration changed during default selection")
+		}
+		// The manifest can disappear or change while waiting for the configuration lock.
+		selected.Root = registration.Path
+		var err error
+		resolved, err = inspectRegistration(selected, migrateLegacy)
+		if err != nil {
+			return config.Config{}, err
 		}
 		if configuration.DefaultWorkspace == registeredName {
 			return config.Config{}, config.ErrNoChange
@@ -254,7 +268,11 @@ func (m *Manager) Unregister(ctx context.Context, name string) (Record, error) {
 // benefit from another row removing the last alternative. Delete rechecks the
 // current defaults under the configuration lock.
 func (m *Manager) ResolveForDeletion(ctx context.Context, cfg config.Config, name string, preview bool) (Record, error) {
-	record, err := m.resolveWithConfig(ctx, cfg, name, "", !preview)
+	policy := migrateLegacy
+	if preview {
+		policy = requireIdentity
+	}
+	record, err := m.resolveWithConfig(ctx, cfg, name, "", policy)
 	if err != nil {
 		return Record{}, err
 	}
@@ -408,16 +426,7 @@ func exactRegistration(configuration config.Config, selector string) (string, co
 
 func recordFromRegistration(name string, registration config.WorkspaceRegistration, defaultName string) Record {
 	record := Record{Name: name, ID: registration.ID, Root: registration.Path, Default: strings.EqualFold(defaultName, name)}
-	if reported, err := presentedRoot(registration.Path); err == nil {
-		record.Root = reported
-	}
-	root, err := CanonicalRoot(registration.Path)
-	if err != nil {
-		return record
-	}
-	manifest, err := ReadManifest(root)
-	record.Available = err == nil
-	record.ManifestValid = err == nil && manifest.Workspace.ID == registration.ID
+	record, _ = inspectRegistration(record, requireIdentity)
 	return record
 }
 
@@ -650,18 +659,30 @@ func (m *Manager) Resolve(ctx context.Context, selector, environmentAlias string
 // ResolveWithConfig resolves against an immutable command configuration snapshot.
 // Manifest identity and path validation remain the same as Resolve.
 func (m *Manager) ResolveWithConfig(ctx context.Context, configuration config.Config, selector, environmentAlias string) (Record, error) {
-	return m.resolveWithConfig(ctx, configuration, selector, environmentAlias, true)
+	return m.resolveWithConfig(ctx, configuration, selector, environmentAlias, migrateLegacy)
 }
 
 // ResolveReadOnlyWithConfig validates local prerequisites without migrating files.
 func (m *Manager) ResolveReadOnlyWithConfig(ctx context.Context, configuration config.Config, selector, environmentAlias string) (Record, error) {
-	return m.resolveWithConfig(ctx, configuration, selector, environmentAlias, false)
+	return m.resolveWithConfig(ctx, configuration, selector, environmentAlias, requireIdentity)
 }
 
-func (m *Manager) resolveWithConfig(ctx context.Context, configuration config.Config, selector, environmentAlias string, migrate bool) (Record, error) {
+func (m *Manager) resolveWithConfig(ctx context.Context, configuration config.Config, selector, environmentAlias string, policy legacyPolicy) (Record, error) {
 	if err := ctx.Err(); err != nil {
 		return Record{}, err
 	}
+	selected, err := selectWorkspace(configuration, selector, environmentAlias)
+	if err != nil {
+		return Record{}, err
+	}
+	record, err := inspectRegistration(selected, policy)
+	if err != nil {
+		return Record{Name: selected.Name, SelectionReason: selected.SelectionReason}, err
+	}
+	return record, nil
+}
+
+func selectWorkspace(configuration config.Config, selector, environmentAlias string) (Record, error) {
 	reason := "explicit"
 	if selector == "" {
 		selector = containingWorkspace(configuration)
@@ -685,35 +706,54 @@ func (m *Manager) resolveWithConfig(ctx context.Context, configuration config.Co
 		if _, invalid := errors.AsType[*config.InvalidWorkspaceError](err); invalid {
 			return Record{}, err
 		}
-		action := "Select an existing workspace with --workspace <name>; inspect names with tadx workspace list."
-		if len(configuration.WorkspaceNames()) == 0 {
+		action := "Choose an existing workspace name from tadx workspace list."
+		if len(configuration.Workspaces) == 0 && len(configuration.InvalidWorkspaces) == 0 {
 			action = "Create a workspace first: tadx workspace create <name>."
 		}
 		return Record{}, recoveryError(err.Error(), action)
 	}
-	root, err := CanonicalRoot(registration.Path)
+	return Record{Name: name, ID: registration.ID, Root: registration.Path, Default: strings.EqualFold(configuration.DefaultWorkspace, name), SelectionReason: reason}, nil
+}
+
+type legacyPolicy int
+
+const (
+	requireIdentity legacyPolicy = iota
+	previewLegacy
+	migrateLegacy
+)
+
+// A listing keeps the registration and both health flags on failure.
+// Operational callers must require a successful inspection.
+func inspectRegistration(selected Record, policy legacyPolicy) (Record, error) {
+	root, err := CanonicalRoot(selected.Root)
 	if err != nil {
-		return Record{}, err
+		return selected, err
 	}
-	// Physical access uses the symlink-resolved root; the reported root stays in
-	// the caller-facing presented form so it matches Create/Register/Clone.
-	reported, err := presentedRoot(registration.Path)
+	// Physical access follows symlinks. Report the caller-facing path.
+	reported, err := presentedRoot(selected.Root)
 	if err != nil {
-		return Record{}, err
+		return selected, err
 	}
-	if migrate {
-		if _, err := upgradeLegacyManifest(root, Manifest{Version: manifestVersion, Workspace: ManifestWorkspace{ID: registration.ID, Name: name}}); err != nil {
-			return Record{}, fmt.Errorf("workspace %q manifest migration: %w", name, err)
+	selected.Root = reported
+	manifest, err := readManifest(root, policy != requireIdentity)
+	if err != nil {
+		return selected, recoveryError(fmt.Sprintf("workspace %q is unavailable or has no valid tadx.yaml", selected.Name), "Restore the registered workspace root and its original tadx.yaml. If the registration is obsolete, preserve any remaining files and remove the registration with: "+commandhint.Command("workspace", "unregister", selected.Name))
+	}
+	if manifest.legacyData != nil {
+		manifest.Workspace = ManifestWorkspace{ID: selected.ID, Name: selected.Name}
+		if policy == migrateLegacy {
+			if err := manifest.upgrade(root); err != nil {
+				return selected, fmt.Errorf("workspace %q manifest migration: %w", selected.Name, err)
+			}
 		}
 	}
-	manifest, err := ReadManifest(root)
-	if err != nil {
-		return Record{Name: name, SelectionReason: reason}, recoveryError(fmt.Sprintf("workspace %q is unavailable or has no valid tadx.yaml", name), "Restore the registered workspace root and its original tadx.yaml. If the registration is obsolete, preserve any remaining files and remove the registration with: "+commandhint.Command("workspace", "unregister", name))
+	selected.Available = true
+	selected.ManifestValid = manifest.Workspace.ID == selected.ID
+	if !selected.ManifestValid {
+		return selected, fmt.Errorf("workspace %q registry and manifest identities do not match", selected.Name)
 	}
-	if manifest.Workspace.ID != registration.ID {
-		return Record{Name: name, SelectionReason: reason}, fmt.Errorf("workspace %q registry and manifest identities do not match", name)
-	}
-	return Record{Name: name, ID: registration.ID, Root: reported, Default: strings.EqualFold(configuration.DefaultWorkspace, name), Available: true, ManifestValid: true, SelectionReason: reason}, nil
+	return selected, nil
 }
 
 func containingWorkspace(configuration config.Config) string {
@@ -772,105 +812,88 @@ func (m *Manager) List(ctx context.Context, limit, offset int) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
-	items := make([]Record, 0, len(configuration.WorkspaceNames()))
-	for name, registration := range configuration.WorkspaceRegistrations() {
-		if _, invalid := configuration.InvalidWorkspaces[name]; invalid {
-			items = append(items, registryRecord(configuration, name, registration))
-			continue
+	registrations := configuration.WorkspaceRegistrations()
+	names := slices.SortedFunc(maps.Keys(registrations), func(left, right string) int {
+		if order := cmp.Compare(strings.ToLower(left), strings.ToLower(right)); order != 0 {
+			return order
 		}
-		record := Record{Name: name, ID: registration.ID, Root: registration.Path, Default: strings.EqualFold(configuration.DefaultWorkspace, name)}
-		if reported, presentErr := presentedRoot(registration.Path); presentErr == nil {
-			record.Root = reported
-		}
-		root, rootErr := CanonicalRoot(registration.Path)
-		if rootErr == nil {
-			_, _ = upgradeLegacyManifest(root, Manifest{Version: manifestVersion, Workspace: ManifestWorkspace{ID: registration.ID, Name: name}})
-			manifest, manifestErr := ReadManifest(root)
-			record.Available = manifestErr == nil
-			record.ManifestValid = manifestErr == nil && manifest.Workspace.ID == registration.ID
-		}
-		items = append(items, record)
-	}
-	slices.SortFunc(items, func(left, right Record) int {
-		leftName, rightName := strings.ToLower(left.Name), strings.ToLower(right.Name)
-		if leftName == rightName {
-			return cmp.Compare(left.ID, right.ID)
-		}
-		return cmp.Compare(leftName, rightName)
+		return cmp.Compare(left, right)
 	})
-	page := Page{Total: len(items), Limit: limit}
-	if offset >= len(items) {
+	page := Page{Total: len(names), Limit: limit}
+	if offset >= len(names) {
 		return page, nil
 	}
-	end := min(offset+limit, len(items))
-	page.Items = items[offset:end]
+	end := min(offset+limit, len(names))
+	// An ambiguous or missing default belongs to no row.
+	var defaultName string
+	if configuration.DefaultWorkspace != "" {
+		defaultName, _, _ = configuration.WorkspaceForRepair(configuration.DefaultWorkspace)
+	}
+	page.Items = make([]Record, 0, end-offset)
+	for _, name := range names[offset:end] {
+		registration := registrations[name]
+		var record Record
+		if _, invalid := configuration.InvalidWorkspaces[name]; invalid {
+			record = registryRecord(configuration, name, registration)
+		} else {
+			record, _ = inspectRegistration(Record{Name: name, ID: registration.ID, Root: registration.Path}, migrateLegacy)
+		}
+		record.Default = defaultName != "" && defaultName == name
+		page.Items = append(page.Items, record)
+	}
 	page.Returned = len(page.Items)
-	if end < len(items) {
+	if end < len(names) {
 		page.NextCursor = fmt.Sprintf("%d", end)
 	}
 	return page, nil
 }
 
-func upgradeLegacyManifest(root string, replacement Manifest) (bool, error) {
-	path := filepath.Join(root, config.WorkspaceConfigName)
-	data, mode, err := readBoundedManifest(path)
-	if err != nil {
-		return false, nil
-	}
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	decoder.KnownFields(true)
-	var legacy struct {
-		Version   int                `yaml:"version"`
-		Workspace *ManifestWorkspace `yaml:"workspace,omitempty"`
-	}
-	if err := decoder.Decode(&legacy); err != nil || legacy.Version != manifestVersion || legacy.Workspace != nil {
-		return false, nil
-	}
-	var trailing yaml.Node
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return false, nil
-	}
+// Keep the original bytes only for the fresh comparison before migration.
+type manifestFile struct {
+	Manifest
+	legacyData []byte
+	mode       os.FileMode
+}
 
-	replacementData, err := yaml.Marshal(replacement)
+func (file manifestFile) upgrade(root string) error {
+	path := filepath.Join(root, config.WorkspaceConfigName)
+	replacementData, err := yaml.Marshal(file.Manifest)
 	if err != nil {
-		return false, err
+		return err
 	}
 	temporary, err := os.CreateTemp(root, ".tadx-manifest-migration-*.yaml")
 	if err != nil {
-		return false, err
+		return err
 	}
 	temporaryPath := temporary.Name()
 	defer os.Remove(temporaryPath)
-	permissions := mode.Perm()
+	permissions := file.mode.Perm()
 	if permissions == 0 {
 		permissions = 0o600
 	}
 	if err := temporary.Chmod(permissions); err != nil {
 		temporary.Close()
-		return false, err
+		return err
 	}
 	if _, err := temporary.Write(replacementData); err != nil {
 		temporary.Close()
-		return false, err
+		return err
 	}
 	if err := temporary.Sync(); err != nil {
 		temporary.Close()
-		return false, err
+		return err
 	}
 	if err := temporary.Close(); err != nil {
-		return false, err
+		return err
 	}
 	current, _, err := readBoundedManifest(path)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if !bytes.Equal(current, data) {
-		return false, errors.New("workspace manifest changed during migration")
+	if !bytes.Equal(current, file.legacyData) {
+		return errors.New("workspace manifest changed during migration")
 	}
-	if err := fsreplace.Replace(temporaryPath, path); err != nil {
-		return false, err
-	}
-	return true, nil
+	return fsreplace.Replace(temporaryPath, path)
 }
 
 func readBoundedManifest(path string) ([]byte, os.FileMode, error) {
@@ -901,21 +924,38 @@ func readBoundedManifest(path string) ([]byte, os.FileMode, error) {
 
 // ReadManifest reads and validates one bounded workspace manifest.
 func ReadManifest(root string) (Manifest, error) {
-	path := filepath.Join(root, config.WorkspaceConfigName)
-	data, _, err := readBoundedManifest(path)
+	file, err := readManifest(root, false)
+	return file.Manifest, err
+}
+
+func readManifest(root string, allowLegacy bool) (manifestFile, error) {
+	data, mode, err := readBoundedManifest(filepath.Join(root, config.WorkspaceConfigName))
 	if err != nil {
-		return Manifest{}, err
+		return manifestFile{}, err
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	var manifest Manifest
-	if err := decoder.Decode(&manifest); err != nil {
-		return Manifest{}, err
+	var parsed struct {
+		Version   int                `yaml:"version"`
+		Workspace *ManifestWorkspace `yaml:"workspace"`
 	}
-	if manifest.Version != manifestVersion || manifest.Workspace.ID == "" || manifest.Workspace.Name == "" {
-		return Manifest{}, errors.New("workspace manifest identity is incomplete")
+	if err := decoder.Decode(&parsed); err != nil {
+		return manifestFile{}, err
 	}
-	return manifest, nil
+	var trailing yaml.Node
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return manifestFile{}, err
+		}
+		return manifestFile{}, errors.New("workspace manifest must contain a single YAML document")
+	}
+	if allowLegacy && parsed.Version == manifestVersion && parsed.Workspace == nil {
+		return manifestFile{Manifest: Manifest{Version: manifestVersion}, legacyData: data, mode: mode}, nil
+	}
+	if parsed.Version != manifestVersion || parsed.Workspace == nil || parsed.Workspace.ID == "" || parsed.Workspace.Name == "" {
+		return manifestFile{}, errors.New("workspace manifest identity is incomplete")
+	}
+	return manifestFile{Manifest: Manifest{Version: manifestVersion, Workspace: *parsed.Workspace}}, nil
 }
 
 func (m *Manager) newID() (string, error) {
