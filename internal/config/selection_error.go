@@ -20,7 +20,7 @@ func (e *selectionError) Error() string {
 }
 func (e *selectionError) Retryable() bool { return false }
 func (e *selectionError) CorrectiveAction() string {
-	advice := "Use --env <alias> to select a configured environment alias. Run tadx env list to inspect configured targets."
+	advice := "Select a configured environment alias. Run tadx env list to inspect configured targets."
 	if len(e.available) > 0 {
 		advice += " Available aliases: " + strings.Join(e.available, ", ") + "."
 	}

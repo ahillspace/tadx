@@ -90,3 +90,20 @@ func TestStoredPATEnvironmentGuardRecoveryPreservesAliasAndConfigThroughCLI(t *t
 		})
 	}
 }
+
+func TestEnvironmentMissingAliasRecovery(t *testing.T) {
+	for _, verb := range []string{"default", "remove"} {
+		path := resilienceConfig(t, "")
+		options := Options{ConfigPath: path}
+		resilienceRequire(t, options, "env", "add", "other", "--url", "https://other.example.test")
+		for _, mode := range []string{"--preview", "--preview=false"} {
+			failure := profileRecoveryError(t, options, "env", verb, "absent", mode, "--json")
+			advice := failure.CorrectiveAction
+			if failure.Prerequisite == nil || failure.Prerequisite.Kind != "environment" || failure.Prerequisite.Resource != "absent" ||
+				strings.Contains(advice, "--env") || !strings.Contains(advice, commandhint.Command("--config", path, "env", "list")) || !strings.Contains(advice, "other") {
+				t.Fatalf("%s %s recovery = %+v", verb, mode, failure)
+			}
+			resilienceRequire(t, options, "env", verb, "other", mode)
+		}
+	}
+}

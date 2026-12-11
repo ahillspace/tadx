@@ -11,6 +11,7 @@ import (
 	"github.com/ahillspace/tadx/actions/env/profile"
 	envcli "github.com/ahillspace/tadx/internal/cli/env"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/errs"
 	tableaucache "github.com/ahillspace/tadx/internal/tableau/cache"
 )
 
@@ -180,6 +181,14 @@ func (s configProfileStore) Remove(_ context.Context, alias string) error {
 			return config.Config{}, err
 		}
 		invalid, quarantined := configuration.InvalidEnvironments[alias]
+		isDefault := configuration.DefaultEnvironment == alias
+		if isDefault && !quarantined {
+			return config.Config{}, &errs.Error{
+				Kind:             errs.KindOperation,
+				Summary:          fmt.Sprintf("environment %q is the default and cannot be removed", alias),
+				CorrectiveAction: "Select another valid default with tadx env default <alias> before removing this environment. Add an environment first if needed.",
+			}
+		}
 		credentialRef := environment.Auth.CredentialRef
 		if quarantined {
 			credentialRef = invalid.CredentialRef
@@ -187,10 +196,7 @@ func (s configProfileStore) Remove(_ context.Context, alias string) error {
 		if credentialRef != "" {
 			return config.Config{}, &storedPATProfileError{alias: alias, action: "removing it"}
 		}
-		if configuration.DefaultEnvironment == alias {
-			if !quarantined {
-				return config.Config{}, fmt.Errorf("environment %q is the default and cannot be removed", alias)
-			}
+		if isDefault {
 			configuration.DefaultEnvironment = ""
 		}
 		if err := configuration.RemoveEnvironment(alias); err != nil {
