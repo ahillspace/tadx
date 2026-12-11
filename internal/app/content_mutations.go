@@ -115,8 +115,7 @@ func (c *remoteContentCommands) UpdateFlow(ctx context.Context, input flowops.Up
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	adapter := &flowUpdateAdapter{flows: connection.flows, changes: connection.flowChanges}
-	return flowops.Update(ctx, adapter, adapter, input, preview)
+	return flowops.Update(ctx, connection.flows, flowUpdateAdapter{changes: connection.flowChanges}, input, preview)
 }
 
 func (c *remoteContentCommands) MoveProject(ctx context.Context, input projectops.MoveInput, preview bool) (projectops.MoveOutput, error) {
@@ -171,27 +170,12 @@ func (a datasourceMutationAdapter) UpdateDatasource(ctx context.Context, input d
 }
 
 type flowUpdateAdapter struct {
-	flows    *resourceflow.Adapter
-	changes  *resourceflow.MutationAdapter
-	resolved *flowops.Record
+	changes *resourceflow.MutationAdapter
 }
 
-func (a *flowUpdateAdapter) ResolveFlow(ctx context.Context, selector identity.Selector) (flowops.Record, error) {
-	item, err := a.flows.ResolveFlow(ctx, selector)
-	if err == nil {
-		a.resolved = &item
-	}
-	return item, err
-}
-
-func (a *flowUpdateAdapter) UpdateFlow(ctx context.Context, input flowops.UpdateRequest) (flowops.UpdateResult, error) {
+func (a flowUpdateAdapter) UpdateFlow(ctx context.Context, input flowops.UpdateRequest) (flowops.UpdateResult, error) {
 	result, err := a.changes.UpdateFlow(ctx, tableauflow.UpdateRequest{LUID: input.LUID, OwnerLUID: input.OwnerLUID})
-	output := flowops.UpdateResult{Status: result.Status, FlowLUID: result.FlowLUID, OwnerLUID: result.OwnerLUID, TableauRequestID: result.TableauRequestID}
-	if a.resolved != nil && a.resolved.LUID == result.FlowLUID {
-		output.FlowName = a.resolved.Name
-		output.ProjectLUID = a.resolved.ProjectLUID
-	}
-	return output, err
+	return flowops.UpdateResult{Status: result.Status, FlowLUID: result.FlowLUID, FlowName: result.FlowName, ProjectLUID: result.ProjectLUID, OwnerLUID: result.OwnerLUID, TableauRequestID: result.TableauRequestID}, err
 }
 
 type projectMoveAdapter struct {

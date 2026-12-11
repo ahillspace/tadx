@@ -9,7 +9,6 @@ import (
 	"io"
 	"testing"
 
-	"github.com/ahillspace/tadx/internal/identity"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
 	resourceflow "github.com/ahillspace/tadx/internal/resources/flow"
 	resourceproject "github.com/ahillspace/tadx/internal/resources/project"
@@ -29,8 +28,8 @@ var (
 	_ datasourceops.Mover          = datasourceMutationAdapter{}
 	_ datasourceops.UpdateResolver = datasourceMutationAdapter{}
 	_ datasourceops.Updater        = datasourceMutationAdapter{}
-	_ flowops.Resolver             = (*flowUpdateAdapter)(nil)
-	_ flowops.Updater              = (*flowUpdateAdapter)(nil)
+	_ flowops.Resolver             = (*resourceflow.Adapter)(nil)
+	_ flowops.Updater              = flowUpdateAdapter{}
 	_ projectops.MoveResolver      = projectMoveAdapter{}
 	_ projectops.Mover             = projectMoveAdapter{}
 )
@@ -81,26 +80,10 @@ func (c *contentMutationDatasourceClient) Update(context.Context, tableaudatasou
 	return c.result, nil
 }
 
-type contentMutationProjectPath struct{}
-
-func (contentMutationProjectPath) ResolveProjectPath(context.Context, string) (string, error) {
-	return "Operations", nil
-}
-
 type contentMutationFlowClient struct {
-	flow   tableauflow.Flow
 	result tableauflow.MutationResult
 }
 
-func (c *contentMutationFlowClient) List(context.Context, tableauflow.ListRequest) (tableauflow.Page, error) {
-	return tableauflow.Page{}, nil
-}
-func (c *contentMutationFlowClient) Get(context.Context, string) (tableauflow.Flow, error) {
-	return c.flow, nil
-}
-func (c *contentMutationFlowClient) Download(context.Context, string, io.Writer) (tableauflow.Download, error) {
-	return tableauflow.Download{}, nil
-}
 func (c *contentMutationFlowClient) Prepare(context.Context, tableauflow.PublishRequest) (tableauflow.PreparedPublish, error) {
 	return nil, nil
 }
@@ -160,20 +143,14 @@ func TestContentMutationAdaptersPreserveAuthoritativeResults(t *testing.T) {
 	}
 }
 
-func TestFlowUpdateAdapterEnrichesOnlyFromResolvedAuthoritativeFlow(t *testing.T) {
+func TestFlowUpdateAdapterPreservesReceipt(t *testing.T) {
 	owner := "owner-2"
 	client := &contentMutationFlowClient{
-		flow:   tableauflow.Flow{LUID: "flow-1", Name: "Daily Prep", ProjectLUID: "project-1", ProjectName: "Operations", OwnerLUID: "owner-1"},
-		result: tableauflow.MutationResult{Status: "succeeded", FlowLUID: "flow-1", OwnerLUID: owner, TableauRequestID: "request-flow"},
+		result: tableauflow.MutationResult{Status: "succeeded", FlowLUID: "flow-1", FlowName: "Daily Prep", ProjectLUID: "project-1", OwnerLUID: owner, TableauRequestID: "request-flow"},
 	}
-	flows := resourceflow.NewAdapter(client, contentMutationProjectPath{})
-	adapter := &flowUpdateAdapter{flows: flows, changes: resourceflow.NewMutationAdapter(client)}
-	resolved, err := adapter.ResolveFlow(context.Background(), identity.Selector{LUID: "flow-1"})
-	if err != nil || resolved.Name != "Daily Prep" {
-		t.Fatalf("resolved=%#v err=%v", resolved, err)
-	}
+	adapter := flowUpdateAdapter{changes: resourceflow.NewMutationAdapter(client)}
 	result, err := adapter.UpdateFlow(context.Background(), flowops.UpdateRequest{LUID: "flow-1", OwnerLUID: &owner})
-	if err != nil || result.FlowLUID != "flow-1" || result.FlowName != "Daily Prep" || result.ProjectLUID != "project-1" || result.OwnerLUID != owner || result.TableauRequestID != "request-flow" {
+	if err != nil || result.Status != "succeeded" || result.FlowLUID != "flow-1" || result.FlowName != "Daily Prep" || result.ProjectLUID != "project-1" || result.OwnerLUID != owner || result.TableauRequestID != "request-flow" {
 		t.Fatalf("result=%#v err=%v", result, err)
 	}
 }
