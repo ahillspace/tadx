@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { cacheLabel, Inventory, localStateLabel, projectPaths } from './inventory.js';
-import { isArtifactKind, localArtifactKey, remoteArtifactKey, type ArtifactKind, type SiteInventory } from './model.js';
+import { isArtifactKind, localArtifactKey, remoteArtifactKey, type ArtifactKind, type Project, type RemoteArtifact, type SiteInventory } from './model.js';
 import type { ActivityEntry } from './operations.js';
 
 const kinds: ArtifactKind[] = ['workbook', 'datasource', 'flow'];
@@ -15,9 +15,16 @@ export class ExplorerNode extends vscode.TreeItem {
   }
 }
 
+interface SiteTree {
+  filter: string;
+  children: Map<string | undefined, { project: Project; path: string; description?: string }[]>;
+  groups: Map<string, Map<ArtifactKind, RemoteArtifact[]>>;
+}
+
 export class InventoryTree implements vscode.TreeDataProvider<ExplorerNode>, vscode.Disposable {
   private readonly event = new vscode.EventEmitter<ExplorerNode | undefined>();
   readonly onDidChangeTreeData = this.event.event;
+  private readonly siteTrees = new WeakMap<SiteInventory, SiteTree>();
   constructor(private readonly inventory: Inventory, private readonly scope: 'sites' | 'workspaces') {}
   refresh(): void { this.event.fire(undefined); }
   dispose(): void { this.event.dispose(); }
@@ -32,7 +39,7 @@ export class InventoryTree implements vscode.TreeDataProvider<ExplorerNode>, vsc
       const error = this.inventory.errors.get(`site:${node.source}`);
       if (error) return [notice(error, 'warning')];
       if (!inventory) return [notice('Loading cached inventory...')];
-      const projects = this.projects(node.source, inventory);
+      const projects = this.projects(node.source, this.siteTree(inventory));
       const messages = inventory.warnings.slice(0, 3).map(warning => notice(warning, 'warning'));
       if (!projects.length) messages.push(notice(inventory.cache.status === 'uninitialized' ? 'Refresh Site Cache to load inventory.' : this.inventory.filter ? 'No artifacts match the filter.' : 'No cached artifacts.'));
       return [...messages, ...projects];
@@ -51,17 +58,18 @@ export class InventoryTree implements vscode.TreeDataProvider<ExplorerNode>, vsc
     }
     if (node.type === 'project') {
       const inventory = this.inventory.sites.get(node.source);
-      if (!inventory) return [];
-      const path = projectPaths(inventory.projects).get(node.projectId ?? '') ?? String(node.label);
-      return [...this.projects(node.source, inventory, node.projectId),
-        ...kinds.filter(kind => inventory.artifacts.some(item => item.projectId === node.projectId && item.kind === kind && this.matches(item.name, item.id, item.projectId, path)))
-          .map(kind => this.group(node.source!, kind, node.projectId))];
+      if (!inventory || node.projectId === undefined) return [];
+      const tree = this.siteTree(inventory);
+      const matches = tree.groups.get(node.projectId);
+      return [...this.projects(node.source, tree, node.projectId),
+        ...kinds.filter(kind => matches?.has(kind)).map(kind => this.group(node.source!, kind, node.projectId))];
     }
     if (node.type === 'kind') {
       if (this.scope === 'sites') {
         const inventory = this.inventory.sites.get(node.source);
-        const paths = projectPaths(inventory?.projects ?? []);
-        return (inventory?.artifacts ?? []).filter(item => item.kind === node.kind && item.projectId === node.projectId && this.matches(item.name, item.id, item.projectId, paths.get(item.projectId) ?? `Unknown project (${item.projectId || 'none'})`))
+        if (!inventory || node.projectId === undefined || !isArtifactKind(node.kind)) return [];
+        const matches = this.siteTree(inventory).groups.get(node.projectId)?.get(node.kind);
+        return (matches ?? [])
           .map(item => this.artifact(item.name, remoteArtifactKey(node.source!, item), item.kind, item.webpageUrl ? 'remoteArtifactWithUrl' : 'remoteArtifact', item.source?.stale ? 'Stale cache' : 'Cached', item.id));
       }
       return (this.inventory.locals.get(node.source)?.artifacts ?? []).filter(item => item.kind === node.kind && this.matches(item.name, item.id, item.path ?? ''))
@@ -94,13 +102,29 @@ export class InventoryTree implements vscode.TreeDataProvider<ExplorerNode>, vsc
       return node;
     });
   }
-  private projects(source: string, inventory: SiteInventory, parentId?: string): ExplorerNode[] {
+  private siteTree(inventory: SiteInventory): SiteTree {
+    const cached = this.siteTrees.get(inventory);
+    if (cached?.filter === this.inventory.filter) return cached;
+
+    const groups: SiteTree['groups'] = new Map();
     const projects = new Map(inventory.projects.map(project => [project.id, project]));
     const paths = projectPaths(inventory.projects);
     for (const artifact of inventory.artifacts) {
-      if (!projects.has(artifact.projectId)) projects.set(artifact.projectId, {
-        id: artifact.projectId, name: `Unknown project (${artifact.projectId || 'none'})`, parentId: '',
-      });
+      const { projectId, kind } = artifact;
+      let project = projects.get(projectId);
+      if (!project) {
+        project = { id: projectId, name: `Unknown project (${projectId || 'none'})`, parentId: '' };
+        projects.set(projectId, project);
+      }
+      if (!this.matches(artifact.name, artifact.id, projectId, artifact.projectPath ?? '', paths.get(projectId) ?? project.name)) continue;
+      let byKind = groups.get(projectId);
+      if (!byKind) {
+        byKind = new Map();
+        groups.set(projectId, byKind);
+      }
+      const rows = byKind.get(kind);
+      if (rows) rows.push(artifact);
+      else byKind.set(kind, [artifact]);
     }
     const parents = new Map<string, string | undefined>();
     for (const project of projects.values()) parents.set(project.id, project.parentId && projects.has(project.parentId) ? project.parentId : undefined);
@@ -116,16 +140,9 @@ export class InventoryTree implements vscode.TreeDataProvider<ExplorerNode>, vsc
       }
       for (const item of chain) resolved.add(item);
     }
-    const visible = new Set<string>();
+    const visible = new Set(groups.keys());
     for (const project of projects.values()) {
       if (this.matches(project.name, project.id, paths.get(project.id) ?? project.name)) visible.add(project.id);
-    }
-    const artifactProjects = new Set<string>();
-    for (const artifact of inventory.artifacts) {
-      if (this.matches(artifact.name, artifact.id, artifact.projectId, paths.get(artifact.projectId) ?? projects.get(artifact.projectId)?.name ?? '')) {
-        visible.add(artifact.projectId);
-        artifactProjects.add(artifact.projectId);
-      }
     }
     for (const id of visible) {
       let parent = parents.get(id);
@@ -134,16 +151,32 @@ export class InventoryTree implements vscode.TreeDataProvider<ExplorerNode>, vsc
         parent = parents.get(parent);
       }
     }
-    const branchProjects = new Set([...parents].filter(([id]) => visible.has(id)).map(([, parent]) => parent));
-    return [...projects.values()].filter(project => parents.get(project.id) === parentId && visible.has(project.id)).map(project => {
-      const node = new ExplorerNode(project.name, 'project', source, undefined, undefined, project.id);
+    const children: SiteTree['children'] = new Map();
+    for (const project of projects.values()) {
+      if (!visible.has(project.id)) continue;
+      const parent = parents.get(project.id);
       const path = paths.get(project.id) ?? project.name;
+      let description: string | undefined;
+      if (project.parentId && parent === undefined) description = projects.has(project.parentId) ? 'Cyclic hierarchy' : 'Parent unavailable';
+      const child = { project, path, description };
+      const siblings = children.get(parent);
+      if (siblings) siblings.push(child);
+      else children.set(parent, [child]);
+    }
+    for (const siblings of children.values()) siblings.sort((a, b) => a.project.name.localeCompare(b.project.name));
+    const tree = { filter: this.inventory.filter, children, groups };
+    this.siteTrees.set(inventory, tree);
+    return tree;
+  }
+  private projects(source: string, tree: SiteTree, parentId?: string): ExplorerNode[] {
+    return (tree.children.get(parentId) ?? []).map(({ project, path, description }) => {
+      const node = new ExplorerNode(project.name, 'project', source, undefined, undefined, project.id);
       node.iconPath = new vscode.ThemeIcon('folder');
       node.tooltip = `${path}\nProject ID: ${project.id || 'not reported'}`;
-      if (project.parentId && parents.get(project.id) === undefined) node.description = projects.has(project.parentId) ? 'Cyclic hierarchy' : 'Parent unavailable';
-      if (!branchProjects.has(project.id) && !artifactProjects.has(project.id)) node.collapsibleState = vscode.TreeItemCollapsibleState.None;
+      node.description = description;
+      if (!tree.children.has(project.id) && !tree.groups.has(project.id)) node.collapsibleState = vscode.TreeItemCollapsibleState.None;
       return node;
-    }).sort((a, b) => String(a.label).localeCompare(String(b.label)));
+    });
   }
   private group(source: string, kind: string, projectId?: string): ExplorerNode {
     const label = isArtifactKind(kind) ? labels[kind] : kind === 'pulse-definition' ? 'Pulse definitions' : kind === 'lineage' ? 'Lineage' : kind;
