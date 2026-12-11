@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	// StateClean means the canonical payload matches its pulled baseline.
+	// StateClean means all tracked payloads match their pulled baselines.
 	StateClean = "clean"
-	// StateDirty means the canonical payload differs from its pulled baseline.
+	// StateDirty means at least one tracked payload differs from its pulled baseline.
 	StateDirty = "dirty"
-	// StateMissing means the managed canonical payload is missing.
+	// StateMissing means a tracked payload is absent and no edits were detected.
 	StateMissing = "missing"
 	// StateInvalid means metadata or containment validation failed.
 	StateInvalid = "invalid"
@@ -588,27 +588,29 @@ func inspectArtifactState(ctx context.Context, workspace string, item Item, snap
 			current, err = fingerprintFile(ctx, canonical)
 		}
 	}
-	if errors.Is(err, os.ErrNotExist) {
-		item.State = StateMissing
-		return item, nil
-	}
-	if err != nil {
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
 		return Item{}, err
 	}
 	item.CurrentFingerprint = current
-	item.State = StateClean
-	if current != item.BaselineFingerprint {
-		item.State = StateDirty
-	}
+	dirty := !missing && current != item.BaselineFingerprint
 	if item.bundleBaseline != "" {
 		bundle, err := readPulseBundleFile(filepath.Join(directory, "bundle.json"))
 		if errors.Is(err, os.ErrNotExist) {
-			item.State = StateMissing
+			missing = true
 		} else if err != nil {
 			return Item{}, err
 		} else if fingerprint(bundle) != item.bundleBaseline {
-			item.State = StateDirty
+			dirty = true
 		}
+	}
+	switch {
+	case dirty:
+		item.State = StateDirty
+	case missing:
+		item.State = StateMissing
+	default:
+		item.State = StateClean
 	}
 	return item, nil
 }

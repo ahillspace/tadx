@@ -119,7 +119,9 @@ func (a *Service) planDeleteArtifact(ctx context.Context, input DeleteArtifactIn
 		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Review the exact managed artifact selector, then retry.")
 		return DeleteArtifactPlan{}, &errs.Error{ID: "workspace.artifact.delete.resolve", Kind: errs.KindOperation, Operation: "workspace.artifact.delete", Resource: input.LUID, Summary: "Artifact deletion target resolution failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction}
 	}
-	if artifact.Kind == "" || artifact.LUID == "" || artifact.Path == "" || artifact.TreeFingerprint == "" || (artifact.State != "missing" && artifact.CurrentFingerprint == "") {
+	// A changed Pulse bundle is dirty even when its canonical definition is missing.
+	canonicalOptional := artifact.State == "missing" || (artifact.Kind == "pulse-definition" && artifact.State == "dirty")
+	if artifact.Kind == "" || artifact.LUID == "" || artifact.Path == "" || artifact.TreeFingerprint == "" || (!canonicalOptional && artifact.CurrentFingerprint == "") {
 		return DeleteArtifactPlan{}, deleteArtifactRuntimeError("artifact deletion target has incomplete authoritative identity")
 	}
 	return DeleteArtifactPlan{Mode: "preview", Operation: "workspace.artifact.delete", Workspace: input.Workspace, Artifact: artifact, Dirty: artifact.State == "dirty", Force: input.Force}, nil
@@ -128,7 +130,7 @@ func (a *Service) planDeleteArtifact(ctx context.Context, input DeleteArtifactIn
 // Apply performs only an internally produced exact plan.
 func (a *Service) applyDeleteArtifact(ctx context.Context, plan DeleteArtifactPlan) (DeleteArtifactResult, error) {
 	if plan.Dirty && !plan.Force {
-		return DeleteArtifactResult{}, &errs.Error{ID: "workspace.artifact.delete.dirty", Kind: errs.KindOperation, Operation: "workspace.artifact.delete", Resource: plan.Artifact.LUID, Summary: "Dirty artifact deletion requires explicit force.", Cause: errors.New("the canonical payload differs from its pulled baseline"), Retryable: errs.Bool(false), CorrectiveAction: "Review local changes, then add --force only when deletion is intended."}
+		return DeleteArtifactResult{}, &errs.Error{ID: "workspace.artifact.delete.dirty", Kind: errs.KindOperation, Operation: "workspace.artifact.delete", Resource: plan.Artifact.LUID, Summary: "Dirty artifact deletion requires explicit force.", Cause: errors.New("a managed artifact file differs from its pulled baseline"), Retryable: errs.Bool(false), CorrectiveAction: "Review local changes, then add --force only when deletion is intended."}
 	}
 	deleted, err := a.ArtifactStore.DeleteArtifact(ctx, ArtifactDeleteRequest{Workspace: plan.Workspace, Expected: plan.Artifact})
 	if err != nil {
@@ -144,8 +146,12 @@ func (a *Service) DeleteArtifact(ctx context.Context, input DeleteArtifactInput,
 	if err != nil {
 		return DeleteArtifactOutput{}, err
 	}
-	output := DeleteArtifactOutput{Plan: plan, Help: []string{"Run without --preview to delete this exact artifact."}}
+	output := DeleteArtifactOutput{Plan: plan}
 	if preview {
+		output.Help = []string{"Run without --preview to delete this exact artifact."}
+		if plan.Dirty && !plan.Force {
+			output.Help = []string{"Review local changes, then run without --preview and add --force only if you intend to discard them."}
+		}
 		return output, nil
 	}
 	output.Plan.Mode = "execute"
