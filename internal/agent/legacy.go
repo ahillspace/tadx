@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 
 	"github.com/ahillspace/tadx/internal/lock"
 )
@@ -38,7 +39,7 @@ var legacyFingerprints = map[string][]string{
 	},
 }
 
-func legacyPlans(ctx context.Context, root *os.Root) ([]*packagePlan, error) {
+func legacyPlans(ctx context.Context, root *os.Root, digests bundleDigests) ([]*packagePlan, error) {
 	if err := checkParents(root, legacyCodexBase); err != nil {
 		return nil, err
 	}
@@ -61,15 +62,9 @@ func legacyPlans(ctx context.Context, root *os.Root) ([]*packagePlan, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cannot inspect legacy %s: %s", name, err)
 		}
-		files, err := readBundle(name)
+		status, err := digests.removalStatus(name, before, slices.Contains(legacyFingerprints[name], before))
 		if err != nil {
 			return nil, err
-		}
-		status := "divergent"
-		if before == "" {
-			status = "absent"
-		} else if knownLegacy(name, before, bundleFingerprint(files)) {
-			status = "remove"
 		}
 		plans = append(plans, &packagePlan{
 			skill:  Skill{Name: name, Status: status, Path: location, SHA256: before},
@@ -77,18 +72,6 @@ func legacyPlans(ctx context.Context, root *os.Root) ([]*packagePlan, error) {
 		})
 	}
 	return plans, nil
-}
-
-func knownLegacy(name, digest, current string) bool {
-	if digest == current {
-		return true
-	}
-	for _, known := range legacyFingerprints[name] {
-		if digest == known {
-			return true
-		}
-	}
-	return false
 }
 
 func legacyOwnershipUnchanged(root *os.Root, plans []*packagePlan) error {
@@ -110,12 +93,15 @@ func legacyOwnershipUnchanged(root *os.Root, plans []*packagePlan) error {
 // Lock the canonical root and, for Codex migration, the old installer's root.
 // Skip absent roots on uninstall so removing legacy-only packages creates no
 // canonical skills directory. All instances acquire locks in the same order.
-func lockPackages(root *os.Root, base string, includeLegacy bool) (func(), error) {
+// Only clean abandoned stages if we locked the canonical directory. A missing
+// directory can appear with a new install in progress after the lookup.
+func lockPackagesAndCleanStages(root *os.Root, base string, includeLegacy bool) (func(), []string, error) {
 	bases := []string{base}
 	if includeLegacy {
 		bases = append(bases, legacyCodexBase)
 	}
 	var locks []*lock.Handle
+	baseLocked := false
 	unlock := func() {
 		for index := len(locks) - 1; index >= 0; index-- {
 			_ = locks[index].Release()
@@ -124,28 +110,34 @@ func lockPackages(root *os.Root, base string, includeLegacy bool) (func(), error
 	for _, directory := range bases {
 		if err := checkParents(root, directory); err != nil {
 			unlock()
-			return nil, err
+			return nil, nil, err
 		}
 		if _, err := root.Lstat(directory); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
 			unlock()
-			return nil, errors.New("cannot inspect the skill lock directory")
+			return nil, nil, errors.New("cannot inspect the skill lock directory")
 		}
 		// The operating system releases an advisory lock when its holder exits,
 		// so a lock file left by an interrupted install never blocks later ones.
 		held, err := lock.TryAcquireIn(root, path.Join(directory, ".tadx-install.lock"))
 		if errors.Is(err, lock.ErrLocked) {
 			unlock()
-			return nil, errors.New("cannot acquire the skill installation lock; another TADX Guidance install or uninstall is running; retry after it finishes")
+			return nil, nil, errors.New("cannot acquire the skill installation lock; another TADX Guidance install or uninstall is running; retry after it finishes")
 		}
 		if err != nil {
 			unlock()
-			return nil, errors.New("cannot acquire the skill installation lock; " + directory + "/.tadx-install.lock must be a regular file the current user can open")
+			return nil, nil, errors.New("cannot acquire the skill installation lock; " + directory + "/.tadx-install.lock must be a regular file the current user can open")
 		}
 		locks = append(locks, held)
+		if directory == base {
+			baseLocked = true
+		}
 	}
-	return unlock, nil
+	if baseLocked {
+		return unlock, removeAbandonedStages(root, base), nil
+	}
+	return unlock, nil, nil
 }
 
 // Keep removed packages outside skill discovery even if cleanup fails.

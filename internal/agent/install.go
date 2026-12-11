@@ -53,6 +53,29 @@ type packagePlan struct {
 	hidden    bool
 }
 
+// Share current bundle fingerprints across both roots in a single operation.
+type bundleDigests map[string]string
+
+func (digests bundleDigests) removalStatus(name, before string, known bool) (string, error) {
+	if before == "" {
+		return "absent", nil
+	}
+	if known {
+		return "remove", nil
+	}
+	if _, ok := digests[name]; !ok {
+		files, err := readBundle(name)
+		if err != nil {
+			return "", err
+		}
+		digests[name] = bundleFingerprint(files)
+	}
+	if before == digests[name] {
+		return "remove", nil
+	}
+	return "divergent", nil
+}
+
 // Uninstall removes bundled packages from one supported agent target.
 // Edited TADX-owned packages move to recoverable backups without requiring force.
 func (in Installer) Uninstall(ctx context.Context, target string, preview, force bool) (Result, error) {
@@ -80,13 +103,10 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 		return Result{}, err
 	}
 	var plans []*packagePlan
+	digests := bundleDigests{}
 	result := Result{Status: "unchanged"}
 	for _, name := range []string{"tadx", "tadx-pulse"} {
 		if err := ctx.Err(); err != nil {
-			return Result{}, err
-		}
-		files, err := readBundle(name)
-		if err != nil {
 			return Result{}, err
 		}
 		destination := path.Join(base, name)
@@ -94,16 +114,14 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 		if err != nil {
 			return Result{}, fmt.Errorf("cannot inspect %s: %s", name, err)
 		}
-		status := "remove"
-		if before == "" {
-			status = "absent"
-		} else if before != bundleFingerprint(files) && before != receipt.Packages[name] {
-			status = "divergent"
+		status, err := digests.removalStatus(name, before, before == receipt.Packages[name])
+		if err != nil {
+			return Result{}, err
 		}
 		plans = append(plans, &packagePlan{skill: Skill{Name: name, Status: status, Path: destination, SHA256: before}, before: before})
 	}
 	if target == "codex" {
-		legacy, err := legacyPlans(ctx, root)
+		legacy, err := legacyPlans(ctx, root, digests)
 		if err != nil {
 			return Result{}, err
 		}
@@ -122,6 +140,12 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 	for _, plan := range plans {
 		changed = changed || plan.before != ""
 	}
+	unlock, warnings, err := lockPackagesAndCleanStages(root, base, changed && target == "codex")
+	if err != nil {
+		return Result{}, err
+	}
+	defer unlock()
+	result.Warnings = warnings
 	if !changed {
 		for _, plan := range plans {
 			if !plan.hidden {
@@ -130,12 +154,6 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 		}
 		return result, nil
 	}
-	unlock, err := lockPackages(root, base, target == "codex")
-	if err != nil {
-		return Result{}, err
-	}
-	defer unlock()
-	result.Warnings = append(result.Warnings, removeAbandonedStages(root, base)...)
 	if err := legacyOwnershipUnchanged(root, plans); err != nil {
 		return Result{}, err
 	}
@@ -177,6 +195,7 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 		plan.stage = stage
 		current, err := fingerprint(root, stage)
 		if err != nil || current != plan.before {
+			plan.skill.SHA256 = current
 			return rollback(errors.New("installed skill changed before removal; previous package restored"))
 		}
 	}
@@ -242,6 +261,7 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 		return Result{}, err
 	}
 	var plans []*packagePlan
+	digests := bundleDigests{}
 	for _, name := range []string{"tadx", "tadx-pulse"} {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -257,6 +277,7 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 			return Result{Status: "failed", Skills: []Skill{failed}}, fmt.Errorf("cannot inspect %s: %s", name, err)
 		}
 		digest := bundleFingerprint(files)
+		digests[name] = digest
 		status := "install"
 		if before == digest {
 			status = "unchanged"
@@ -269,7 +290,7 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 		plans = append(plans, &packagePlan{skill: Skill{Name: name, Status: status, Path: destination, SHA256: digest, Files: len(files)}, files: files, before: before})
 	}
 	if migrateLegacy {
-		legacy, err := legacyPlans(ctx, root)
+		legacy, err := legacyPlans(ctx, root, digests)
 		if err != nil {
 			return Result{}, err
 		}
@@ -295,12 +316,12 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 	if err := checkParents(root, base); err != nil {
 		return Result{}, err
 	}
-	unlock, err := lockPackages(root, base, migrateLegacy)
+	unlock, warnings, err := lockPackagesAndCleanStages(root, base, migrateLegacy)
 	if err != nil {
 		return Result{}, err
 	}
 	defer unlock()
-	result.Warnings = append(result.Warnings, removeAbandonedStages(root, base)...)
+	result.Warnings = warnings
 	if err := legacyOwnershipUnchanged(root, plans); err != nil {
 		return Result{}, err
 	}
@@ -421,14 +442,8 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 			plan.skill.Backup = plan.backup
 		}
 	}
-	packages := map[string]string{}
-	for _, plan := range plans {
-		if !plan.remove {
-			packages[plan.skill.Name] = plan.skill.SHA256
-		}
-	}
-	if !maps.Equal(receipt.Packages, packages) {
-		if err := in.writeReceipt(root, base, packages); err != nil {
+	if !maps.Equal(receipt.Packages, digests) {
+		if err := in.writeReceipt(root, base, digests); err != nil {
 			return rollback(err)
 		}
 	}
