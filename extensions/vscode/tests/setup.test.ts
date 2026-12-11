@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -416,3 +416,24 @@ function processAlive(pid: number): boolean {
     throw error;
   }
 }
+
+test('POSIX setup inspection skips non-executable PATH entries like the CLI client', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tadx-extension-path-'));
+  const previous = process.env.PATH;
+  try {
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    await writeFile(join(root, 'tadx'), 'not executable', { mode: 0o600 });
+    await writeFile(join(bin, 'tadx'), `#!/bin/sh\necho '{"version":"2.0.0"}'\n`, { mode: 0o700 });
+    process.env.PATH = `${root}:${bin}`;
+    const service = new SetupService({ extensionPath: root, home: root, environment: { PATH: process.env.PATH } });
+    const { version } = await new TadxClient('tadx').version();
+    assert.equal(version, '2.0.0');
+    assert.deepEqual(await service.inspect('tadx'), { executablePath: await realpath(join(bin, 'tadx')), version, managed: false });
+    await assert.rejects(service.inspect(join(root, 'tadx')), /could not start/);
+  } finally {
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});

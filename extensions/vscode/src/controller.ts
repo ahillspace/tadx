@@ -153,7 +153,11 @@ export class Controller implements vscode.Disposable {
       const installed = await this.setup.inspect(this.client.executable);
       const report = this.getCompatibility();
       detail = `TADX ${installed.version} at ${installed.executablePath}. ${installed.managed ? 'Shared user installation.' : 'Custom installation; updates remain with its owner.'}`;
-      if (report?.issues.length) detail += ` Limited support: ${report.issues.join('; ')}.`;
+      if (report?.version === installed.version) {
+        detail += ` Last compatibility check: ${report.issues.length ? report.issues.join('; ') : 'all required commands available'}.`;
+      } else {
+        detail += ' Compatibility unverified for this version. Run TADX: Reload Inventory.';
+      }
     } catch (error) { detail = message(error); }
     const host = vscode.env.remoteName ? `Remote workspace host (${vscode.env.remoteName})` : 'Local workspace host';
     const choice = await vscode.window.showQuickPick([

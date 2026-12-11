@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { access, lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { MaintenanceError } from './cli.js';
@@ -347,12 +347,20 @@ export class SetupService {
 
   private async findExecutable(value: string): Promise<string> {
     if (!value.trim() || value.includes('\0')) throw new SetupError('Choose a TADX executable.');
-    const candidates = isAbsolute(value) || value.includes('/') || value.includes('\\') ? [resolve(value)]
+    const explicit = isAbsolute(value) || value.includes('/') || value.includes('\\');
+    const searchPosixPath = !explicit && process.platform !== 'win32';
+    const candidates = explicit ? [resolve(value)]
       : (Object.entries(this.environment).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '').split(delimiter)
         .filter(directory => isAbsolute(directory)).map(directory => join(directory, process.platform === 'win32' && !value.toLowerCase().endsWith('.exe') ? `${value}.exe` : value));
     for (const candidate of candidates) {
-      try { if ((await lstat(await realpath(candidate))).isFile()) return candidate; }
-      catch (error) { if (!missing(error)) throw error; }
+      try {
+        if (!(await lstat(await realpath(candidate))).isFile()) continue;
+        if (searchPosixPath) await access(candidate, constants.X_OK);
+        return candidate;
+      } catch (error) {
+        if (searchPosixPath && error instanceof Error && 'code' in error && error.code === 'EACCES') continue;
+        if (!missing(error)) throw error;
+      }
     }
     throw new SetupError('TADX was not found on this workspace host. Install it or choose an existing executable.');
   }
