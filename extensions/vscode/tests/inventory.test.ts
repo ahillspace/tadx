@@ -136,7 +136,8 @@ test('duplicate site loads share one request and source switching preserves expl
   await Promise.all([first, second]);
   assert.equal(inventory.selectedSite, 'review');
   assert.equal(inventory.sites.has('review'), true);
-  await assert.rejects(inventory.selectSite('missing'), /no longer configured/);
+  assert.throws(() => inventory.selectSite('missing'), /no longer configured/);
+  assert.throws(() => inventory.selectWorkspace('missing'), /no longer registered/);
 });
 
 test('project hierarchy names cycles and unknown parents instead of hiding them', () => {

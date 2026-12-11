@@ -93,17 +93,17 @@ export class Inventory {
     this.changed();
   }
 
-  async selectSite(alias: string): Promise<void> {
+  selectSite(alias: string): Promise<void> {
     if (!this.environments.some(item => item.alias === alias)) throw new Error('The selected environment is no longer configured. Reload the inventory.');
     this.selectedSite = alias;
     this.changed();
-    await this.loadSite(alias);
+    return this.loadSite(alias);
   }
-  async selectWorkspace(name: string): Promise<void> {
+  selectWorkspace(name: string): Promise<void> {
     if (!this.workspaces.some(item => item.name === name)) throw new Error('The selected workspace is no longer registered. Reload the inventory.');
     this.selectedWorkspace = name;
     this.changed();
-    await this.loadWorkspace(name);
+    return this.loadWorkspace(name);
   }
   loadSite(alias: string, reload = false): Promise<void> {
     const key = `site:${alias}`;

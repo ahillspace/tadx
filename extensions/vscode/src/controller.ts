@@ -229,16 +229,15 @@ export class Controller implements vscode.Disposable {
     if (failure !== undefined) throw new Error(`${failure} Run Reload Inventory and try again.`);
   }
   private async openBulkActions(kind: 'sites' | 'workspaces', source?: string): Promise<void> {
-    await this.ready;
     this.requireDiscovery(kind);
     source ??= kind === 'sites'
       ? this.inventory.selectedSite ?? this.inventory.environments[0]?.alias
       : this.inventory.selectedWorkspace ?? this.inventory.workspaces[0]?.name;
-    if (source) {
-      if (kind === 'sites') await this.inventory.selectSite(source);
-      else await this.inventory.selectWorkspace(source);
-    }
+    // Selection validates synchronously. A late read can populate rows but must never navigate.
+    let loading: Promise<void> | undefined;
+    if (source) loading = kind === 'sites' ? this.inventory.selectSite(source) : this.inventory.selectWorkspace(source);
     this.panels.showInventory(kind, source);
+    await loading;
   }
   private selection(key: string): ArtifactSelection {
     const selection = this.inventory.selection(key);
