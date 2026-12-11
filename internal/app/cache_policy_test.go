@@ -29,15 +29,15 @@ func TestCacheRefreshSavedPrerequisites(t *testing.T) {
 		prerequisites        []string
 		collections          []string
 	}{
-		{"default", "", "refreshed", 200, false, []string{"admin.group.list", "admin.permission.inspect", "admin.user.list"}, []string{"datasources", "flows", "groups", "permissions", "projects", "users", "views", "workbooks"}},
+		{"default", "", "refreshed", 200, false, []string{"admin.group.list", "admin.user.list"}, []string{"datasources", "flows", "groups", "projects", "users", "views", "workbooks"}},
 		{"permission dependency closure", "permissions", "refreshed", 200, false, []string{"admin.permission.inspect"}, []string{"permissions", "projects", "workbooks"}},
 		{"users and groups", "users,groups", "refreshed", 200, false, []string{"admin.group.list", "admin.user.list"}, []string{"groups", "users"}},
 		{"content dependency closure", "views", "refreshed", 200, false, nil, []string{"projects", "views", "workbooks"}},
-		{"default empty workbooks", "", "refreshed", 200, true, []string{"admin.group.list", "admin.permission.inspect", "admin.user.list"}, []string{"datasources", "flows", "groups", "projects", "users", "views", "workbooks"}},
+		{"default empty workbooks", "", "refreshed", 200, true, []string{"admin.group.list", "admin.user.list"}, []string{"datasources", "flows", "groups", "projects", "users", "views", "workbooks"}},
 		{"explicit empty workbooks", "permissions", "refreshed", 200, true, []string{"admin.permission.inspect"}, []string{"projects", "workbooks"}},
-		{"default partial permissions", "", "partial", 403, false, []string{"admin.group.list", "admin.permission.inspect", "admin.user.list"}, []string{"datasources", "flows", "groups", "permissions", "projects", "users", "views", "workbooks"}},
+		{"all scopes partial permissions", "users,groups,projects,workbooks,datasources,flows,views,permissions", "partial", 403, false, []string{"admin.group.list", "admin.permission.inspect", "admin.user.list"}, []string{"datasources", "flows", "groups", "permissions", "projects", "users", "views", "workbooks"}},
 		{"explicit partial permissions", "permissions", "partial", 403, false, []string{"admin.permission.inspect"}, []string{"permissions", "projects", "workbooks"}},
-		{"default fatal permissions", "", "", 401, false, []string{"admin.group.list", "admin.permission.inspect", "admin.user.list"}, []string{"datasources", "flows", "groups", "permissions", "projects", "users", "views", "workbooks"}},
+		{"all scopes fatal permissions", "users,groups,projects,workbooks,datasources,flows,views,permissions", "", 401, false, []string{"admin.group.list", "admin.permission.inspect", "admin.user.list"}, []string{"datasources", "flows", "groups", "permissions", "projects", "users", "views", "workbooks"}},
 		{"explicit fatal permissions", "permissions", "", 401, false, []string{"admin.permission.inspect"}, []string{"permissions", "projects", "workbooks"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -77,7 +77,11 @@ func TestCacheRefreshSavedPrerequisites(t *testing.T) {
 			defer server.Close()
 			options := cachePolicyOptions(t, server.URL)
 			options.HTTPClient = server.Client()
-			options.managedPolicy = cacheFixturePolicy()
+			policy := cacheFixturePolicy()
+			if test.scopes == "" {
+				delete(policy.allowed, "admin.permission.inspect")
+			}
+			options.managedPolicy = policy
 			t.Setenv("TADX_DEV_PAT_NAME", "fixture-name")
 			t.Setenv("TADX_DEV_PAT_SECRET", "fixture-secret")
 			args := []string{"cache", "refresh", "--environment", "dev", "--json"}
@@ -132,7 +136,6 @@ func TestCacheRefreshPolicyErrorOrdering(t *testing.T) {
 	}{
 		{"default invalid environment", "missing", "", "cache.refresh.setup", false, []string{"admin.group.list", "admin.user.list", "cache.refresh"}},
 		{"explicit invalid environment", "missing", "permissions", "policy.denied", false, []string{"cache.refresh"}},
-		{"default valid environment", "dev", "", "cache.refresh.failed", false, []string{"admin.group.list", "admin.user.list", "cache.refresh"}},
 		{"explicit valid environment", "dev", "permissions", "policy.denied", false, []string{"cache.refresh"}},
 		{"invalid scopes before environment", "missing", "unknown", "cache.refresh.usage", false, nil},
 		{"duplicate scopes before environment", "missing", "users,users", "cache.refresh.usage", false, nil},

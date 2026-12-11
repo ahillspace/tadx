@@ -165,7 +165,7 @@ const (
 	maxReceiptRunes = 512
 )
 
-var supportedScopes = []string{"users", "groups", "projects", "workbooks", "datasources", "flows", "views", "permissions"}
+var supportedScopes = append(value.DefaultCacheScopes(), "permissions")
 
 // RefreshHydrator persists one complete cache generation internally and returns only its receipt.
 type RefreshHydrator interface {
@@ -228,7 +228,7 @@ func Refresh(ctx context.Context, hydrator RefreshHydrator, input RefreshInput) 
 
 func normalizeScopes(values []string) ([]string, []string, error) {
 	if len(values) == 0 {
-		return slices.Clone(supportedScopes), []string{}, nil
+		return value.DefaultCacheScopes(), []string{}, nil
 	}
 	selected := make(map[string]bool, len(values))
 	for _, value := range values {

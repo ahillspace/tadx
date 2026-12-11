@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ahillspace/tadx/internal/tableau/cache/tabxml"
+	"github.com/ahillspace/tadx/internal/value"
 )
 
 const (
@@ -499,10 +500,10 @@ func pageCount(total, size int) int {
 func PlanScopes(input []Scope) (ScopePlan, error) {
 	requestedSet := make(map[Scope]struct{})
 	if len(input) == 0 {
-		for _, scope := range canonicalScopes {
-			if scope != ScopePermissions {
-				input = append(input, scope)
-			}
+		defaults := value.DefaultCacheScopes()
+		input = make([]Scope, len(defaults))
+		for i, scope := range defaults {
+			input[i] = Scope(scope)
 		}
 	}
 	for _, scope := range input {
