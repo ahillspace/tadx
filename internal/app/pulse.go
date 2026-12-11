@@ -377,7 +377,7 @@ func (c *pulseCommands) ForkPulseMetric(ctx context.Context, input pulsemetric.F
 		return pulsemetric.ForkOutput{}, remoteSetupError("pulse.metric.fork", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site, input.SiteLUID = connection.environment.Alias, connection.environment.SiteContentURL, connection.siteLUID
-	adapter := &pulseMetricMutationAdapter{pulseMetricGetAdapter: &pulseMetricGetAdapter{client: connection.client}, schema: connection.schema}
+	adapter := &pulseMetricMutationAdapter{client: connection.client, schema: connection.schema}
 	return pulsemetric.Fork(ctx, adapter, adapter, adapter, input, preview)
 }
 
@@ -762,8 +762,17 @@ func (a *pulseMetricGetAdapter) GetMetric(ctx context.Context, luid string) (pul
 }
 
 type pulseMetricMutationAdapter struct {
-	*pulseMetricGetAdapter
+	client *tableaupulse.Client
 	schema *resourcedatasource.SchemaAdapter
+}
+
+func (a *pulseMetricMutationAdapter) GetMetric(ctx context.Context, luid string) (pulsemetric.Metric, error) {
+	item, err := a.client.GetMetric(ctx, luid)
+	if err != nil {
+		return pulsemetric.Metric{}, err
+	}
+	// Fork takes its own copy before editing the specification.
+	return pulsemetric.Metric{LUID: item.LUID, DefinitionLUID: item.DefinitionLUID, SiteLUID: item.SiteLUID, Specification: item.Specification}, nil
 }
 
 func (a *pulseMetricMutationAdapter) ResolveFilterFields(ctx context.Context, datasource string, selectors []string) ([]string, error) {

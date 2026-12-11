@@ -29,13 +29,14 @@ func TestPulseForkGranularityThroughCLI(t *testing.T) {
 		{name: "week below monthly minimum", args: []string{"--period", "THIS_WEEK"}, wantError: "GRANULARITY_BY_WEEK"},
 		{name: "rolling days below monthly minimum", args: []string{"--period", "LAST_30_DAYS"}, wantError: "GRANULARITY_BY_DAY"},
 		{name: "custom days below monthly minimum", args: []string{"--period", "CUSTOM_N_DAYS", "--days", "30"}, wantError: "GRANULARITY_BY_DAY"},
-		{name: "allowed month", args: []string{"--period", "MONTH_TO_DATE"}},
+		{name: "allowed month", args: []string{"--period", "LAST_MONTH"}},
+		{name: "same month", args: []string{"--period", "MONTH_TO_DATE"}, wantError: "does not change"},
 		{name: "allowed year", args: []string{"--period", "LAST_YEAR"}},
 		{name: "allowed rolling days", args: []string{"--period", "LAST_30_DAYS"}, allowed: []string{"GRANULARITY_BY_DAY"}},
 		{name: "allowed inherited month", args: []string{"--filter", "Region=West"}, inherited: "GRANULARITY_BY_MONTH"},
 		{name: "disallowed inherited day", args: []string{"--filter", "Region=West"}, inherited: "GRANULARITY_BY_DAY", wantError: "GRANULARITY_BY_DAY"},
 		{name: "missing allowed granularities", args: []string{"--period", "MONTH_TO_DATE"}, allowed: []string{}, wantError: "allowed granularities"},
-		{name: "changed definition", args: []string{"--period", "MONTH_TO_DATE"}, changed: []string{"GRANULARITY_BY_YEAR"}, wantError: "GRANULARITY_BY_MONTH"},
+		{name: "changed definition", args: []string{"--period", "LAST_MONTH"}, changed: []string{"GRANULARITY_BY_YEAR"}, wantError: "GRANULARITY_BY_MONTH"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			allowed := test.allowed

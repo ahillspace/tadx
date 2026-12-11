@@ -15,6 +15,7 @@ import (
 	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/pulsecontract"
+	"github.com/ahillspace/tadx/internal/value"
 )
 
 type ForkReader interface {
@@ -44,8 +45,8 @@ func Fork(ctx context.Context, reader ForkReader, creator ForkCreator, reconcile
 	if err != nil {
 		return ForkOutput{}, err
 	}
-	if current.Fingerprint != plan.Fingerprint {
-		return ForkOutput{}, forkFail("pulse.metric.fork.changed", errs.KindOperation, input, "The source Pulse metric changed during revalidation.", errors.New("planned specification fingerprint changed"))
+	if current.DatasourceLUID != plan.DatasourceLUID || current.Fingerprint != plan.Fingerprint {
+		return ForkOutput{}, forkFail("pulse.metric.fork.changed", errs.KindOperation, input, "The source Pulse metric changed during revalidation.", errors.New("planned datasource or specification changed"))
 	}
 	created, err := creator.GetOrCreateMetric(ctx, ForkCreateRequest{DefinitionLUID: plan.DefinitionLUID, Specification: forkCloneMap(plan.Specification)})
 	if err != nil {
@@ -61,23 +62,21 @@ func Fork(ctx context.Context, reader ForkReader, creator ForkCreator, reconcile
 		return output, &errs.Error{ID: "pulse.metric.fork.invalid_response", Kind: errs.KindOperation, Operation: "pulse.metric.fork", Resource: input.MetricLUID, Environment: input.Environment, Site: input.Site, Summary: "Tableau returned no metric identity for the fork.", Retryable: errs.Bool(false), CorrectiveAction: "Reconcile the remote fork outcome before retrying; no authoritative metric identity was returned.", Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
 	}
 	reconciled, err := reconciler.ReconcileMetric(ctx, ForkExpectedMetric{MetricLUID: created.MetricLUID, DefinitionLUID: plan.DefinitionLUID, DatasourceLUID: plan.DatasourceLUID, SiteLUID: input.SiteLUID, Specification: forkCloneMap(plan.Specification)})
+	output.Result = &ForkResult{
+		Status: forkStatus(created.Created), MetricLUID: created.MetricLUID, MetricName: created.MetricName, Created: created.Created, RequestID: created.RequestID,
+		ReconciliationStatus: cmp.Or(reconciled.Status, "unknown"), ReconciliationAttempts: reconciled.Attempts, ReconciliationRequestID: reconciled.RequestID,
+		SpecificationVerified: reconciled.SpecificationVerified, MetricReadbackRequestID: reconciled.MetricRequestID,
+		OwnershipVerified: reconciled.OwnershipVerified, DefinitionReadbackRequestID: reconciled.DefinitionRequestID,
+		SavedSpecification: forkCloneMap(reconciled.SavedSpecification), SavedDefinition: reconciled.SavedDefinition,
+	}
 	if err != nil {
-		output.Result = &ForkResult{Status: forkStatus(created.Created), MetricLUID: created.MetricLUID, MetricName: created.MetricName, Created: created.Created, ReconciliationStatus: "unknown", RequestID: created.RequestID}
 		output.Help = forkExecutionRecoveryHelp(input, created.MetricLUID)
 		return output, &errs.Error{ID: "pulse.metric.fork.reconcile", Kind: errs.KindOperation, Operation: "pulse.metric.fork", Resource: created.MetricLUID, Environment: input.Environment, Site: input.Site, Summary: "Pulse metric reconciliation failed.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: commandhint.Environment(input.Environment, "pulse", "metric", "inspect", "--id", created.MetricLUID) + "; reconcile before retrying.", TableauRequestID: errs.TableauRequestID(err), Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed}
 	}
 	if reconciled.Status != "verified" || !reconciled.OwnershipVerified || !reconciled.SpecificationVerified {
-		output.Result = &ForkResult{Status: forkStatus(created.Created), MetricLUID: created.MetricLUID, MetricName: created.MetricName, Created: created.Created, ReconciliationStatus: reconciled.Status, RequestID: created.RequestID, ReconciliationRequestID: reconciled.RequestID}
 		output.Help = forkExecutionRecoveryHelp(input, created.MetricLUID)
 		return output, &errs.Error{ID: "pulse.metric.fork.reconcile", Kind: errs.KindOperation, Operation: "pulse.metric.fork", Resource: created.MetricLUID, Environment: input.Environment, Site: input.Site, Summary: "The forked Pulse metric's saved configuration could not be verified.", Cause: fmt.Errorf("reconciliation status %s", reconciled.Status), Retryable: errs.Bool(false), CorrectiveAction: commandhint.Environment(input.Environment, "pulse", "metric", "inspect", "--id", created.MetricLUID) + "; do not repeat the mutation automatically.", TableauRequestID: reconciled.RequestID, Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed}
 	}
-	status := forkStatus(created.Created)
-	output.Result = &ForkResult{Status: status, MetricLUID: created.MetricLUID, MetricName: created.MetricName, Created: created.Created, ReconciliationStatus: reconciled.Status, ReconciliationAttempts: reconciled.Attempts, OwnershipVerified: reconciled.OwnershipVerified, RequestID: created.RequestID, ReconciliationRequestID: reconciled.RequestID}
-	output.Result.SpecificationVerified = reconciled.SpecificationVerified
-	output.Result.SavedSpecification = forkCloneMap(reconciled.SavedSpecification)
-	output.Result.SavedDefinition = reconciled.SavedDefinition
-	output.Result.MetricReadbackRequestID = reconciled.MetricRequestID
-	output.Result.DefinitionReadbackRequestID = reconciled.DefinitionRequestID
 	output.Help = []string{"Saved metric configuration and definition linkage verified; current values and generated insights are not read by TADX."}
 	return output, nil
 }
@@ -113,10 +112,21 @@ func forkPlan(ctx context.Context, reader ForkReader, input ForkInput) (ForkPlan
 	if definition.LUID != metric.DefinitionLUID || definition.DatasourceLUID == "" {
 		return ForkPlan{}, forkFail("pulse.metric.fork.invalid_source", errs.KindOperation, input, "Tableau returned an incomplete or mismatched source definition.", nil)
 	}
+	if !value.PulseMetricDatasourceMatches(metric.Specification, definition.DatasourceLUID) {
+		return ForkPlan{}, forkFail("pulse.metric.fork.ownership", errs.KindOperation, input, "The source metric datasource does not match its definition.", nil)
+	}
 	spec := forkCloneMap(metric.Specification)
 	delete(spec, "datasource")
 	if input.Timeframe != "" {
-		spec["measurement_period"] = input.period
+		same, err := value.SamePulseMetricSetting("measurement_period", spec["measurement_period"], input.period)
+		if err != nil {
+			return ForkPlan{}, forkFail("pulse.metric.fork.invalid_source", errs.KindOperation, input, "The source metric period could not be compared.", err)
+		}
+		if same {
+			input.Timeframe = ""
+		} else {
+			spec["measurement_period"] = input.period
+		}
 	}
 	if len(definition.AllowedGranularities) == 0 {
 		return ForkPlan{}, forkFail("pulse.metric.fork.invalid_source", errs.KindOperation, input, "The source definition omitted allowed granularities; its supported periods cannot be validated.", nil)
@@ -159,6 +169,7 @@ func forkPlan(ctx context.Context, reader ForkReader, input ForkInput) (ForkPlan
 	if err != nil {
 		return ForkPlan{}, forkFail("pulse.metric.fork.usage", errs.KindUsage, input, "Pulse filters have conflicting operators or invalid combined values.", err)
 	}
+	changes := filters[:0]
 	for _, filter := range filters {
 		if filter.Field == "" || len(filter.Values) == 0 || !forkValidFilterValues(filter.Values) {
 			return ForkPlan{}, forkFail("pulse.metric.fork.usage", errs.KindUsage, input, "Every dimensional filter must name an allowed field and at least one value.", nil)
@@ -166,10 +177,16 @@ func forkPlan(ctx context.Context, reader ForkReader, input ForkInput) (ForkPlan
 		if !allowed[filter.Field] {
 			return ForkPlan{}, forkFail("pulse.metric.fork.usage", errs.KindUsage, input, "Pulse filter field is not allowed by the source definition.", fmt.Errorf("field %q is not among the allowed dimensions for definition %q (allowed: %s)", filter.Field, definition.LUID, strings.Join(definition.AllowedDimensions, ", ")))
 		}
-		spec, err = forkMergeFilter(spec, filter)
+		changed, err := forkMergeFilter(spec, filter)
 		if err != nil {
 			return ForkPlan{}, forkFail("pulse.metric.fork.invalid_source", errs.KindOperation, input, "The source Pulse metric has an unsupported filter specification.", err)
 		}
+		if changed {
+			changes = append(changes, filter)
+		}
+	}
+	if input.Timeframe == "" && len(changes) == 0 {
+		return ForkPlan{}, forkFail("pulse.metric.fork.usage", errs.KindUsage, input, "The requested fork does not change the source metric.", nil)
 	}
 	data, _ := json.Marshal(struct {
 		Definition             string         `json:"definition"`
@@ -178,7 +195,7 @@ func forkPlan(ctx context.Context, reader ForkReader, input ForkInput) (ForkPlan
 		DefinitionFiltersKnown bool           `json:"definition_filters_known"`
 	}{definition.LUID, spec, definition.FixedFilters, definition.FixedFiltersKnown})
 	sum := sha256.Sum256(data)
-	return ForkPlan{Mode: "preview", Operation: "pulse.metric.fork", Environment: input.Environment, Site: input.Site, SourceMetricLUID: input.MetricLUID, DefinitionLUID: definition.LUID, DatasourceLUID: definition.DatasourceLUID, Timeframe: input.Timeframe, Filters: filters, Specification: spec, DefinitionFilters: definition.FixedFilters, DefinitionFiltersKnown: definition.FixedFiltersKnown, Fingerprint: "sha256:" + hex.EncodeToString(sum[:])}, nil
+	return ForkPlan{Mode: "preview", Operation: "pulse.metric.fork", Environment: input.Environment, Site: input.Site, SourceMetricLUID: input.MetricLUID, DefinitionLUID: definition.LUID, DatasourceLUID: definition.DatasourceLUID, Timeframe: input.Timeframe, Filters: changes, Specification: spec, DefinitionFilters: definition.FixedFilters, DefinitionFiltersKnown: definition.FixedFiltersKnown, Fingerprint: "sha256:" + hex.EncodeToString(sum[:])}, nil
 }
 
 func forkMergeResolvedFilters(filters []ForkFilter) ([]ForkFilter, error) {
@@ -238,23 +255,23 @@ func forkCanonicalFilters(values []ForkFilter) []ForkFilter {
 	slices.SortFunc(out, func(left, right ForkFilter) int { return cmp.Compare(left.Field, right.Field) })
 	return out
 }
-func forkMergeFilter(spec map[string]any, filter ForkFilter) (map[string]any, error) {
+func forkMergeFilter(spec map[string]any, filter ForkFilter) (bool, error) {
 	raw, ok := spec["filters"].([]any)
 	if !ok && spec["filters"] != nil {
-		return nil, errors.New("source metric filters must be an array")
+		return false, errors.New("source metric filters must be an array")
 	}
 	items := make([]any, 0, len(raw)+1)
-	matches := 0
+	var previous map[string]any
 	for _, entry := range raw {
 		record, ok := entry.(map[string]any)
 		if ok && forkStringValue(record["field"]) == filter.Field {
-			matches++
+			if previous != nil {
+				return false, fmt.Errorf("source metric has multiple filters on %s", filter.Field)
+			}
+			previous = record
 			continue
 		}
 		items = append(items, entry)
-	}
-	if matches > 1 {
-		return nil, fmt.Errorf("source metric has multiple filters on %s", filter.Field)
 	}
 	categorical := make([]any, len(filter.Values))
 	for i, value := range filter.Values {
@@ -264,9 +281,15 @@ func forkMergeFilter(spec map[string]any, filter ForkFilter) (map[string]any, er
 	if filter.Exclude {
 		operator = "OPERATOR_NOT_EQUAL"
 	}
-	items = append(items, map[string]any{"field": filter.Field, "operator": operator, "categorical_values": categorical, "include_null": false})
-	spec["filters"] = items
-	return spec, nil
+	replacement := map[string]any{"field": filter.Field, "operator": operator, "categorical_values": categorical, "include_null": false}
+	if previous != nil {
+		same, err := value.SamePulseMetricSetting("filters", []any{previous}, []any{replacement})
+		if err != nil || same {
+			return false, err
+		}
+	}
+	spec["filters"] = append(items, replacement)
+	return true, nil
 }
 
 func forkValidFilterValues(values []string) bool {
