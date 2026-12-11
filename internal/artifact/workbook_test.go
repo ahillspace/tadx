@@ -319,11 +319,13 @@ func TestWorkbookManagerPreservesEmptyDefaultSiteProvenance(t *testing.T) {
 func TestWorkbookManagerStoresSameNameWorkbooksByTableauIdentity(t *testing.T) {
 	workspace := createWorkspace(t)
 	manager := artifact.NewWorkbookManager(time.Now)
+	const firstPayload = "<workbook name='project-a'/>"
+	const secondPayload = "<workbook name='project-b'/>"
 	firstMetadata := validMetadata("Finance", "wb-1")
 	firstMetadata.SourceProjectName = "ProjectA"
 	firstMetadata.SourceProjectID = "project-a"
 	first, err := manager.Pull(context.Background(), artifact.WorkbookPull{
-		Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte("project-a")), Metadata: firstMetadata,
+		Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte(firstPayload)), Metadata: firstMetadata,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -332,7 +334,7 @@ func TestWorkbookManagerStoresSameNameWorkbooksByTableauIdentity(t *testing.T) {
 	secondMetadata.SourceProjectName = "ProjectB"
 	secondMetadata.SourceProjectID = "project-b"
 	second, err := manager.Pull(context.Background(), artifact.WorkbookPull{
-		Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte("project-b")), Metadata: secondMetadata,
+		Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte(secondPayload)), Metadata: secondMetadata,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -344,7 +346,7 @@ func TestWorkbookManagerStoresSameNameWorkbooksByTableauIdentity(t *testing.T) {
 		path    string
 		id      string
 		content string
-	}{{first.ArtifactPath, "wb-1", "project-a"}, {second.ArtifactPath, "wb-2", "project-b"}} {
+	}{{first.ArtifactPath, "wb-1", firstPayload}, {second.ArtifactPath, "wb-2", secondPayload}} {
 		workbook, err := manager.Read(context.Background(), expected.path)
 		if err != nil {
 			t.Fatal(err)
@@ -373,11 +375,12 @@ func TestWorkbookManagerScopesWorkbookIdentityToServerAndSite(t *testing.T) {
 	}
 	paths := make(map[string]bool, len(tests))
 	for _, test := range tests {
+		payload := "<workbook name='" + test.name + "'/>"
 		metadata := validMetadata("Finance", "wb-1")
 		metadata.SourceServerOrigin = test.serverOrigin
 		metadata.SourceSiteLUID = test.siteLUID
 		result, err := manager.Pull(context.Background(), artifact.WorkbookPull{
-			Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte(test.name)), Metadata: metadata,
+			Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte(payload)), Metadata: metadata,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -394,7 +397,7 @@ func TestWorkbookManagerScopesWorkbookIdentityToServerAndSite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(content) != test.name || !strings.HasPrefix(filepath.Base(result.ArtifactPath), "Finance--") {
+		if string(content) != payload || !strings.HasPrefix(filepath.Base(result.ArtifactPath), "Finance--") {
 			t.Fatalf("artifact = %q, content = %q", result.ArtifactPath, content)
 		}
 	}
@@ -450,7 +453,7 @@ func TestWorkbookManagerIdentityPathsCannotCollideWithWorkbookNames(t *testing.T
 	for _, input := range inputs {
 		metadata := validMetadata(input.name, input.id)
 		result, err := manager.Pull(context.Background(), artifact.WorkbookPull{
-			Workspace: workspace, Filename: input.name + ".twb", PayloadPath: artifact.PayloadFile(t, []byte(input.id)), Metadata: metadata,
+			Workspace: workspace, Filename: input.name + ".twb", PayloadPath: artifact.PayloadFile(t, []byte("<workbook name='"+input.id+"'/>")), Metadata: metadata,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -958,8 +961,9 @@ func TestWorkbookManagerRejectsIncompleteMetadataBeforeReadingPayload(t *testing
 func TestWorkbookManagerRejectsNoncanonicalFileSelector(t *testing.T) {
 	workspace := createWorkspace(t)
 	manager := artifact.NewWorkbookManager(time.Now)
+	const payload = "<workbook name='remote'/>"
 	result, err := manager.Pull(context.Background(), artifact.WorkbookPull{
-		Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte("remote")),
+		Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte(payload)),
 		Metadata: artifact.WorkbookMetadata{Name: "Finance", TableauID: "wb-1", SourceServerOrigin: "https://tableau.example.com", SourceSiteLUID: "site-1", SourceEnvironment: "production", SourceProjectName: "Department/Ops", SourceProjectID: "project-1"},
 	})
 	if err != nil {
@@ -976,7 +980,7 @@ func TestWorkbookManagerRejectsNoncanonicalFileSelector(t *testing.T) {
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
-	if workbook.Filename != "Finance.twb" || string(content) != "remote" {
+	if workbook.Filename != "Finance.twb" || string(content) != payload {
 		t.Fatalf("workbook = %#v", workbook)
 	}
 }
@@ -985,7 +989,7 @@ func TestWorkbookManagerAcceptsHardLinkToCanonicalPayload(t *testing.T) {
 	workspace := createWorkspace(t)
 	manager := artifact.NewWorkbookManager(time.Now)
 	result, err := manager.Pull(context.Background(), artifact.WorkbookPull{
-		Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte("remote")), Metadata: validMetadata("Finance", "wb-1"),
+		Workspace: workspace, Filename: "Finance.twb", PayloadPath: artifact.PayloadFile(t, []byte("<workbook name='remote'/>")), Metadata: validMetadata("Finance", "wb-1"),
 	})
 	if err != nil {
 		t.Fatal(err)
