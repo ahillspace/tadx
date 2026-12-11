@@ -26,6 +26,7 @@ export class Controller implements vscode.Disposable {
   private readonly sites: InventoryTree;
   private readonly workspaces: InventoryTree;
   private readonly activity = new ActivityTree();
+  private starting = true;
   private choosing = false;
   private disposed = false;
 
@@ -65,7 +66,7 @@ export class Controller implements vscode.Disposable {
     );
     this.registerCommands();
     this.operations.restore(context.workspaceState.get('operations'));
-    this.ready = this.refreshCompatibility();
+    this.ready = this.refreshCompatibility().finally(() => { this.starting = false; });
   }
 
   getSnapshot(): PanelSnapshot { return this.inventory.snapshot(this.operations.busy || this.choosing); }
@@ -101,10 +102,10 @@ export class Controller implements vscode.Disposable {
     void this.context.workspaceState.update('selection', { site: this.inventory.selectedSite, workspace: this.inventory.selectedWorkspace });
   }
   private registerCommands(): void {
-    const register = (name: string, handler: (arg?: unknown) => unknown | Promise<unknown>): void => {
-      this.resources.push(vscode.commands.registerCommand(`tadx.${name}`, (arg?: unknown) => this.run(async () => { await handler(arg); })));
+    const register = (name: string, handler: (arg?: unknown) => unknown, timing?: 'immediate'): void => {
+      this.resources.push(vscode.commands.registerCommand(`tadx.${name}`, (arg?: unknown) => this.run(() => handler(arg), timing)));
     };
-    register('refresh', () => this.refreshCompatibility());
+    register('refresh', () => this.starting ? this.ready : this.refreshCompatibility(), 'immediate');
     register('cliStatus', () => this.exclusive(() => this.cliStatus()));
     register('installCli', () => this.exclusive(() => this.setupCli('install')));
     register('updateCli', () => this.exclusive(() => this.setupCli('update')));
@@ -135,7 +136,7 @@ export class Controller implements vscode.Disposable {
         if (entry.state === 'succeeded' || entry.state === 'partial') await this.inventory.refresh();
       } else this.operations.display(entry);
     });
-    register('showOutput', () => this.output.show());
+    register('showOutput', () => this.output.show(), 'immediate');
   }
 
   private verifiedRelease(): VerifiedCliRelease {
@@ -414,10 +415,12 @@ export class Controller implements vscode.Disposable {
       try { return await task(abort.signal); } finally { disposable.dispose(); }
     });
   }
-  private async run(task: () => Promise<void>): Promise<void> {
+  private async run(task: () => unknown, timing?: 'immediate'): Promise<void> {
     if (!vscode.workspace.isTrusted) { await vscode.window.showInformationMessage('Trust this workspace to run TADX.'); return; }
-    try { await this.ready; await task(); }
-    catch (error) {
+    try {
+      if (timing !== 'immediate') await this.ready;
+      await task();
+    } catch (error) {
       this.output.appendLine(message(error));
       if (error instanceof TadxError && error.document) this.output.appendLine(JSON.stringify(error.document, null, 2));
       const recovery = error instanceof CompatibilityError || error instanceof TadxError && error.reason === 'start';
