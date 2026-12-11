@@ -130,7 +130,11 @@ func (a *Adapter) ResolveGroup(ctx context.Context, selector GroupSelector, incl
 	if err := a.authorize("admin.group.inspect"); err != nil {
 		return GroupDetail{}, err
 	}
-	items, err := a.allGroups(ctx)
+	name := selector.Name
+	if selector.LUID != "" {
+		name = ""
+	}
+	items, err := a.groupInventory(ctx, name)
 	if err != nil {
 		return GroupDetail{}, err
 	}
@@ -158,7 +162,7 @@ func (a *Adapter) GroupExists(ctx context.Context, exactName string) (bool, erro
 	if err := a.authorize("admin.group.inspect"); err != nil {
 		return false, err
 	}
-	items, err := a.allGroups(ctx)
+	items, err := a.groupInventory(ctx, exactName)
 	if err != nil {
 		return false, err
 	}
@@ -227,21 +231,23 @@ func (a *Adapter) RemoveGroupUser(ctx context.Context, groupLUID, userLUID strin
 }
 
 func (a *Adapter) userInventory(ctx context.Context, name string) ([]tableau.User, error) {
-	items, err := paging.CollectBounded(ctx, resolutionPageSize, maxResolutionPages, func(ctx context.Context, state paging.State) (paging.Page[tableau.User], error) {
+	return paging.CollectBounded(ctx, resolutionPageSize, maxResolutionPages, func(ctx context.Context, state paging.State) (paging.Page[tableau.User], error) {
 		page, err := a.client.ListUsers(ctx, tableau.ListUsersRequest{PageNumber: state.Number, PageSize: state.Size, Name: name})
+		for i := range page.Items {
+			page.Items[i].RequestID = page.RequestID
+		}
 		return paging.Page[tableau.User]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Items}, err
 	}, func(item tableau.User) string { return item.LUID })
-	slices.SortFunc(items, func(a, b tableau.User) int { return cmp.Compare(a.LUID, b.LUID) })
-	return items, err
 }
 
-func (a *Adapter) allGroups(ctx context.Context) ([]tableau.Group, error) {
-	items, err := paging.CollectBounded(ctx, resolutionPageSize, maxResolutionPages, func(ctx context.Context, state paging.State) (paging.Page[tableau.Group], error) {
-		page, err := a.client.ListGroups(ctx, tableau.ListGroupsRequest{PageNumber: state.Number, PageSize: state.Size})
+func (a *Adapter) groupInventory(ctx context.Context, name string) ([]tableau.Group, error) {
+	if _, err := tableau.GroupListFilter(tableau.ListGroupsRequest{Name: name}); err != nil {
+		name = ""
+	}
+	return paging.CollectBounded(ctx, resolutionPageSize, maxResolutionPages, func(ctx context.Context, state paging.State) (paging.Page[tableau.Group], error) {
+		page, err := a.client.ListGroups(ctx, tableau.ListGroupsRequest{PageNumber: state.Number, PageSize: state.Size, Name: name})
 		return paging.Page[tableau.Group]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Items}, err
 	}, func(item tableau.Group) string { return item.LUID })
-	slices.SortFunc(items, func(a, b tableau.Group) int { return cmp.Compare(a.LUID, b.LUID) })
-	return items, err
 }
 
 func (a *Adapter) allMembers(ctx context.Context, groupLUID string) ([]tableau.User, error) {
