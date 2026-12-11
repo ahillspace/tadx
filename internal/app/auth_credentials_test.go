@@ -18,12 +18,13 @@ import (
 )
 
 type fakePATStore struct {
-	mu        sync.Mutex
-	next      coreauth.CredentialReference
-	records   map[coreauth.CredentialReference]coreauth.PATCredentials
-	deleted   []coreauth.CredentialReference
-	deleteErr error
-	sessions  map[coreauth.CredentialReference]coreauth.SavedSession
+	mu         sync.Mutex
+	next       coreauth.CredentialReference
+	records    map[coreauth.CredentialReference]coreauth.PATCredentials
+	deleted    []coreauth.CredentialReference
+	deleteErr  error
+	replaceErr error
+	sessions   map[coreauth.CredentialReference]coreauth.SavedSession
 }
 
 func (s *fakePATStore) StorePAT(_ context.Context, _ coreauth.CredentialTarget, name, secret string) (coreauth.CredentialReference, error) {
@@ -39,6 +40,9 @@ func (s *fakePATStore) StorePAT(_ context.Context, _ coreauth.CredentialTarget, 
 func (s *fakePATStore) ReplacePAT(_ context.Context, reference coreauth.CredentialReference, _ coreauth.CredentialTarget, name, secret string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.replaceErr != nil {
+		return s.replaceErr
+	}
 	if s.records == nil {
 		s.records = make(map[coreauth.CredentialReference]coreauth.PATCredentials)
 	}
@@ -61,6 +65,9 @@ func (s *fakePATStore) DeletePAT(_ context.Context, reference coreauth.Credentia
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.deleteErr != nil {
+		if failure, ok := s.deleteErr.(*coreauth.CredentialStoreError); ok && failure.Kind == coreauth.CredentialStoreNotFound {
+			delete(s.records, reference)
+		}
 		return s.deleteErr
 	}
 	if _, ok := s.records[reference]; !ok {

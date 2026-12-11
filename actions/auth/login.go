@@ -75,13 +75,30 @@ func (a *LoginAction) Execute(ctx context.Context, input LoginInput) (LoginOutpu
 	}
 
 	stored, err := a.store.Store(ctx, target, credential)
-	if configurationInstalled(err) {
-		retryable, advice := errs.CompleteRetryAdvice(err, "The PAT was saved. Repair access to the configuration directory, then confirm the stored credential.")
-		return LoginOutput{}, &errs.Error{ID: "auth.login.store", Kind: errs.KindOperation, Operation: "auth.login", Environment: target.Environment, Site: target.SiteContentURL, Summary: "The PAT was saved, but the configuration could not be made durable.", Cause: err, Retryable: retryable, CorrectiveAction: advice, Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed}
-	}
 	if err != nil {
-		retryable, advice := errs.CompleteRetryAdvice(err, "Repair the OS credential store, then retry. The PAT was validated but not saved.")
-		return LoginOutput{}, &errs.Error{ID: "auth.login.store", Kind: errs.KindOperation, Operation: "auth.login", Environment: target.Environment, Site: target.SiteContentURL, Summary: "The PAT was validated, but credential storage failed.", Cause: err, Retryable: retryable, CorrectiveAction: ensureNotSavedAdvice(advice)}
+		failure := &errs.Error{ID: "auth.login.store", Kind: errs.KindOperation, Operation: "auth.login", Environment: target.Environment, Site: target.SiteContentURL, Cause: err}
+		var cleanup *LoginCleanupError
+		switch {
+		case configurationInstalled(err):
+			failure.Summary = "The PAT was saved, but the configuration could not be made durable."
+			failure.Phase, failure.Outcome = errs.PhasePersistence, errs.OutcomeConfirmed
+			failure.Retryable, failure.CorrectiveAction = errs.CompleteRetryAdvice(err, "The PAT was saved. Repair access to the configuration directory, then confirm the stored credential.")
+		case stored.Replaced:
+			failure.Summary = "The stored PAT was replaced, but the configuration migration could not be saved reliably."
+			failure.Phase, failure.Outcome = errs.PhasePersistence, errs.OutcomeConfirmed
+			failure.Retryable = errs.Bool(false)
+			failure.CorrectiveAction = "The existing credential reference now uses the new PAT. Check the configuration and resolve the migration error without repeating login."
+		case errors.As(err, &cleanup):
+			failure.Summary = "The configuration could not be saved and the new PAT may remain in the OS credential store."
+			failure.Phase, failure.Outcome = errs.PhasePersistence, errs.OutcomeUnknown
+			failure.Retryable = errs.Bool(false)
+			failure.CorrectiveAction = fmt.Sprintf("Remove the unreferenced PAT (%s) from the OS credential store if present. Repair the configuration before retrying login.", cleanup.Entry)
+		default:
+			failure.Summary = "The PAT was validated, but credential storage failed."
+			retryable, advice := errs.CompleteRetryAdvice(err, "Repair the OS credential store, then retry. The PAT was validated but not saved.")
+			failure.Retryable, failure.CorrectiveAction = retryable, ensureNotSavedAdvice(advice)
+		}
+		return LoginOutput{}, failure
 	}
 
 	warnings := []string(nil)
@@ -169,8 +186,21 @@ type LoginAuthentication struct {
 
 // LoginStoreResult reports nonsecret state observed while saving the credential.
 type LoginStoreResult struct {
+	// Replaced remains true if configuration persistence subsequently fails.
+	Replaced                     bool
 	EnvironmentVariablesOverride bool
 }
+
+// LoginCleanupError identifies the OS entry that rollback could not remove.
+type LoginCleanupError struct {
+	Entry string
+	Cause error
+}
+
+func (*LoginCleanupError) Error() string {
+	return "failed to remove the new PAT from the OS credential store"
+}
+func (e *LoginCleanupError) Unwrap() error { return e.Cause }
 
 // LoginOutput reports credential persistence without exposing PAT values.
 type LoginOutput struct {
