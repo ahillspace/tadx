@@ -190,15 +190,19 @@ func TestClientRejectsNonEmptyProjectDeleteSuccessContract(t *testing.T) {
 
 func TestClientRejectsMalformedProjectMutationResponses(t *testing.T) {
 	tests := []struct {
-		name       string
-		statusCode int
-		body       string
+		name         string
+		statusCode   int
+		body         string
+		acknowledged bool
 	}{
 		{name: "wrong status", statusCode: http.StatusOK, body: `<tsResponse><project id="project-1" name="Operations"/></tsResponse>`},
 		{name: "missing project", statusCode: http.StatusCreated, body: `<tsResponse/>`},
 		{name: "missing LUID", statusCode: http.StatusCreated, body: `<tsResponse><project name="Operations"/></tsResponse>`},
-		{name: "wrong name", statusCode: http.StatusCreated, body: `<tsResponse><project id="project-1" name="Other"/></tsResponse>`},
-		{name: "wrong parent", statusCode: http.StatusCreated, body: `<tsResponse><project id="project-1" name="Operations" parentProjectId="other"/></tsResponse>`},
+		{name: "truncated response", statusCode: http.StatusCreated, body: `<tsResponse><project id="project-1"/>`},
+		{name: "multiple projects", statusCode: http.StatusCreated, body: `<tsResponse><project id="project-1"/><project id="project-2"/></tsResponse>`},
+		{name: "missing name", acknowledged: true, statusCode: http.StatusCreated, body: `<tsResponse><project id="project-1"/></tsResponse>`},
+		{name: "wrong name", acknowledged: true, statusCode: http.StatusCreated, body: `<tsResponse><project id="project-1" name="Other"/></tsResponse>`},
+		{name: "wrong parent", acknowledged: true, statusCode: http.StatusCreated, body: `<tsResponse><project id="project-1" name="Operations" parentProjectId="other"/></tsResponse>`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -209,10 +213,17 @@ func TestClientRejectsMalformedProjectMutationResponses(t *testing.T) {
 			}))
 			defer server.Close()
 			client := tableauproject.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
-			_, err := client.Create(context.Background(), tableauproject.CreateRequest{Name: "Operations", ParentLUID: "parent-1"})
+			result, err := client.Create(context.Background(), tableauproject.CreateRequest{Name: "Operations", ParentLUID: "parent-1"})
 			var protocol *tableau.ProtocolError
 			if !errors.As(err, &protocol) || protocol.HTTPStatus() != test.statusCode || tableau.RequestID(err) != "project-protocol-request" || protocol.Retryable() {
 				t.Fatalf("protocol error = %#v", err)
+			}
+			status, luid := "unknown", ""
+			if test.acknowledged {
+				status, luid = "partial", "project-1"
+			}
+			if result.Status != status || result.Project.LUID != luid {
+				t.Errorf("unexpected receipt: %+v", result)
 			}
 		})
 	}
@@ -233,8 +244,8 @@ func TestUpdateRejectsStrippedAndBlankResponseNames(t *testing.T) {
 		client := tableauproject.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
 		request := tableauproject.UpdateRequest{LUID: "project-1", Name: test.requested, Description: new("Updated")}
 		result, err := client.Update(t.Context(), request)
-		if err == nil || result.Status == "succeeded" {
-			t.Fatalf("accepted response name %q: %+v", test.returned, result)
+		if err == nil || result.Status != "partial" || result.Project.LUID != "project-1" {
+			t.Fatalf("unexpected receipt for name %q: %+v, err=%v", test.returned, result, err)
 		}
 	}
 }

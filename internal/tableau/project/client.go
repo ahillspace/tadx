@@ -192,6 +192,9 @@ func (c *Client) Update(ctx context.Context, input UpdateRequest) (MutationResul
 		return result, tableau.NewProtocolError(updateOperation, response, fmt.Errorf("project update response returned LUID %q, expected %q", project.LUID, input.LUID), false)
 	}
 	result.Status, result.Project = "partial", project
+	if project.Name == "" {
+		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response omitted the project name"), false)
+	}
 	if input.Name != nil && project.Name != *input.Name {
 		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested name"), false)
 	}
@@ -262,8 +265,11 @@ func decodeMutationProject(response tableau.Response, operation string) (Project
 		return Project{}, tableau.NewProtocolError(operation, response, fmt.Errorf("project mutation response contained %d project elements; expected 1", len(envelope.Projects)), false)
 	}
 	project := normalizeProject(envelope.Projects[0])
-	if project.LUID == "" || strings.TrimSpace(project.Name) == "" {
+	if project.LUID == "" {
 		return Project{}, tableau.NewProtocolError(operation, response, errors.New("project mutation response omitted authoritative identity"), false)
+	}
+	if strings.TrimSpace(project.Name) == "" {
+		project.Name = ""
 	}
 	return project, nil
 }
