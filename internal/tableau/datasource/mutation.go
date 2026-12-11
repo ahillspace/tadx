@@ -111,7 +111,7 @@ func (c *Client) Prepare(ctx context.Context, input PublishRequest) (PreparedPub
 		return nil, err
 	}
 	prepared = true
-	return &preparedDatasourcePublish{client: c, query: query, body: body, snapshot: snapshot, name: input.Name, project: input.ProjectLUID}, nil
+	return &preparedDatasourcePublish{client: c, query: query, body: body, snapshot: snapshot}, nil
 }
 
 func (c *Client) Delete(ctx context.Context, luid string) (MutationResult, error) {
@@ -214,11 +214,10 @@ func optionalDatasourceLUID(value *string) *datasourceLUIDXML {
 }
 
 type preparedDatasourcePublish struct {
-	client        *Client
-	query         url.Values
-	body          *tableau.MultipartBody
-	snapshot      *tableau.PublishSnapshot
-	name, project string
+	client   *Client
+	query    url.Values
+	body     *tableau.MultipartBody
+	snapshot *tableau.PublishSnapshot
 }
 
 // Commit sends the final publish request exactly once, then releases the publish
@@ -243,22 +242,18 @@ func (p *preparedDatasourcePublish) Commit(ctx context.Context) (PublishResult, 
 	if response.StatusCode != http.StatusCreated {
 		return PublishResult{Status: "unknown", TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("datasource.publish", response, fmt.Errorf("datasource publish returned HTTP %d, expected %d", response.StatusCode, http.StatusCreated), false)
 	}
-	var envelope datasourcePublishEnvelope
+	var envelope datasourceGetEnvelope
 	if err := xml.Unmarshal(response.Body, &envelope); err != nil {
 		return PublishResult{Status: "unknown", TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("datasource.publish", response, fmt.Errorf("decode datasource publish response: %w", err), false)
 	}
 	ds := envelope.Datasource
-	if ds.ID == "" || ds.Name != p.name || ds.Project.ID != p.project {
-		return PublishResult{Status: "unknown", DatasourceLUID: ds.ID, DatasourceName: ds.Name, ProjectLUID: ds.Project.ID, TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("datasource.publish", response, errors.New("datasource publish response omitted or changed authoritative identity"), false)
+	if strings.TrimSpace(ds.ID) == "" || strings.TrimSpace(ds.Name) == "" || strings.TrimSpace(ds.Project.ID) == "" {
+		return PublishResult{Status: "unknown", DatasourceLUID: ds.ID, DatasourceName: ds.Name, ProjectLUID: ds.Project.ID, TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("datasource.publish", response, errors.New("datasource publish response omitted authoritative identity"), false)
 	}
 	return PublishResult{Status: "succeeded", DatasourceLUID: ds.ID, DatasourceName: ds.Name, ProjectLUID: ds.Project.ID, ContentURL: ds.ContentURL, TableauRequestID: response.TableauRequestID}, nil
 }
 
 func (p *preparedDatasourcePublish) Close() error { return p.snapshot.Close() }
-
-type datasourcePublishEnvelope struct {
-	Datasource datasourceXML `xml:"datasource"`
-}
 
 func validateMutationPublish(input PublishRequest) (string, error) {
 	if input.Name == "" || input.ProjectLUID == "" || !tableau.ValidFilename(input.Filename) || input.ContentPath == "" || input.ContentSize <= 0 || input.ExpectedFingerprint == "" {
