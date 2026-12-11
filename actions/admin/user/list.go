@@ -83,7 +83,7 @@ func (o ListOutput) CompactOutput() any {
 	return ListCompactResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Page: o.Page, Users: items, Details: "--full", Help: o.Help, Source: o.Source}
 }
 func (o ListOutput) FullOutput() any {
-	return ListFullResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Page: o.Page, Users: append([]ListUser(nil), o.Users...), RequestID: o.RequestID, Help: o.Help, Source: o.Source}
+	return ListFullResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Page: o.Page, Users: o.Users, RequestID: o.RequestID, Help: o.Help, Source: o.Source}
 }
 
 type ListReader interface {
@@ -108,7 +108,7 @@ func List(ctx context.Context, reader ListReader, input ListInput) (ListOutput, 
 			size = 25
 		}
 	}
-	page, err := readListPage(ctx, reader, ListPageRequest{PageNumber: number, PageSize: size, Name: input.Name, SiteRole: input.SiteRole, SnapshotCursor: snapshot})
+	page, err := readListPage(ctx, reader, input.Cache, ListPageRequest{PageNumber: number, PageSize: size, Name: input.Name, SiteRole: input.SiteRole, SnapshotCursor: snapshot})
 	if err != nil {
 		return ListOutput{}, err
 	}
@@ -192,12 +192,12 @@ func listFingerprint(input ListInput) (string, error) {
 		Cache                             bool
 	}{input.Environment, input.Site, input.Name, input.SiteRole, input.Cache})
 }
-func readListPage(ctx context.Context, reader ListReader, input ListPageRequest) (ListPage, error) {
-	if input.PageSize <= 100 {
+func readListPage(ctx context.Context, reader ListReader, cached bool, input ListPageRequest) (ListPage, error) {
+	if input.PageSize <= paging.AdminPageSize {
 		return reader.ListUsers(ctx, input)
 	}
 	requestID := ""
-	window, err := paging.Window(ctx, paging.State{Number: input.PageNumber, Size: input.PageSize, Token: input.SnapshotCursor}, 100, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
+	window, err := paging.AdminWindow(ctx, paging.State{Number: input.PageNumber, Size: input.PageSize, Token: input.SnapshotCursor}, cached, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
 		page, err := reader.ListUsers(ctx, ListPageRequest{PageNumber: state.Number, PageSize: state.Size, SnapshotCursor: state.Token, Name: input.Name, SiteRole: input.SiteRole})
 		requestID = page.RequestID
 		return paging.Page[Record]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Users, Token: page.SnapshotCursor}, err

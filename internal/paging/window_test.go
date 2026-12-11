@@ -45,3 +45,13 @@ func TestWindowBoundsAndGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowRejectsOversizedProviderPage(t *testing.T) {
+	_, err := Window(t.Context(), State{Number: 1, Size: 10000}, 1001, func(context.Context, State) (Page[string], error) {
+		t.Fatal("read an oversized provider page")
+		return Page[string]{}, nil
+	}, func(s string) string { return s })
+	if err == nil {
+		t.Fatal("accepted an oversized provider page")
+	}
+}

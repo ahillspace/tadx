@@ -86,7 +86,7 @@ func (c *remoteAdminCommands) ListAdminUsers(ctx context.Context, input userops.
 	}
 	filter, err := tableauadmin.UserListFilter(tableauadmin.ListUsersRequest{Name: input.Name, SiteRole: input.SiteRole})
 	if err != nil {
-		return userops.ListOutput{}, err
+		return userops.ListOutput{}, &errs.Error{Kind: errs.KindUsage, Operation: "admin.user.list", Summary: err.Error(), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -244,7 +244,7 @@ func (c *remoteAdminCommands) ListAdminGroups(ctx context.Context, input groupop
 	}
 	filter, err := tableauadmin.GroupListFilter(tableauadmin.ListGroupsRequest{Name: input.Name, Domain: input.Domain})
 	if err != nil {
-		return groupops.ListOutput{}, err
+		return groupops.ListOutput{}, &errs.Error{Kind: errs.KindUsage, Operation: "admin.group.list", Summary: err.Error(), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {

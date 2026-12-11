@@ -8,11 +8,31 @@ import (
 // Window returns one logical bounded page using provider pages no larger than
 // 1000. Large windows are cursor-free; legacy smaller pages retain their path.
 func Window[T any](ctx context.Context, logical State, providerSize int, read func(context.Context, State) (Page[T], error), identity func(T) string) (Page[T], error) {
-	if logical.Size < 1 || logical.Size > 10000 || logical.Number != 1 || logical.Token != "" || providerSize < 1 || providerSize > 1000 {
+	if providerSize < 1 || providerSize > 1000 {
+		return Page[T]{}, errors.New("invalid bounded inventory window")
+	}
+	return window(ctx, logical, providerSize, read, identity)
+}
+
+// AdminPageSize is the live administration page and continuation limit.
+const AdminPageSize = 100
+
+// AdminWindow reads the cache in one query so its freshness describes exactly
+// the returned rows. Live reads use bounded Tableau pages.
+func AdminWindow[T any](ctx context.Context, logical State, cached bool, read func(context.Context, State) (Page[T], error), identity func(T) string) (Page[T], error) {
+	size := AdminPageSize
+	if cached {
+		size = logical.Size
+	}
+	return window(ctx, logical, size, read, identity)
+}
+
+func window[T any](ctx context.Context, logical State, providerSize int, read func(context.Context, State) (Page[T], error), identity func(T) string) (Page[T], error) {
+	if logical.Size < 1 || logical.Size > 10000 || logical.Number != 1 || logical.Token != "" {
 		return Page[T]{}, errors.New("invalid bounded inventory window")
 	}
 	size := min(logical.Size, providerSize)
-	state := State{Number: (logical.Number-1)*(logical.Size/size) + 1, Size: size, Token: logical.Token}
+	state := State{Number: 1, Size: size}
 	result := Page[T]{Number: logical.Number, Size: logical.Size, Total: -1}
 	seen, tokens := map[string]bool{}, map[string]bool{}
 	for len(result.Items) < logical.Size {
