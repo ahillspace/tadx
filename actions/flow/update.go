@@ -22,6 +22,7 @@ func Update(ctx context.Context, resolver Resolver, updater Updater, in UpdateIn
 	if err := updateValidate(in); err != nil {
 		return UpdateOutput{}, err
 	}
+	in.OwnerLUID = new(strings.TrimSpace(*in.OwnerLUID))
 	target, err := resolver.ResolveFlow(ctx, in.Selector)
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("flow.update.resolve", in, "", "Flow resolution failed.", "Review the exact flow selector, then retry.", err)

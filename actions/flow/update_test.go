@@ -30,15 +30,15 @@ func (u *updateUpdater) UpdateFlow(_ context.Context, r flowupdate.UpdateRequest
 }
 
 func TestUpdateUpdateOwnerPreviewsThenRevalidates(t *testing.T) {
-	owner := "u-2"
+	owner := " u-2 "
 	r := updateResolver{item: flowupdate.Record{LUID: "f-1", Name: "Prep", ProjectLUID: "p-1", OwnerLUID: "u-1"}}
 	u := &updateUpdater{result: flowupdate.UpdateResult{Status: "succeeded", FlowLUID: "f-1", TableauRequestID: "request-flow"}}
 	in := flowupdate.UpdateInput{Environment: "dev", Site: "site", Selector: identity.Selector{LUID: "f-1"}, OwnerLUID: &owner}
-	if out, err := flowupdate.Update(context.Background(), r, u, in, true); err != nil || out.Result != nil || u.calls != 0 {
+	if out, err := flowupdate.Update(context.Background(), r, u, in, true); err != nil || out.Result != nil || u.calls != 0 || len(out.Plan.Changes) != 1 || out.Plan.Changes[0].After != "u-2" {
 		t.Fatalf("preview=%#v err=%v", out, err)
 	}
-	want := flowupdate.UpdateResult{Status: "succeeded", FlowLUID: "f-1", FlowName: "Prep", ProjectLUID: "p-1", OwnerLUID: owner, TableauRequestID: "request-flow"}
-	if out, err := flowupdate.Update(context.Background(), r, u, in, false); err != nil || out.Result == nil || *out.Result != want || u.calls != 1 {
+	want := flowupdate.UpdateResult{Status: "succeeded", FlowLUID: "f-1", FlowName: "Prep", ProjectLUID: "p-1", OwnerLUID: "u-2", TableauRequestID: "request-flow"}
+	if out, err := flowupdate.Update(context.Background(), r, u, in, false); err != nil || out.Result == nil || *out.Result != want || u.calls != 1 || u.request.OwnerLUID == nil || *u.request.OwnerLUID != "u-2" {
 		t.Fatalf("execute=%#v err=%v", out, err)
 	}
 }
@@ -77,5 +77,20 @@ func TestUpdateFlowFailureReceipt(t *testing.T) {
 				t.Fatalf("receipt=%+v want=%+v", out.Result, tt.want)
 			}
 		})
+	}
+}
+
+func TestUpdatePaddedCurrentOwnerIsUnchanged(t *testing.T) {
+	r := updateResolver{item: flowupdate.Record{LUID: "f-1", Name: "Old", ProjectLUID: "p-1", OwnerLUID: "u-1"}}
+	in := flowupdate.UpdateInput{Environment: "dev", Site: "site", Selector: identity.Selector{LUID: "f-1"}, OwnerLUID: new(" u-1 ")}
+	for _, preview := range []bool{true, false} {
+		u := &updateUpdater{}
+		out, err := flowupdate.Update(t.Context(), r, u, in, preview)
+		if err != nil || !out.Plan.NoOp || len(out.Plan.Changes) != 0 || u.calls != 0 {
+			t.Errorf("preview=%t plan=%+v calls=%d err=%v", preview, out.Plan, u.calls, err)
+		}
+		if !preview && (out.Result == nil || out.Result.Status != "unchanged" || out.Result.OwnerLUID != "u-1") {
+			t.Errorf("receipt=%+v", out.Result)
+		}
 	}
 }

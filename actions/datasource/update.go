@@ -24,6 +24,9 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, in Up
 	if err := updateValidate(in); err != nil {
 		return UpdateOutput{}, err
 	}
+	if in.OwnerLUID != nil {
+		in.OwnerLUID = new(strings.TrimSpace(*in.OwnerLUID))
+	}
 	target, err := resolver.ResolveDatasource(beginProjectResolution(ctx, resolver), in.Selector)
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("datasource.update.resolve", in, "", "Datasource resolution failed.", "Review the exact datasource selector, then retry.", err)
@@ -121,8 +124,14 @@ func ValidateUpdateInput(in UpdateInput) error {
 	if in.Name == nil && in.OwnerLUID == nil {
 		return updateUsage("changes", "datasource update requires a name or owner LUID")
 	}
-	if in.Name != nil && strings.TrimSpace(*in.Name) == "" {
-		return updateUsage("name", "datasource update name cannot be empty")
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" {
+			return updateUsage("name", "datasource update name cannot be empty")
+		}
+		if name != *in.Name {
+			return updateUsage("name", "datasource update name cannot contain surrounding whitespace")
+		}
 	}
 	if in.OwnerLUID != nil {
 		if err := identity.ValidateLUIDShape("owner", *in.OwnerLUID); err != nil {
