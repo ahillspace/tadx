@@ -408,9 +408,6 @@ func (c *Client) readLineageRelation(ctx context.Context, request CaptureRequest
 		if relationship.PageInfo.HasNextPage == nil {
 			return result, responses, warnings, "", protocolError(response, "%s omitted pageInfo.hasNextPage", relation.field)
 		}
-		if *relationship.PageInfo.HasNextPage && (len(pageNodes) == 0 || received == total) {
-			return result, responses, warnings, "", protocolError(response, "%s returned hasNextPage=true with %d page nodes at %d of %d nodes", relation.field, len(pageNodes), received, total)
-		}
 		if received == maxEdges && received < total {
 			return append(result, pageNodes...), responses, warnings, lineageEdgeBoundWarning, nil
 		}
@@ -426,6 +423,9 @@ func (c *Client) readLineageRelation(ctx context.Context, request CaptureRequest
 		}
 		if _, exists := seenCursors[cursor]; exists {
 			return result, responses, warnings, "", protocolError(response, "%s repeated cursor %q", relation.field, cursor)
+		}
+		if len(pageNodes) == 0 || received == total {
+			return result, responses, warnings, "", protocolError(response, "%s returned hasNextPage=true with %d page nodes at %d of %d nodes", relation.field, len(pageNodes), received, total)
 		}
 		result = append(result, pageNodes...)
 		newNodeCount += pageNewNodeCount
