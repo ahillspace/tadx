@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	userops "github.com/ahillspace/tadx/actions/admin/user"
 	"github.com/ahillspace/tadx/internal/app"
 )
 
@@ -86,5 +87,80 @@ func TestAdminUserDeleteRetainsUnlicensedPartialOutcomeThroughCLI(t *testing.T) 
 	}
 	if document.Error.ID != "admin.user.delete.partial" || document.Error.UpstreamCode != "409003" || document.Error.Phase != "verification" || document.Error.Outcome != "confirmed" || !strings.Contains(document.Error.CorrectiveAction, "admin user inspect") || strings.Contains(document.Error.CorrectiveAction, "Run without --preview") {
 		t.Fatalf("error=%#v output=%s", document.Error, output.String())
+	}
+}
+
+func TestAdminUserDeleteRevalidatesUsernameMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, detailName, detailRole  string
+		missingRole, preview, changed bool
+		details                       int32
+	}{
+		{name: "stable", detailName: "selected", detailRole: "Viewer", details: 1},
+		{name: "renamed", detailName: "other", detailRole: "Viewer", changed: true, details: 1},
+		{name: "role changed", detailName: "selected", detailRole: "Creator", changed: true, details: 1},
+		{name: "missing role", detailName: "selected", detailRole: "Viewer", missingRole: true, details: 2},
+		{name: "missing role preview", detailName: "selected", detailRole: "Viewer", missingRole: true, preview: true, details: 1},
+		{name: "renamed before role lookup", detailName: "other", detailRole: "Viewer", missingRole: true, changed: true, details: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var lists, details, deletes atomic.Int32
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if diagnosticSignIn(w, r) {
+					return
+				}
+				const users = "/api/3.29/sites/site-1/users"
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == users:
+					lists.Add(1)
+					role := ` siteRole="Viewer"`
+					if tc.missingRole {
+						role = ""
+					}
+					_, _ = fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="1"/><users><user id="u" name="selected"%s/></users></tsResponse>`, r.URL.Query().Get("pageSize"), role)
+				case r.Method == http.MethodGet && r.URL.Path == users+"/u":
+					details.Add(1)
+					_, _ = fmt.Fprintf(w, `<tsResponse><user id="u" name="%s" siteRole="%s"/></tsResponse>`, tc.detailName, tc.detailRole)
+				case r.Method == http.MethodDelete && r.URL.Path == users+"/u":
+					deletes.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			args := []string{"admin", "user", "delete", "--username", "selected", "--environment", "test", "--json"}
+			if tc.preview {
+				args = append(args, "--preview")
+			}
+			var output bytes.Buffer
+			code := app.Run(t.Context(), args, &output, diagnosticOptions(t, server))
+			var document struct {
+				Plan  userops.DeletePlan
+				Error struct{ ID, Resource, Phase, Outcome string }
+			}
+			if err := json.Unmarshal(output.Bytes(), &document); err != nil {
+				t.Fatal(err)
+			}
+			if lists.Load() != 1 || details.Load() != tc.details {
+				t.Fatalf("lists=%d details=%d output=%s", lists.Load(), details.Load(), output.String())
+			}
+			if tc.changed {
+				failure := document.Error
+				if code == 0 || deletes.Load() != 0 || failure.ID != "admin.user.delete.target_changed" || failure.Resource != "u" || failure.Phase != "validation" || failure.Outcome != "not_attempted" {
+					t.Fatalf("code=%d deletes=%d output=%s", code, deletes.Load(), output.String())
+				}
+				return
+			}
+			wantDeletes := int32(1)
+			if tc.preview {
+				wantDeletes = 0
+			}
+			if code != 0 || deletes.Load() != wantDeletes || document.Plan.Target != (userops.DeleteUser{LUID: "u", Name: "selected", SiteRole: "Viewer"}) || document.Plan.OwnershipReassignment {
+				t.Fatalf("code=%d deletes=%d output=%s", code, deletes.Load(), output.String())
+			}
+		})
 	}
 }

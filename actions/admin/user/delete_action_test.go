@@ -40,25 +40,32 @@ func (assetConflictError) HTTPStatus() int     { return 409 }
 func (assetConflictError) TableauCode() string { return "409003" }
 
 func TestAssetConflictRetainsUnlicensedReadbackAndRefusedRemoval(t *testing.T) {
-	resolver := &deleteResolver{users: []Record{
-		{LUID: "user-1", Name: "alex@example.com", SiteRole: "Viewer"},
-		{LUID: "user-1", Name: "alex@example.com", SiteRole: "Viewer"},
-		{LUID: "user-1", Name: "alex@example.com", SiteRole: "Unlicensed"},
-	}}
+	for _, role := range []string{"Viewer", "Unlicensed"} {
+		t.Run(role, func(t *testing.T) {
+			resolver := &deleteResolver{users: []Record{
+				{LUID: "user-1", Name: "alex@example.com", SiteRole: role},
+				{LUID: "user-1", Name: "alex@example.com", SiteRole: role},
+				{LUID: "user-1", Name: "alex@example.com", SiteRole: "Unlicensed"},
+			}}
 
-	out, err := Delete(context.Background(), resolver, deleteResult{result: DeleteResult{Status: "not_applied"}, err: assetConflictError{}}, DeleteInput{Environment: "prod", Site: "site", UserLUID: "user-1"}, false)
-	if err == nil || out.Result == nil {
-		t.Fatalf("output=%#v error=%v", out, err)
-	}
-	if out.Result.Status != "unlicensed" || out.Result.RemovalStatus != "refused" || out.Result.LicenseStatus != "unlicensed" || out.Result.UserLUID != "user-1" || out.Result.TableauRequestID != "delete-request" {
-		t.Fatalf("result=%#v", out.Result)
-	}
-	if len(out.Help) != 1 || out.Help[0] != "tadx admin user inspect --id user-1 --full --environment prod" {
-		t.Fatalf("help=%v", out.Help)
-	}
-	var structured *errs.Error
-	if !errors.As(err, &structured) || structured.ID != "admin.user.delete.partial" || structured.Phase != errs.PhaseVerification || structured.Outcome != errs.OutcomeConfirmed || structured.Resource != "user-1" {
-		t.Fatalf("error=%#v", structured)
+			out, err := Delete(context.Background(), resolver, deleteResult{result: DeleteResult{Status: "not_applied"}, err: assetConflictError{}}, DeleteInput{Environment: "prod", Site: "site", UserLUID: "user-1"}, false)
+			if err == nil || out.Result == nil {
+				t.Fatalf("output=%#v error=%v", out, err)
+			}
+			if out.Result.Status != "unlicensed" || out.Result.RemovalStatus != "refused" || out.Result.LicenseStatus != "unlicensed" || out.Result.UserLUID != "user-1" || out.Result.TableauRequestID != "delete-request" {
+				t.Fatalf("result=%#v", out.Result)
+			}
+			if len(out.Help) != 1 || out.Help[0] != "tadx admin user inspect --id user-1 --full --environment prod" {
+				t.Fatalf("help=%v", out.Help)
+			}
+			var structured *errs.Error
+			if !errors.As(err, &structured) || structured.ID != "admin.user.delete.partial" || structured.Phase != errs.PhaseVerification || structured.Outcome != errs.OutcomeConfirmed || structured.Resource != "user-1" {
+				t.Fatalf("error=%#v", structured)
+			}
+			if structured.Summary != "Tableau refused user removal. The user is unlicensed." {
+				t.Fatalf("summary=%q", structured.Summary)
+			}
+		})
 	}
 }
 

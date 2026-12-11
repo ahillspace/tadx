@@ -198,13 +198,6 @@ func (c *remoteAdminCommands) DeleteAdminUser(ctx context.Context, input userops
 		return userops.DeleteOutput{}, remoteSetupError("admin.user.delete", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	if input.Username != "" {
-		user, resolveErr := connection.adapter.ResolveUser(ctx, resourceadmin.UserSelector{Username: input.Username})
-		if resolveErr != nil {
-			return userops.DeleteOutput{}, adminActionError("admin.user.delete", input.Environment, input.Site, resolveErr)
-		}
-		input.UserLUID, input.Username = user.LUID, ""
-	}
 	adapter := adminUserAdapter{Adapter: connection.adapter}
 	output, err := userops.Delete(ctx, adapter, adapter, input, preview)
 	return output, adminActionError("admin.user.delete", input.Environment, input.Site, err)

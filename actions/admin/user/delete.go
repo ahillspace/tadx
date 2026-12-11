@@ -3,7 +3,6 @@ package user
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -73,22 +72,32 @@ type DeleteWriter interface {
 }
 
 func Delete(ctx context.Context, resolver Resolver, deleter DeleteWriter, in DeleteInput, preview bool) (DeleteOutput, error) {
-	record, err := resolver.ResolveUser(ctx, Selector{LUID: in.UserLUID})
+	record, err := resolver.ResolveUser(ctx, Selector{LUID: in.UserLUID, Username: in.Username})
 	if err != nil {
 		return DeleteOutput{}, err
 	}
 	user := deleteUser(record)
+	if in.Username != "" && user.SiteRole == "" {
+		detail, err := resolver.ResolveUser(ctx, Selector{LUID: user.LUID})
+		if err != nil {
+			return DeleteOutput{}, err
+		}
+		if detail.LUID != user.LUID || detail.Name != user.Name {
+			return DeleteOutput{}, deleteTargetChanged(in, user.LUID)
+		}
+		user.SiteRole = detail.SiteRole
+	}
 	out := DeleteOutput{Plan: DeletePlan{Mode: "preview", Operation: "admin.user.delete", Environment: in.Environment, Site: in.Site, Target: user, OwnershipReassignment: false}, Details: "--full", Help: []string{"Run without --preview to remove this exact site user without ownership reassignment."}}
 	if preview {
 		return out, nil
 	}
 	out.Plan.Mode = "execute"
-	current, err := resolver.ResolveUser(ctx, Selector{LUID: in.UserLUID})
+	current, err := resolver.ResolveUser(ctx, Selector{LUID: user.LUID})
 	if err != nil {
 		return DeleteOutput{}, err
 	}
-	if !reflect.DeepEqual(deleteUser(current), user) {
-		return DeleteOutput{}, errors.New("the user delete target changed during revalidation")
+	if deleteUser(current) != user {
+		return DeleteOutput{}, deleteTargetChanged(in, user.LUID)
 	}
 	result, err := deleter.DeleteUser(ctx, user.LUID)
 	if err != nil {
@@ -100,6 +109,16 @@ func Delete(ctx context.Context, resolver Resolver, deleter DeleteWriter, in Del
 	out.Result = &result
 	out.Help = []string{commandhint.Environment(in.Environment, "admin", "user", "list")}
 	return out, nil
+}
+
+func deleteTargetChanged(in DeleteInput, luid string) error {
+	return &errs.Error{
+		ID: "admin.user.delete.target_changed", Kind: errs.KindOperation, Operation: "admin.user.delete",
+		Resource: luid, Environment: in.Environment, Site: in.Site,
+		Summary:   "The user delete target changed during revalidation.",
+		Retryable: errs.Bool(false), CorrectiveAction: "Review a new preview before deleting this user.",
+		Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
+	}
 }
 
 type upstreamCodeCarrier interface {
@@ -132,7 +151,7 @@ func failedDeleteOutput(ctx context.Context, resolver Resolver, in DeleteInput, 
 		summary := "Tableau refused user removal, and the resulting site license status could not be confirmed."
 		if result.LicenseStatus == "unlicensed" {
 			outcome = errs.OutcomeConfirmed
-			summary = "Tableau refused user removal after the user became unlicensed."
+			summary = "Tableau refused user removal. The user is unlicensed."
 		}
 		return out, &errs.Error{ID: "admin.user.delete.partial", Kind: errs.KindOperation, Operation: "admin.user.delete", Resource: luid, Environment: in.Environment, Site: in.Site, Summary: summary, Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact user before retrying: " + out.Help[0] + "; reassign owned content before attempting removal again.", TableauRequestID: result.TableauRequestID, Phase: errs.PhaseVerification, Outcome: outcome}
 	}
