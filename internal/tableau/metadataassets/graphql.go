@@ -244,10 +244,18 @@ func selectPage(env graphEnvelope, parent string) (*graphPage, error) {
 	if parent == "" {
 		return env.Data.Items, nil
 	}
+	node, err := selectParent(env, parent)
+	if err != nil {
+		return nil, err
+	}
+	return node.Items, nil
+}
+
+func selectParent(env graphEnvelope, parent string) (*graphNode, error) {
 	if env.Data.Parents == nil || len(env.Data.Parents.Nodes) != 1 || env.Data.Parents.Nodes[0].LUID != parent {
 		return nil, errors.New("Metadata API did not resolve the exact parent identity")
 	}
-	return env.Data.Parents.Nodes[0].Items, nil
+	return &env.Data.Parents.Nodes[0], nil
 }
 func (c *Client) discover(ctx context.Context, q Query, kind string) (*graphPage, tableau.Response, error) {
 	q, vars, e := normalizeQuery(q)

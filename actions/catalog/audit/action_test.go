@@ -139,6 +139,10 @@ func (r *reader) DiscoverColumns(context.Context, value.MetadataQuery) (value.Me
 	r.calls++
 	return value.MetadataPage[value.MetadataColumn]{Items: r.columns, Total: len(r.columns), Complete: true}, nil
 }
+func (r *reader) DatasourceTags(context.Context, string) (value.MetadataDatasourceDescriptions, error) {
+	r.calls++
+	return value.MetadataDatasourceDescriptions{}, errors.New("unexpected datasource tag read")
+}
 func (r *reader) DatasourceFieldDescriptions(context.Context, string) (value.MetadataDatasourceDescriptions, error) {
 	r.calls++
 	empty := ""

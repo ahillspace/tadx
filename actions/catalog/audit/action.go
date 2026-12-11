@@ -23,6 +23,7 @@ type Reader interface {
 	GetTable(context.Context, string) (value.MetadataTable, error)
 	DiscoverTables(context.Context, value.MetadataQuery) (value.MetadataPage[value.MetadataTable], error)
 	DiscoverColumns(context.Context, value.MetadataQuery) (value.MetadataPage[value.MetadataColumn], error)
+	DatasourceTags(context.Context, string) (value.MetadataDatasourceDescriptions, error)
 	DatasourceFieldDescriptions(context.Context, string) (value.MetadataDatasourceDescriptions, error)
 }
 
@@ -309,7 +310,12 @@ func Execute(ctx context.Context, reader Reader, in Input) (Output, error) {
 		err = columns(v.LUID)
 	case "datasource":
 		var v value.MetadataDatasourceDescriptions
-		v, err = reader.DatasourceFieldDescriptions(ctx, in.ID)
+		descriptions := slices.Contains(checks, "descriptions")
+		if descriptions {
+			v, err = reader.DatasourceFieldDescriptions(ctx, in.ID)
+		} else {
+			v, err = reader.DatasourceTags(ctx, in.ID)
+		}
 		if err != nil && v.Identity.MetadataID == "" {
 			break
 		}
@@ -326,7 +332,7 @@ func Execute(ctx context.Context, reader Reader, in Input) (Output, error) {
 		}
 		id.Type = "datasource"
 		record(id, "", v.Description, v.Tags, v.TagsObserved, nil, false, false)
-		if slices.Contains(checks, "descriptions") {
+		if descriptions {
 			for _, field := range v.Fields {
 				if field.MetadataID == "" {
 					out.Complete = false
