@@ -16,6 +16,7 @@ type EntryViolation struct {
 	OtherEntry string `json:"other_entry,omitempty"`
 	SecretRisk bool   `json:"secret_risk,omitzero"`
 
+	decodeFailure    bool
 	sharedCredential bool // OtherEntry can be empty for an invalid blank alias.
 }
 
@@ -26,6 +27,15 @@ type InvalidEntry struct {
 	node          *yaml.Node
 	environment   Environment
 	workspace     WorkspaceRegistration
+}
+
+// EnvironmentFieldUndecodable distinguishes malformed or repeated YAML from
+// decoded values that fail a semantic rule, such as a variable name collision.
+func (entry InvalidEntry) EnvironmentFieldUndecodable(path string) bool {
+	field := strings.TrimPrefix(path, "auth.")
+	return slices.ContainsFunc(entry.Violations, func(v EntryViolation) bool {
+		return v.decodeFailure && v.Field == field
+	})
 }
 
 // EntryWarning supplies compact and expanded configuration diagnostics.

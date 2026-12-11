@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"net"
-	"net/url"
 	"strings"
 )
 
@@ -16,18 +15,12 @@ type SiteMutation struct {
 
 // CanonicalMutationServer normalizes equivalent Tableau server spellings.
 func CanonicalMutationServer(server string) (string, error) {
-	if err := validateServerURL(server); err != nil {
-		return "", err
-	}
-	u, err := url.Parse(server)
+	u, err := ParseServerURL(server)
 	if err != nil {
 		return "", err
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
-	if host == "" {
-		return "", fmt.Errorf("server hostname must not be empty")
-	}
 	if port := u.Port(); port != "" && port != "443" {
 		host = net.JoinHostPort(host, port)
 	} else if strings.Contains(host, ":") {

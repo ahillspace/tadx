@@ -2,7 +2,6 @@ package profile
 
 import (
 	"context"
-	"net/url"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -26,7 +25,7 @@ func (a *AddAction) Execute(ctx context.Context, input AddInput) (AddOutput, err
 	if strings.TrimSpace(input.Alias) == "" {
 		return AddOutput{}, addUsageError("environment alias is required")
 	}
-	if !validServerURL(input.ServerURL) {
+	if _, err := config.ParseServerURL(input.ServerURL); err != nil {
 		return AddOutput{}, addUsageError("server URL must be an absolute HTTPS URL without credentials, query, or fragment")
 	}
 	if summary := variableReferenceProblem(input.PATNameEnv, input.PATSecretEnv); summary != "" {
@@ -53,17 +52,12 @@ func (a *AddAction) Execute(ctx context.Context, input AddInput) (AddOutput, err
 	}
 	var warnings []string
 	if profile.MultipleEnvironments {
-		warnings = []string{"Multiple environments are now configured. Remote writes require --env <name>. Reads still use your configured default."}
+		warnings = []string{"Multiple environments are now configured. Remote writes require --env <name>. Reads require --env <name> or a saved default."}
 	}
 	if input.Preview {
 		return AddOutput{Status: "preview", Profile: profile, Help: []string{"Execution adds this profile after rechecking the configuration. The configuration has not been saved."}}, nil
 	}
 	return AddOutput{Warnings: warnings, Status: "added", Profile: profile, Help: []string{commandhint.Environment(profile.Alias, "auth", "status")}}, nil
-}
-
-func validServerURL(value string) bool {
-	parsed, err := url.Parse(value)
-	return err == nil && strings.EqualFold(parsed.Scheme, "https") && parsed.Host != "" && parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == ""
 }
 
 // variableReferenceProblem rejects PAT references that are not variable names

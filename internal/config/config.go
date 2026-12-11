@@ -771,24 +771,25 @@ func normalizeAlias(alias string) string {
 	return b.String()
 }
 
-func validateServerURL(value string) error {
+// ParseServerURL validates a Tableau server URL without exposing rejected input.
+func ParseServerURL(value string) (*url.URL, error) {
 	parsed, err := url.Parse(value)
 	if err != nil {
-		return errors.New("must be a valid absolute URL")
+		return nil, errors.New("must be a valid absolute URL")
 	}
 	if !strings.EqualFold(parsed.Scheme, "https") {
-		return errors.New("scheme must be https")
+		return nil, errors.New("scheme must be https")
 	}
-	if parsed.Host == "" {
-		return errors.New("host must not be empty")
+	if parsed.Hostname() == "" {
+		return nil, errors.New("host must not be empty")
 	}
 	if parsed.User != nil {
-		return errors.New("must not contain credentials")
+		return nil, errors.New("must not contain credentials")
 	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return errors.New("must not contain a query or fragment")
+		return nil, errors.New("must not contain a query or fragment")
 	}
-	return nil
+	return parsed, nil
 }
 
 // UserConfigPath returns the standard user-global TADX configuration path.

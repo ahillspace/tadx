@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
+	"github.com/ahillspace/tadx/internal/config"
 	"github.com/ahillspace/tadx/internal/errs"
 )
 
@@ -30,8 +31,10 @@ func (a *UpdateAction) Execute(ctx context.Context, input UpdateInput) (UpdateOu
 	if value := input.Patch.CacheMaxConcurrency; value.Set && (value.Value < 0 || value.Value > 256) {
 		return UpdateOutput{}, updateUsageError("cache maximum concurrency must be between 1 and 256, or cleared for the default")
 	}
-	if input.Patch.ServerURL.Set && !validServerURL(input.Patch.ServerURL.Value) {
-		return UpdateOutput{}, updateUsageError("server URL must be an absolute HTTPS URL without credentials, query, or fragment")
+	if input.Patch.ServerURL.Set {
+		if _, err := config.ParseServerURL(input.Patch.ServerURL.Value); err != nil {
+			return UpdateOutput{}, updateUsageError("server URL must be an absolute HTTPS URL without credentials, query, or fragment")
+		}
 	}
 	if summary := variableReferenceProblem(input.Patch.PATNameEnv.Value, input.Patch.PATSecretEnv.Value); summary != "" {
 		return UpdateOutput{}, variableReferenceError("env.profile.update.usage", "env.profile.update", summary)

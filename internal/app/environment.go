@@ -101,7 +101,9 @@ func (s configProfileStore) Get(_ context.Context, alias string) (profile.Profil
 
 func (s configProfileStore) Add(_ context.Context, input profile.AddProfile) (profile.AddProfile, error) {
 	updated, err := s.updateConfig(true, func(configuration config.Config) (config.Config, error) {
-		if slices.Contains(configuration.EnvironmentAliases(), input.Alias) {
+		_, exists := configuration.Environments[input.Alias]
+		_, quarantined := configuration.InvalidEnvironments[input.Alias]
+		if exists || quarantined {
 			return config.Config{}, fmt.Errorf("environment %q already exists", input.Alias)
 		}
 		if configuration.Environments == nil {
@@ -118,7 +120,7 @@ func (s configProfileStore) Add(_ context.Context, input profile.AddProfile) (pr
 		return profile.AddProfile{}, err
 	}
 	profile := addProfile(environment)
-	profile.MultipleEnvironments = len(updated.EnvironmentAliases()) == 2
+	profile.MultipleEnvironments = len(updated.Environments)+len(updated.InvalidEnvironments) == 2
 	return profile, nil
 }
 
@@ -134,15 +136,10 @@ func (s configProfileStore) Update(_ context.Context, alias string, patch profil
 		if quarantined {
 			credentialRef = invalid.CredentialRef
 		}
-		if credentialRef != "" &&
-			((patch.ServerURL.Set && environment.URL != patch.ServerURL.Value) ||
-				(patch.SiteContentURL.Set && environment.SiteContentURL != patch.SiteContentURL.Value)) {
-			return config.Config{}, &storedPATProfileError{alias: alias, action: "changing its Tableau target"}
-		}
 		changed = make([]string, 0, 6)
 		fields := make(map[string]any)
 		apply := func(field profile.StringField, name, path, current string) {
-			if field.Set && (quarantined || current != field.Value) {
+			if field.Set && (current != field.Value || invalid.EnvironmentFieldUndecodable(path)) {
 				fields[path] = field.Value
 				changed = append(changed, name)
 			}
@@ -152,11 +149,14 @@ func (s configProfileStore) Update(_ context.Context, alias string, patch profil
 		apply(patch.PATNameEnv, "pat_name_env", "auth.pat_name_env", environment.Auth.PATNameEnv)
 		apply(patch.PATSecretEnv, "pat_secret_env", "auth.pat_secret_env", environment.Auth.PATSecretEnv)
 		apply(patch.DefaultWorkspace, "default_workspace", "default_workspace", environment.DefaultWorkspace)
-		if field := patch.CacheMaxConcurrency; field.Set && (quarantined || environment.CacheMaxConcurrency != field.Value) {
+		if field := patch.CacheMaxConcurrency; field.Set && (environment.CacheMaxConcurrency != field.Value || invalid.EnvironmentFieldUndecodable("cache_max_concurrency")) {
 			fields["cache_max_concurrency"] = field.Value
 			changed = append(changed, "cache_max_concurrency")
 		}
-		if len(changed) == 0 {
+		if credentialRef != "" && (fields["url"] != nil || fields["site_content_url"] != nil) {
+			return config.Config{}, &storedPATProfileError{alias: alias, action: "changing its Tableau target"}
+		}
+		if len(changed) == 0 && !quarantined {
 			return config.Config{}, config.ErrNoChange
 		}
 		if err := configuration.PatchEnvironment(alias, fields); err != nil {
