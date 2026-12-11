@@ -17,7 +17,8 @@ const workbookEmbeddedFields = `id name hasExtracts hasUserReference containsUns
 const workbookRelationPage = `{totalCount pageInfo{hasNextPage endCursor} nodes{`
 const workbookFieldDescriptionFields = fieldProvenanceFields + ` __typename isHidden folderName ... on DataField {role dataType} ... on AnalyticsField {aggregation} ... on CalculatedField {formula} ... on DatasourceField {remoteField{__typename id name fullyQualifiedName}}`
 
-// WorkbookDatasources observes the workbook and its embedded data sources by exact Metadata API identity.
+// WorkbookDatasources reads datasource relationships for inspection. Only
+// field identities are needed to establish distinct counts and coverage.
 func (c *Client) WorkbookDatasources(ctx context.Context, luid string) (value.MetadataWorkbookDatasources, error) {
 	requests := 0
 	out, err := c.workbookDatasourceInventory(ctx, luid, &requests)
@@ -151,7 +152,7 @@ func (c *Client) workbookDatasourceInventory(ctx context.Context, luid string, r
 	return out, nil
 }
 
-func (c *Client) workbookPublishedDescriptions(ctx context.Context, out *value.MetadataWorkbookDatasources, requests *int, extended bool) error {
+func (c *Client) workbookPublishedDescriptions(ctx context.Context, out *value.MetadataWorkbookDatasources, requests *int, inspect bool) error {
 	published, err := workbookPublishedGroups(out.Datasources)
 	if err != nil {
 		return err
@@ -163,7 +164,7 @@ func (c *Client) workbookPublishedDescriptions(ctx context.Context, out *value.M
 	for index := publishedStart; index < len(out.Datasources); index++ {
 		target := &out.Datasources[index]
 		p := target.Identity
-		d, fieldErr := c.datasourceFieldDescriptions(ctx, p.LUID, requests, extended)
+		d, fieldErr := c.datasourceFieldDescriptions(ctx, p.LUID, requests, inspect)
 		if d.TableauRequestID != "" {
 			out.TableauRequestID = d.TableauRequestID
 		}
@@ -184,7 +185,7 @@ func (c *Client) workbookPublishedDescriptions(ctx context.Context, out *value.M
 			}
 		}
 		target.Complete = d.Complete && fieldErr == nil
-		if extended {
+		if inspect {
 			u, upstreamErr := c.datasourceUpstream(ctx, p.LUID, requests)
 			target.Databases, target.Tables = u.Databases, u.Tables
 			if u.TableauRequestID != "" {
@@ -276,7 +277,7 @@ func (c *Client) workbookEmbeddedDetails(ctx context.Context, id string, g *valu
 	return nil
 }
 
-func (c *Client) workbookEmbeddedDescriptions(ctx context.Context, id string, g *value.MetadataWorkbookDatasource, requests *int, requestID *string, extended bool) error {
+func (c *Client) workbookEmbeddedDescriptions(ctx context.Context, id string, g *value.MetadataWorkbookDatasource, requests *int, requestID *string, inspect bool) error {
 	err := c.workbookRelation(ctx, id, "parentPublishedDatasourcesConnection", `__typename id luid name`, requests, requestID, func(nodes []graphNode, r tableau.Response) error {
 		for _, n := range nodes {
 			if n.LUID == "" {
@@ -290,19 +291,22 @@ func (c *Client) workbookEmbeddedDescriptions(ctx context.Context, id string, g 
 		return err
 	}
 	fields := workbookFieldDescriptionFields
-	if extended {
-		fields = fieldDescriptionFields
+	if inspect {
+		fields = fieldIdentityFields
 	}
 	totalColumns := 0
 	err = c.workbookRelation(ctx, id, "fieldsConnection", fields, requests, requestID, func(nodes []graphNode, r tableau.Response) error {
 		start := len(g.Fields)
-		if err := observeFieldPage(nodes, &g.Fields, &totalColumns, extended); err != nil {
+		if err := observeFieldPage(nodes, &g.Fields, &totalColumns, inspect); err != nil {
 			if _, ok := errors.AsType[*ConstraintError](err); ok {
 				return err
 			}
 			return protocol("catalog.metadata.read", r, err)
 		}
-		return c.enrichFieldPage(ctx, id, nodes, g.Fields[start:], &totalColumns, requests, true, nil, extended)
+		if inspect {
+			return nil
+		}
+		return c.enrichFieldPage(ctx, id, nodes, g.Fields[start:], &totalColumns, requests, true, nil)
 	})
 	return err
 }

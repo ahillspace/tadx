@@ -109,8 +109,6 @@ type FieldDescription struct {
 	FolderName         string                   `json:"folder_name,omitempty"`
 	Hidden             *bool                    `json:"hidden,omitempty"`
 	RemoteField        *MetadataIdentity        `json:"remote_field,omitempty"`
-	ReferencedFields   []MetadataIdentity       `json:"referenced_fields,omitempty"`
-	Sheets             []MetadataIdentity       `json:"sheets,omitempty"`
 	Description        *string                  `json:"description,omitempty"`
 	Inherited          []DescriptionObservation `json:"inherited,omitempty"`
 	InheritedObserved  bool                     `json:"inherited_observed"`

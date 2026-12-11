@@ -299,7 +299,7 @@ func TestWorkbookEmbeddedAndPublishedAggregateColumnBounds(t *testing.T) {
 				var complete bool
 				var err error
 				if embedded {
-					got, readErr := c.WorkbookDatasources(t.Context(), "wb-1")
+					got, readErr := c.WorkbookFieldDescriptions(t.Context(), "wb-1")
 					err, complete = readErr, got.Complete
 					if len(got.Datasources) != 1 {
 						t.Fatalf("embedded identities: %+v", got)
@@ -395,120 +395,182 @@ func TestPublishedFieldPaginationRejectsChangedParentIdentity(t *testing.T) {
 	}
 }
 
-func TestFieldRelationSingletonFilterKeepsExactIdentityGuards(t *testing.T) {
+func TestFieldColumnSingletonFilterKeepsExactIdentityGuards(t *testing.T) {
 	for _, embedded := range []bool{false, true} {
-		for _, relation := range []string{"relatedSheets", "referencedFields"} {
-			for _, wrongField := range []bool{false, true} {
-				t.Run(fmt.Sprintf("embedded=%t/%s/wrong-field=%t", embedded, relation, wrongField), func(t *testing.T) {
-					parentID := "ds-1"
+		for _, wrongField := range []bool{false, true} {
+			t.Run(fmt.Sprintf("embedded=%t/wrong-field=%t", embedded, wrongField), func(t *testing.T) {
+				parentID := "ds-1"
+				if embedded {
+					parentID = "embedded-meta"
+				}
+				c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+					root, variables := workbookGraphRequest(t, r)
+					filter := workbookItemsField(t, root).Arguments.ForName("filter").Value.Children.ForName("idWithin")
+					if filter == nil || filter.Kind != ast.ListValue || len(filter.Children) != 1 || filter.Children[0].Value.Kind != ast.Variable || filter.Children[0].Value.Raw != "field" || variables["field"] != "field-meta" || variables["parent"] != parentID || variables["after"] != "next" {
+						t.Errorf("field filter or variables: %+v, %v", filter, variables)
+					}
+					parentFilter := root.Arguments.ForName("filter").Value.Children
 					if embedded {
-						parentID = "embedded-meta"
+						selected := parentFilter.ForName("idWithin")
+						if selected == nil || selected.Kind != ast.ListValue || len(selected.Children) != 1 || selected.Children[0].Value.Kind != ast.Variable || selected.Children[0].Value.Raw != "parent" {
+							t.Errorf("embedded parent filter: %+v", parentFilter)
+						}
+					} else if selected := parentFilter.ForName("luid"); selected == nil || selected.Kind != ast.Variable || selected.Raw != "parent" {
+						t.Errorf("published parent LUID filter: %+v", parentFilter)
 					}
-					c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
-						root, variables := workbookGraphRequest(t, r)
-						filter := workbookItemsField(t, root).Arguments.ForName("filter").Value.Children.ForName("idWithin")
-						if filter == nil || filter.Kind != ast.ListValue || len(filter.Children) != 1 || filter.Children[0].Value.Kind != ast.Variable || filter.Children[0].Value.Raw != "field" || variables["field"] != "field-meta" || variables["parent"] != parentID || variables["after"] != "next" {
-							t.Errorf("field filter or variables: %+v, %v", filter, variables)
-						}
-						parentFilter := root.Arguments.ForName("filter").Value.Children
-						if embedded {
-							selected := parentFilter.ForName("idWithin")
-							if selected == nil || selected.Kind != ast.ListValue || len(selected.Children) != 1 || selected.Children[0].Value.Kind != ast.Variable || selected.Children[0].Value.Raw != "parent" {
-								t.Errorf("embedded parent filter: %+v", parentFilter)
-							}
-						} else if selected := parentFilter.ForName("luid"); selected == nil || selected.Kind != ast.Variable || selected.Raw != "parent" {
-							t.Errorf("published parent LUID filter: %+v", parentFilter)
-						}
-						fieldID := "field-meta"
-						if wrongField {
-							fieldID = "foreign-field"
-						}
-						container, selector := "parents", "luid"
-						if embedded {
-							container, selector = "embedded", "id"
-						}
-						fmt.Fprintf(w, `{"data":{%q:{"nodes":[{%q:%q,"items":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":%q,"items":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"second","name":"Second","luid":"sheet-2"}]}}]}}]}}}`, container, selector, parentID, fieldID)
-					})
-					initial := &graphPage{Nodes: []graphNode{{ID: "first", Name: "First", LUID: "sheet-1"}}, Total: new(2), Info: &graphInfo{More: new(true), Cursor: new("next")}}
-					requests := 0
-					rows, err := c.fieldRelation(t.Context(), parentID, "field-meta", relation, initial, &requests, embedded, nil)
+					fieldID := "field-meta"
 					if wrongField {
-						if err == nil || requests != 1 || len(rows) != 1 || rows[0].MetadataID != "first" {
-							t.Fatalf("wrong field accepted: rows %+v, requests %d, error %v", rows, requests, err)
-						}
-						return
+						fieldID = "foreign-field"
 					}
-					if err != nil || requests != 1 || len(rows) != 2 || rows[0].MetadataID != "first" || rows[1].MetadataID != "second" {
-						t.Fatalf("rows %+v, requests %d, error %v", rows, requests, err)
+					container, selector := "parents", "luid"
+					if embedded {
+						container, selector = "embedded", "id"
 					}
+					fmt.Fprintf(w, `{"data":{%q:{"nodes":[{%q:%q,"items":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":%q,"upstreamColumnsConnection":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"second","name":"Second"}]}}]}}]}}}`, container, selector, parentID, fieldID)
 				})
-			}
+				initial := &graphPage{Nodes: []graphNode{{ID: "first", Name: "First"}}, Total: new(2), Info: &graphInfo{More: new(true), Cursor: new("next")}}
+				requests := 0
+				rows, err := c.fieldColumns(t.Context(), parentID, "field-meta", initial, &requests, embedded, nil)
+				if wrongField {
+					if err == nil || requests != 1 || len(rows) != 1 || rows[0].ID != "first" {
+						t.Fatalf("wrong field accepted: rows %+v, requests %d, error %v", rows, requests, err)
+					}
+					return
+				}
+				if err != nil || requests != 1 || len(rows) != 2 || rows[0].ID != "first" || rows[1].ID != "second" {
+					t.Fatalf("rows %+v, requests %d, error %v", rows, requests, err)
+				}
+			})
 		}
 	}
 }
 
 func TestFieldContinuationFailurePreservesCurrentPageEvidence(t *testing.T) {
 	for _, embedded := range []bool{false, true} {
-		for _, failure := range []string{"columns", "relatedSheets", "referencedFields"} {
-			t.Run(fmt.Sprintf("embedded=%t/%s", embedded, failure), func(t *testing.T) {
-				continuations := 0
-				c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
-					root, variables := workbookGraphRequest(t, r)
-					if variables["field"] != nil {
-						continuations++
-						if variables["field"] != "field-a" || variables["after"] != "next" {
-							t.Errorf("unexpected continuation: %v", variables)
-						}
-						fmt.Fprint(w, `{"errors":[{"message":"nested continuation unavailable"}]}`)
-						return
+		t.Run(fmt.Sprintf("embedded=%t", embedded), func(t *testing.T) {
+			continuations := 0
+			c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+				root, variables := workbookGraphRequest(t, r)
+				if variables["field"] != nil {
+					continuations++
+					if variables["field"] != "field-a" || variables["after"] != "next" {
+						t.Errorf("unexpected continuation: %v", variables)
 					}
-					if root.Name == "workbooksConnection" {
-						fmt.Fprint(w, `{"data":{"workbooks":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"wb-meta","luid":"wb-1","name":"Book","tagsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},"items":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"emb-1","name":"Local"}]}}]}}}`)
-						return
+					fmt.Fprint(w, `{"errors":[{"message":"nested continuation unavailable"}]}`)
+					return
+				}
+				if root.Name == "workbooksConnection" {
+					fmt.Fprint(w, `{"data":{"workbooks":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"wb-meta","luid":"wb-1","name":"Book","tagsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},"items":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"emb-1","name":"Local"}]}}]}}}`)
+					return
+				}
+				page := func(nodes []map[string]any, more bool) map[string]any {
+					return map[string]any{"totalCount": len(nodes) + map[bool]int{true: 1}[more], "pageInfo": map[string]any{"hasNextPage": more, "endCursor": "next"}, "nodes": nodes}
+				}
+				fields := []map[string]any{}
+				if workbookItemsField(t, root).Name == "fieldsConnection" {
+					for _, suffix := range []string{"a", "b"} {
+						fields = append(fields, map[string]any{
+							"__typename": "CalculatedField", "id": "field-" + suffix, "name": "Field " + suffix, "fullyQualifiedName": "[Field " + suffix + "]", "description": "Meaning " + suffix, "descriptionInherited": []any{},
+							"upstreamColumnsConnection": page([]map[string]any{{"id": "column-" + suffix, "name": "Column " + suffix}}, suffix == "a"),
+						})
 					}
-					page := func(nodes []map[string]any, more bool) map[string]any {
-						return map[string]any{"totalCount": len(nodes) + map[bool]int{true: 1}[more], "pageInfo": map[string]any{"hasNextPage": more, "endCursor": "next"}, "nodes": nodes}
-					}
-					fields := []map[string]any{}
-					if workbookItemsField(t, root).Name == "fieldsConnection" {
-						for _, suffix := range []string{"a", "b"} {
-							fields = append(fields, map[string]any{
-								"__typename": "CalculatedField", "id": "field-" + suffix, "name": "Field " + suffix, "fullyQualifiedName": "[Field " + suffix + "]", "description": "Meaning " + suffix, "descriptionInherited": []any{},
-								"upstreamColumnsConnection": page([]map[string]any{{"id": "column-" + suffix, "name": "Column " + suffix}}, suffix == "a" && failure == "columns"),
-								"relatedSheets":             page([]map[string]any{{"id": "sheet-" + suffix, "name": "Sheet " + suffix}}, suffix == "a" && failure == "relatedSheets"),
-								"referencedFields":          page([]map[string]any{{"id": "reference-" + suffix, "name": "Reference " + suffix}}, suffix == "a" && failure == "referencedFields"),
-							})
-						}
-					}
-					parent := map[string]any{"id": "published-meta", "luid": "ds-1", "name": "Published", "items": page(fields, false)}
-					container := "parents"
-					if embedded {
-						container, parent["id"], parent["name"] = "embedded", "emb-1", "Local"
-					}
-					if err := json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{container: map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{parent}}}}); err != nil {
-						t.Error(err)
-					}
-				})
-				var fields []value.FieldDescription
-				var complete bool
-				var err error
+				}
+				parent := map[string]any{"id": "published-meta", "luid": "ds-1", "name": "Published", "items": page(fields, false)}
+				container := "parents"
 				if embedded {
-					got, readErr := c.WorkbookDatasources(t.Context(), "wb-1")
-					fields, complete, err = got.Datasources[0].Fields, got.Complete, readErr
-				} else {
-					got, readErr := c.datasourceFieldDescriptions(t.Context(), "ds-1", nil, true)
-					fields, complete, err = got.Fields, got.Complete, readErr
+					container, parent["id"], parent["name"] = "embedded", "emb-1", "Local"
 				}
-				if err == nil || complete || continuations != 1 || len(fields) != 2 {
-					t.Fatalf("fields %+v, complete %v, continuations %d, error %v", fields, complete, continuations, err)
-				}
-				for i, suffix := range []string{"a", "b"} {
-					field := fields[i]
-					if field.MetadataID != "field-"+suffix || field.Description == nil || *field.Description != "Meaning "+suffix || len(field.UpstreamColumns) != 1 || field.UpstreamColumns[0].MetadataID != "column-"+suffix || len(field.Sheets) != 1 || field.Sheets[0].MetadataID != "sheet-"+suffix || len(field.ReferencedFields) != 1 || field.ReferencedFields[0].MetadataID != "reference-"+suffix {
-						t.Fatalf("confirmed inline evidence lost: %+v", field)
-					}
+				if err := json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{container: map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{parent}}}}); err != nil {
+					t.Error(err)
 				}
 			})
+			var fields []value.FieldDescription
+			var complete bool
+			var err error
+			if embedded {
+				got, readErr := c.WorkbookFieldDescriptions(t.Context(), "wb-1")
+				fields, complete, err = got.Datasources[0].Fields, got.Complete, readErr
+			} else {
+				got, readErr := c.DatasourceFieldDescriptions(t.Context(), "ds-1")
+				fields, complete, err = got.Fields, got.Complete, readErr
+			}
+			if err == nil || complete || continuations != 1 || len(fields) != 2 {
+				t.Fatalf("fields %+v, complete %v, continuations %d, error %v", fields, complete, continuations, err)
+			}
+			for i, suffix := range []string{"a", "b"} {
+				field := fields[i]
+				if field.MetadataID != "field-"+suffix || field.Description == nil || *field.Description != "Meaning "+suffix || len(field.UpstreamColumns) != 1 || field.UpstreamColumns[0].MetadataID != "column-"+suffix {
+					t.Fatalf("confirmed inline evidence lost: %+v", field)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkbookInspectCountsFieldIdentitiesAndReadsDatasourceRelationships(t *testing.T) {
+	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		root, variables := workbookGraphRequest(t, r)
+		if root.Name == "workbooksConnection" {
+			fmt.Fprint(w, `{"data":{"workbooks":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"wb-meta","luid":"wb-1","name":"Book","items":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"emb-1","name":"Local"}]}}]}}}`)
+			return
 		}
+		items := workbookItemsField(t, root)
+		nodes := []graphNode{{ID: "rel", Name: "Related"}}
+		more := false
+		total := 1
+		switch items.Name {
+		case "parentPublishedDatasourcesConnection":
+			nodes = []graphNode{{ID: "pub", Name: "Published", LUID: "ds-1"}}
+		case "fieldsConnection":
+			for _, selection := range items.SelectionSet {
+				if field, ok := selection.(*ast.Field); ok && field.Name == "nodes" {
+					for _, child := range field.SelectionSet {
+						f, ok := child.(*ast.Field)
+						if !ok || (f.Name != "id" && f.Name != "name" && f.Name != "fullyQualifiedName") {
+							t.Errorf("unexpected field detail in %s", root.Name)
+							fmt.Fprint(w, `{"errors":[{"message":"field provenance unavailable"}]}`)
+							return
+						}
+					}
+				}
+			}
+			nodes = []graphNode{{ID: "a", Name: "A", FullyQualifiedName: "[A]"}}
+			total = 2
+			more = variables["after"] == nil
+			if !more {
+				if variables["after"] != "next" {
+					t.Errorf("field cursor: %v", variables)
+				}
+				nodes = append(nodes, graphNode{ID: "b", Name: "B", FullyQualifiedName: "[B]"})
+			}
+		}
+		page := &graphPage{Nodes: nodes, Total: &total, Info: &graphInfo{More: &more, Cursor: new("next")}}
+		container := "embedded"
+		parent := graphNode{ID: "emb-1", Name: "Local", Items: page}
+		if root.Name == "publishedDatasourcesConnection" {
+			container = "parents"
+			tags := &graphTags{Total: new(1), Info: &graphInfo{More: new(false)}}
+			tags.Nodes = append(tags.Nodes, struct {
+				Name string `json:"name"`
+			}{"Tag"})
+			parent = graphNode{ID: "pub", LUID: "ds-1", Name: "Published", Items: page, Description: new("Meaning"), Tags: tags}
+		}
+		result := graphPage{Nodes: []graphNode{parent}, Total: new(1), Info: &graphInfo{More: new(false)}}
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{container: result}}); err != nil {
+			t.Error(err)
+		}
+	})
+	got, err := c.WorkbookDatasources(t.Context(), "wb-1")
+	if err != nil || !got.Complete || len(got.Datasources) != 2 {
+		t.Fatalf("got %+v, error %v", got, err)
+	}
+	for _, ds := range got.Datasources {
+		if !ds.Complete || len(ds.Fields) != 2 || ds.Fields[0].MetadataID != "a" || ds.Fields[1].MetadataID != "b" || len(ds.Tables) != 1 || len(ds.Databases) != 1 {
+			t.Fatalf("incomplete datasource: %+v", ds)
+		}
+	}
+	local, published := got.Datasources[0], got.Datasources[1]
+	if len(local.Flows) != 1 || len(local.Sheets) != 1 || published.Description == nil || *published.Description != "Meaning" || !published.TagsObserved || len(published.Tags) != 1 || published.Tags[0] != "Tag" {
+		t.Fatalf("missing datasource details: %+v", got.Datasources)
 	}
 }

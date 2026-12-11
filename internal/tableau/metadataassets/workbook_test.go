@@ -71,7 +71,7 @@ func TestWorkbookLocalFieldDescriptionAndNestedColumnPagination(t *testing.T) {
 			fmt.Fprint(w, `{"data":{"embedded":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"embedded-meta","name":"Local","items":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}]}}}`)
 		}
 	})
-	got, err := c.WorkbookDatasources(t.Context(), "wb-1")
+	got, err := c.WorkbookFieldDescriptions(t.Context(), "wb-1")
 	if err != nil || !got.Complete || calls != 1 || len(got.Datasources) != 1 || len(got.Datasources[0].Fields) != 1 {
 		t.Fatalf("got %+v, calls %d, error %v", got, calls, err)
 	}
@@ -248,42 +248,6 @@ func TestWorkbookRejectsConflictingRepeatedParentIdentity(t *testing.T) {
 	got, err := c.WorkbookDatasources(t.Context(), "wb-1")
 	if err == nil || got.Complete || len(got.Datasources) != 2 {
 		t.Fatalf("got %+v, error %v", got, err)
-	}
-}
-
-func TestWorkbookFieldRelationsPageIndependently(t *testing.T) {
-	for _, relation := range []string{"relatedSheets", "referencedFields"} {
-		t.Run(relation, func(t *testing.T) {
-			c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
-				var q struct {
-					Query     string         `json:"query"`
-					Variables map[string]any `json:"variables"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
-					t.Fatal(err)
-				}
-				if q.Variables["parent"] != "embedded-meta" || q.Variables["field"] != "field-meta" || q.Variables["after"] != "next" {
-					t.Fatalf("query variables %+v", q.Variables)
-				}
-				if relation == "relatedSheets" && !strings.Contains(q.Query, "items:downstreamSheetsConnection") {
-					t.Fatalf("query %s", q.Query)
-				}
-				if relation == "referencedFields" && !strings.Contains(q.Query, "items:fieldsConnection") {
-					t.Fatalf("query %s", q.Query)
-				}
-				fmt.Fprint(w, `{"data":{"embedded":{"nodes":[{"id":"embedded-meta","items":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"field-meta","items":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"second","name":"Second","luid":"sheet-2"}]}}]}}]}}}`)
-			})
-			initial := &graphPage{Nodes: []graphNode{{ID: "first", Name: "First", LUID: "sheet-1"}}, Total: new(2), Info: &graphInfo{More: new(true), Cursor: new("next")}}
-			budget := 0
-			rows, err := c.fieldRelation(t.Context(), "embedded-meta", "field-meta", relation, initial, &budget, true, nil)
-			kind := "field"
-			if relation == "relatedSheets" {
-				kind = "sheet"
-			}
-			if err != nil || budget != 1 || len(rows) != 2 || rows[0].MetadataID != "first" || rows[1].MetadataID != "second" || rows[1].Type != kind {
-				t.Fatalf("rows %+v, requests %d, error %v", rows, budget, err)
-			}
-		})
 	}
 }
 
