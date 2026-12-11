@@ -76,9 +76,7 @@ func referenceLeaf(command *cobra.Command) bool {
 func writeOperationalReference(out io.Writer, owner, focus *cobra.Command) {
 	if owner.Name() == "completion" && owner.Parent() == owner.Root() {
 		fmt.Fprintf(out, "Usage: %s <bash|zsh|fish|powershell>\n", owner.CommandPath())
-		for _, note := range referenceActionNotes(owner) {
-			fmt.Fprintln(out, note)
-		}
+		fmt.Fprintln(out, owner.Long)
 		return
 	}
 	actions := directHelpActions(owner)
@@ -488,7 +486,6 @@ func referenceActionNotes(action *cobra.Command) []string {
 		"pulse metric list":         {"--all: <=10000; incomplete traversal fails."},
 		"pulse subscription list":   {"Current authenticated user only. Default: 25 subscriptions. --all: <=10000 across 100 pages; continuation is available with --cursor and the same --limit.", "A user-filtered Tableau response does not establish whether group-derived follows are included. Missing metric or definition details retain subscription IDs with a partial warning."},
 		"last":                      {"Displays the last saved result; never repeats its command or writes."},
-		"completion":                {"Writes a shell script to stdout (not JSON). Installers normally enable it automatically.", "Session: Bash source <(tadx completion bash); Fish tadx completion fish | source.", "Zsh: autoload -Uz compinit; compinit; source <(tadx completion zsh)", "PowerShell: tadx completion powershell | Out-String | Invoke-Expression.", "For persistence, put the corresponding command in your shell profile."},
 	}
 	switch path {
 	case "capability list", "admin label-value list", "admin label-category list", "catalog label list", "env list", "workspace list", "workspace status":

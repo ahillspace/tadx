@@ -246,7 +246,13 @@ func TestCompletionHelpTreatsUnregisteredUtilityAsExecutable(t *testing.T) {
 	root.AddCommand(completion)
 	installCategoryHelp(root)
 	got := renderedHelp(t, completion)
-	for _, want := range []string{"Usage: tadx completion <bash|zsh|fish|powershell>", "Writes a shell script to stdout (not JSON)", "Out-String | Invoke-Expression"} {
+	for _, want := range []string{
+		"Usage: tadx completion <bash|zsh|fish|powershell>",
+		"Writes a shell script to stdout (not JSON)",
+		"install and load bash-completion", "source <(tadx completion bash)",
+		"compinit", "completion fish | source", "Out-String | Invoke-Expression",
+		"shell profile", "~/.bashrc", ".zshrc", "config.fish", "CurrentUserAllHosts",
+	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q: %s", want, got)
 		}
@@ -266,7 +272,7 @@ func TestCompletionHelpTreatsUnregisteredUtilityAsExecutable(t *testing.T) {
 	}
 }
 
-func TestSharedReferenceNotesCoverAcceptedSetupMembershipAndCompletionGuidance(t *testing.T) {
+func TestSharedReferenceNotesCoverAcceptedSetupAndMembershipGuidance(t *testing.T) {
 	tests := []struct {
 		path string
 		want []string
@@ -275,7 +281,6 @@ func TestSharedReferenceNotesCoverAcceptedSetupMembershipAndCompletionGuidance(t
 		{path: "admin user inspect", want: []string{"--id", "--name", "--username", "alias"}},
 		{path: "admin group inspect", want: []string{"Embedded Analytics", "Cloud+", "unknown, not false"}},
 		{path: "admin group update", want: []string{"--set-members replaces all direct members", "--member-id requires --set-members", "clears membership"}},
-		{path: "completion", want: []string{"stdout", "source <(tadx completion bash)", "shell profile"}},
 	}
 	for _, test := range tests {
 		t.Run(test.path, func(t *testing.T) {
