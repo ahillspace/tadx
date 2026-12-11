@@ -250,6 +250,48 @@ func (m *Manager) Unregister(ctx context.Context, name string) (Record, error) {
 	return removed, err
 }
 
+// ResolveForDeletion checks the starting defaults before any batch row can
+// benefit from another row removing the last alternative. Delete rechecks the
+// current defaults under the configuration lock.
+func (m *Manager) ResolveForDeletion(ctx context.Context, cfg config.Config, name string, preview bool) (Record, error) {
+	record, err := m.resolveWithConfig(ctx, cfg, name, "", !preview)
+	if err != nil {
+		return Record{}, err
+	}
+	if err := validateDefaultReferences(cfg, record.Name); err != nil {
+		return Record{}, err
+	}
+	return record, nil
+}
+
+// IsManagedControlEntry recognizes direct children of .tadx owned by cleanup
+// or download coordination. A genuine download lock has no contents.
+func IsManagedControlEntry(entry os.DirEntry) (bool, error) {
+	if entry.IsDir() {
+		return slices.Contains(cleanClasses["all"], entry.Name()), nil
+	}
+	if entry.Name() != downloadLockName || !entry.Type().IsRegular() {
+		return false, nil
+	}
+	info, err := entry.Info()
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular() && info.Size() == 0, nil
+}
+
+type stagedCleanupError struct {
+	path  string
+	cause error
+}
+
+func (e *stagedCleanupError) Error() string {
+	return fmt.Sprintf("workspace was unregistered but staged files remain at %q: %v", e.path, e.cause)
+}
+
+func (e *stagedCleanupError) Unwrap() error               { return e.cause }
+func (e *stagedCleanupError) StagedWorkspacePath() string { return e.path }
+
 // DeleteRequest binds deletion to one expected identity and the caller's fresh
 // content policy. Revalidate runs with exclusive lifecycle and artifact
 // ownership, before the root can be staged or its registration changed.
@@ -347,7 +389,7 @@ func (m *Manager) Delete(ctx context.Context, request DeleteRequest) (Record, er
 	}
 	// An installed unregistration finishes removing the files it no longer names.
 	if removeErr := os.RemoveAll(tombstone); removeErr != nil {
-		return Record{}, errors.Join(err, fmt.Errorf("workspace was unregistered but staged files remain at %q: %w", tombstone, removeErr))
+		return removed, errors.Join(err, &stagedCleanupError{path: tombstone, cause: removeErr})
 	}
 	return removed, err
 }

@@ -54,7 +54,7 @@ func TestWorkspaceRemovalRequiresDefaultReassignmentThroughCLI(t *testing.T) {
 }
 
 func TestWorkspaceDeletionProtectsUnmanagedArtifactFilesThroughCLI(t *testing.T) {
-	for _, extra := range []string{"", "clean-pulled", "artifacts/lineage/notes.txt", "artifacts/lineage/workbook/notes.txt", "artifacts/.tadx-personal/notes.txt", "artifacts/workbook/.tadx-personal/notes.txt", "artifact-notes", "artifact-nested", "artifact-lock", ".tadx.lock.bak", ".tadx.lock/notes.txt", ".tadx-workspace-" + strings.Repeat("a", 64) + ".lock"} {
+	for _, extra := range []string{"", "clean-pulled", ".tadx/notes.txt", ".tadx/extra/notes.txt", ".tadx/cache", ".tadx/tmp.lock", "artifacts/lineage/notes.txt", "artifacts/lineage/workbook/notes.txt", "artifacts/.tadx-personal/notes.txt", "artifacts/workbook/.tadx-personal/notes.txt", "artifact-notes", "artifact-nested", "artifact-lock", ".tadx.lock.bak", ".tadx.lock/notes.txt", ".tadx-workspace-" + strings.Repeat("a", 64) + ".lock"} {
 		t.Run(extra, func(t *testing.T) {
 			directory := t.TempDir()
 			root := filepath.Join(directory, "development")
@@ -111,7 +111,7 @@ func TestWorkspaceDeletionProtectsUnmanagedArtifactFilesThroughCLI(t *testing.T)
 					t.Fatal(err)
 				}
 			}
-			if exit, out := run("workspace", "delete", "development", "--preview"); exit != 0 || !strings.Contains(out, "dirty: "+strconv.FormatBool(hasExtra)) {
+			if exit, out := run("workspace", "delete", "development", "--preview"); exit != 0 || !strings.Contains(out, "dirty: "+strconv.FormatBool(hasExtra)) || (hasExtra && (!strings.Contains(out, "--force") || strings.Contains(out, "Run without --preview"))) {
 				t.Errorf("deletion preview: exit=%d %s", exit, out)
 			}
 			exit, out := run("workspace", "delete", "development")

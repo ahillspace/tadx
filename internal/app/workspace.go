@@ -180,8 +180,12 @@ func (a *workspaceRuntime) Unregister(ctx context.Context, input workspaceaction
 	return workspaceIdentity(item), err
 }
 
-func (a *workspaceRuntime) ResolveWorkspace(ctx context.Context, name string) (workspaceaction.DeletionTarget, error) {
-	item, err := a.manager().Resolve(ctx, name, "")
+func (a *workspaceRuntime) ResolveWorkspace(ctx context.Context, name string, preview bool) (workspaceaction.DeletionTarget, error) {
+	cfg, err := a.runtime.configuration()
+	if err != nil {
+		return workspaceaction.DeletionTarget{}, err
+	}
+	item, err := a.manager().ResolveForDeletion(ctx, cfg, name, preview)
 	if err != nil {
 		return workspaceaction.DeletionTarget{}, err
 	}
@@ -263,8 +267,20 @@ func workspaceHasUnmanagedEntries(ctx context.Context, root string, managedPaths
 				dirty = true
 			}
 		case ".tadx":
-			if len(parts) == 1 {
-				return nil
+			if len(parts) == 1 && !entry.IsDir() {
+				dirty = true
+			}
+			if len(parts) == 2 {
+				managed, err := workspacecore.IsManagedControlEntry(entry)
+				if err != nil {
+					return err
+				}
+				if !managed {
+					dirty = true
+					if entry.IsDir() {
+						return filepath.SkipDir
+					}
+				}
 			}
 		case "artifacts":
 			if len(parts) == 1 && entry.IsDir() {
