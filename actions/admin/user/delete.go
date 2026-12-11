@@ -113,6 +113,9 @@ func failedDeleteOutput(ctx context.Context, resolver Resolver, in DeleteInput, 
 		luid = user.LUID
 	}
 	result.UserLUID = luid
+	if result.TableauRequestID == "" {
+		result.TableauRequestID = errs.TableauRequestID(cause)
+	}
 	out.Result = &result
 	out.Help = []string{commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", luid, "--full")}
 	if isAssetConflict(cause) {
@@ -133,11 +136,17 @@ func failedDeleteOutput(ctx context.Context, resolver Resolver, in DeleteInput, 
 		}
 		return out, &errs.Error{ID: "admin.user.delete.partial", Kind: errs.KindOperation, Operation: "admin.user.delete", Resource: luid, Environment: in.Environment, Site: in.Site, Summary: summary, Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact user before retrying: " + out.Help[0] + "; reassign owned content before attempting removal again.", TableauRequestID: result.TableauRequestID, Phase: errs.PhaseVerification, Outcome: outcome}
 	}
-	if result.Status == "" {
-		result.Status = "unknown"
+	failure := errs.MutationFailure(errs.Error{
+		ID: "admin.user.delete.failed", Kind: errs.KindOperation, Operation: "admin.user.delete", Resource: luid, Environment: in.Environment, Site: in.Site,
+		Summary: "User deletion failed.", Cause: cause, TableauRequestID: result.TableauRequestID,
+		CorrectiveAction: "Inspect the exact user and Tableau request before retrying: " + out.Help[0],
+	}, result.Status)
+	if failure.Outcome == errs.OutcomeUnknown {
+		failure.ID = "admin.user.delete.outcome_unknown"
+		failure.Summary = "The user delete outcome could not be determined safely."
 	}
-	out.Result = &result
-	return out, &errs.Error{ID: "admin.user.delete.outcome_unknown", Kind: errs.KindOperation, Operation: "admin.user.delete", Resource: luid, Environment: in.Environment, Site: in.Site, Summary: "The user delete outcome could not be determined safely.", Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact user and Tableau request before retrying: " + out.Help[0], TableauRequestID: result.TableauRequestID, Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
+	result.Status = string(failure.Outcome)
+	return out, failure
 }
 
 func isAssetConflict(err error) bool {

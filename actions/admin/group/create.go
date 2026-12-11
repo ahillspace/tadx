@@ -2,7 +2,6 @@ package group
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -78,12 +77,20 @@ type CreateWriter interface {
 }
 
 func Create(ctx context.Context, finder CreateFinder, creator CreateWriter, in CreateInput, preview bool) (CreateOutput, error) {
-	found, err := finder.GroupExists(ctx, in.Name)
-	if err != nil {
-		return CreateOutput{}, err
+	checkName := func() error {
+		found, err := finder.GroupExists(ctx, in.Name)
+		if err != nil {
+			return err
+		}
+		if found {
+			return &errs.Error{ID: "admin.group.create.collision", Kind: errs.KindOperation, Operation: "admin.group.create", Resource: in.Name, Environment: in.Environment, Site: in.Site,
+				Summary: "A group with this exact name already exists.", Retryable: errs.Bool(false), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
+				CorrectiveAction: "Inspect the existing group: " + createRecoveryHint(in, "")}
+		}
+		return nil
 	}
-	if found {
-		return CreateOutput{}, errors.New("an exact group name collision exists")
+	if err := checkName(); err != nil {
+		return CreateOutput{}, err
 	}
 	out := CreateOutput{Plan: CreatePlan{Mode: "preview", Operation: "admin.group.create", Environment: in.Environment, Site: in.Site, Name: in.Name, MinimumSiteRole: in.MinimumSiteRole, ExternalUserEnabled: in.ExternalUserEnabled}, Details: "--full", Help: []string{"Run without --preview to create this exact group."}}
 	if preview {
@@ -91,27 +98,27 @@ func Create(ctx context.Context, finder CreateFinder, creator CreateWriter, in C
 	}
 	out.Plan.Mode = "execute"
 	out.Help = nil
-	found, err = finder.GroupExists(ctx, in.Name)
-	if err != nil {
+	if err := checkName(); err != nil {
 		return CreateOutput{}, err
-	}
-	if found {
-		return CreateOutput{}, errors.New("the group create target changed during revalidation")
 	}
 	g, err := creator.CreateGroup(ctx, CreateRequest{Name: in.Name, MinimumSiteRole: in.MinimumSiteRole, ExternalUserEnabled: in.ExternalUserEnabled})
 	if err != nil {
-		if g.MutationStatus == "unknown" {
-			out.Help = []string{createRecoveryHint(in, g.LUID)}
-			if g.LUID != "" {
-				out.Result = &CreateResult{Status: "unknown", GroupLUID: g.LUID, TableauRequestID: g.RequestID}
-			}
-			resource := g.LUID
-			if resource == "" {
-				resource = in.Name
-			}
-			return out, &errs.Error{ID: "admin.group.create.outcome_unknown", Kind: errs.KindOperation, Operation: "admin.group.create", Resource: resource, Environment: in.Environment, Site: in.Site, Summary: "The group create outcome could not be determined safely.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact group and Tableau request before retrying: " + createRecoveryHint(in, g.LUID), TableauRequestID: g.RequestID, Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
+		out.Help = []string{createRecoveryHint(in, g.LUID)}
+		resource := in.Name
+		if g.LUID != "" {
+			resource = g.LUID
 		}
-		return CreateOutput{}, err
+		failure := errs.MutationFailure(errs.Error{ID: "admin.group.create.failed", Kind: errs.KindOperation, Operation: "admin.group.create", Resource: resource, Environment: in.Environment, Site: in.Site,
+			Summary: "Group creation failed.", Cause: err, TableauRequestID: g.RequestID,
+			CorrectiveAction: "Inspect the exact group and Tableau request before retrying: " + out.Help[0]}, g.MutationStatus)
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.ID = "admin.group.create.outcome_unknown"
+			failure.Summary = "The group create outcome could not be determined safely."
+			if g.LUID != "" {
+				out.Result = &CreateResult{Status: "unknown", GroupLUID: g.LUID, TableauRequestID: failure.TableauRequestID}
+			}
+		}
+		return out, failure
 	}
 	out.Result = &CreateResult{Status: "created", GroupLUID: g.LUID, MinimumSiteRole: g.MinimumSiteRole, ExternalUserEnabled: g.ExternalUserEnabled, TableauRequestID: g.RequestID}
 	if in.MinimumSiteRole != "" && g.MinimumSiteRole == "" {

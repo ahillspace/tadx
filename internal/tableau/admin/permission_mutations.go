@@ -83,7 +83,7 @@ func (c *Client) CreatePermission(ctx context.Context, in PermissionMutationRequ
 	payload.Grantees = []permissionGranteeWriteXML{grantee}
 	response, err := c.write(ctx, http.MethodPut, operation, parts, payload)
 	if err != nil {
-		return permissionWriteFailure(in, err)
+		return mutationWriteFailure(in.ResourceLUID, err)
 	}
 	unknown := MutationResult{Status: "unknown", ResourceLUID: in.ResourceLUID, RequestID: response.TableauRequestID}
 	if err := exactStatus(operation, response, http.StatusOK); err != nil {
@@ -114,19 +114,7 @@ func (c *Client) DeletePermission(ctx context.Context, in PermissionMutationRequ
 		return MutationResult{Status: "not_attempted"}, err
 	}
 	parts = append(parts, in.Rule.PrincipalType+"s", in.Rule.PrincipalLUID, in.Rule.Capability, in.Rule.Mode)
-	result, err := c.delete(ctx, "admin.permission.delete", parts, in.ResourceLUID)
-	if err != nil && result.Status == "" {
-		return permissionWriteFailure(in, err)
-	}
-	return result, err
-}
-
-func permissionWriteFailure(in PermissionMutationRequest, err error) (MutationResult, error) {
-	status := tableau.MutationFailureStatus(err)
-	if status != "unknown" {
-		return MutationResult{Status: status}, err
-	}
-	return MutationResult{Status: "unknown", ResourceLUID: in.ResourceLUID, RequestID: tableau.RequestID(err)}, err
+	return c.delete(ctx, "admin.permission.delete", parts, in.ResourceLUID)
 }
 
 type permissionWriteXML struct {

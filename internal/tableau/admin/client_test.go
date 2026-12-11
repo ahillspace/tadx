@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	coreauth "github.com/ahillspace/tadx/internal/auth"
 	"github.com/ahillspace/tadx/internal/tableau"
@@ -349,5 +350,35 @@ func TestClientNormalizesPermissionFacts(t *testing.T) {
 	result, err := client.GetPermissions(context.Background(), admin.PermissionRequest{ResourceKind: "workbook", ResourceLUID: "workbook-1"})
 	if err != nil || result.Source != "inherited" || len(result.Rules) != 1 || result.Rules[0].PrincipalType != "group" {
 		t.Fatalf("GetPermissions() = %#v, %v", result, err)
+	}
+}
+
+func TestGroupWritesPreserveIncompleteRejectionAsUnknown(t *testing.T) {
+	client := admin.NewClient(tableau.NewTransport(&http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 403, Header: http.Header{"X-Tableau-Request-Id": {"truncated"}}, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}, nil
+	})}, "3.29", nil), session{}, "https://tableau.example")
+	created, err := client.CreateGroup(t.Context(), admin.CreateGroupRequest{Name: "Authors"})
+	if err == nil || created.MutationStatus != "unknown" || created.RequestID != "truncated" {
+		t.Errorf("create=%+v err=%v", created, err)
+	}
+	updated, err := client.UpdateGroup(t.Context(), "g", admin.UpdateGroupRequest{Name: new("Writers")})
+	if err == nil || updated.MutationStatus != "unknown" || updated.RequestID != "truncated" || updated.LUID != "" {
+		t.Errorf("update=%+v err=%v", updated, err)
+	}
+	added, err := client.AddGroupUser(t.Context(), "g", "u")
+	if err == nil || added.Status != "unknown" || added.ResourceLUID != "u" || added.RequestID != "truncated" {
+		t.Errorf("add=%+v err=%v", added, err)
+	}
+	removed, err := client.RemoveGroupUser(t.Context(), "g", "u")
+	if err == nil || removed.Status != "unknown" || removed.ResourceLUID != "u" || removed.RequestID != "truncated" {
+		t.Errorf("remove=%+v err=%v", removed, err)
+	}
+}
+
+func TestGroupCreateSetupFailureNotSubmitted(t *testing.T) {
+	client := admin.NewClient(nil, session{}, "https://tableau.example")
+	created, err := client.CreateGroup(t.Context(), admin.CreateGroupRequest{Name: "Authors"})
+	if err == nil || created.MutationStatus != "not_attempted" || created.RequestID != "" {
+		t.Errorf("create=%+v err=%v", created, err)
 	}
 }

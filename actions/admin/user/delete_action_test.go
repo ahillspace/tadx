@@ -35,6 +35,7 @@ type assetConflictError struct{}
 func (assetConflictError) Error() string {
 	return "Tableau request failed with HTTP 409 code 409003: User asset conflict"
 }
+func (assetConflictError) RequestID() string   { return "delete-request" }
 func (assetConflictError) HTTPStatus() int     { return 409 }
 func (assetConflictError) TableauCode() string { return "409003" }
 
@@ -45,11 +46,11 @@ func TestAssetConflictRetainsUnlicensedReadbackAndRefusedRemoval(t *testing.T) {
 		{LUID: "user-1", Name: "alex@example.com", SiteRole: "Unlicensed"},
 	}}
 
-	out, err := Delete(context.Background(), resolver, deleteResult{result: DeleteResult{Status: "unknown", UserLUID: "user-1", TableauRequestID: "delete-request"}, err: assetConflictError{}}, DeleteInput{Environment: "prod", Site: "site", UserLUID: "user-1"}, false)
+	out, err := Delete(context.Background(), resolver, deleteResult{result: DeleteResult{Status: "not_applied"}, err: assetConflictError{}}, DeleteInput{Environment: "prod", Site: "site", UserLUID: "user-1"}, false)
 	if err == nil || out.Result == nil {
 		t.Fatalf("output=%#v error=%v", out, err)
 	}
-	if out.Result.Status != "unlicensed" || out.Result.RemovalStatus != "refused" || out.Result.LicenseStatus != "unlicensed" || out.Result.UserLUID != "user-1" {
+	if out.Result.Status != "unlicensed" || out.Result.RemovalStatus != "refused" || out.Result.LicenseStatus != "unlicensed" || out.Result.UserLUID != "user-1" || out.Result.TableauRequestID != "delete-request" {
 		t.Fatalf("result=%#v", out.Result)
 	}
 	if len(out.Help) != 1 || out.Help[0] != "tadx admin user inspect --id user-1 --full --environment prod" {
@@ -74,5 +75,26 @@ func TestAssetConflictDoesNotInferUnlicensedWithoutReadback(t *testing.T) {
 	var structured *errs.Error
 	if !errors.As(err, &structured) || structured.Outcome != errs.OutcomeUnknown || structured.Phase != errs.PhaseVerification {
 		t.Fatalf("error=%#v", structured)
+	}
+}
+
+func TestDeleteFailureRetainsProviderOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		outcome errs.Outcome
+		phase   errs.Phase
+	}{
+		{errs.OutcomeNotAttempted, errs.PhaseSetup},
+		{errs.OutcomeNotApplied, errs.PhaseSubmission},
+		{errs.OutcomeUnknown, errs.PhaseSubmission},
+	} {
+		t.Run(string(tc.outcome), func(t *testing.T) {
+			resolver := &deleteResolver{users: []Record{{LUID: "u"}, {LUID: "u"}}}
+			writer := deleteResult{result: DeleteResult{Status: string(tc.outcome), TableauRequestID: "delete-request"}, err: errors.New("delete failed")}
+			out, err := Delete(t.Context(), resolver, writer, DeleteInput{Environment: "test", UserLUID: "u"}, false)
+			failure, ok := errors.AsType[*errs.Error](err)
+			if !ok || failure.Phase != tc.phase || failure.Outcome != tc.outcome || failure.Retryable == nil || *failure.Retryable || failure.TableauRequestID != "delete-request" || out.Result == nil || out.Result.Status != string(tc.outcome) || out.Result.UserLUID != "u" {
+				t.Fatalf("result=%+v failure=%+v", out.Result, failure)
+			}
+		})
 	}
 }

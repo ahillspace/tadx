@@ -190,10 +190,7 @@ func (c *Client) CreateGroup(ctx context.Context, input CreateGroupRequest) (Gro
 	payload := groupWriteXML{Name: optional(input.Name), MinimumSiteRole: optional(input.MinimumSiteRole), ExternalUserEnabled: boolAttr(input.ExternalUserEnabled)}
 	response, err := c.write(ctx, http.MethodPost, "admin.group.create", []string{"groups"}, payload)
 	if err != nil {
-		if tableau.SubmissionAttempted(err) {
-			return Group{Name: input.Name, MutationStatus: "unknown", RequestID: tableau.RequestID(err)}, err
-		}
-		return Group{}, err
+		return Group{Name: input.Name, MutationStatus: tableau.MutationFailureStatus(err), RequestID: tableau.RequestID(err)}, err
 	}
 	unknown := Group{MutationStatus: "unknown", RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.group.create", response, http.StatusCreated); err != nil {
@@ -217,9 +214,9 @@ func (c *Client) UpdateGroup(ctx context.Context, luid string, input UpdateGroup
 	}
 	response, err := c.write(ctx, http.MethodPut, "admin.group.update", []string{"groups", luid}, payload)
 	if err != nil {
-		return Group{}, err
+		return Group{MutationStatus: tableau.MutationFailureStatus(err), RequestID: tableau.RequestID(err)}, err
 	}
-	unknown := Group{LUID: luid, MutationStatus: "unknown", RequestID: response.TableauRequestID}
+	unknown := Group{MutationStatus: "unknown", RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.group.update", response, http.StatusOK); err != nil {
 		return unknown, err
 	}
@@ -242,7 +239,7 @@ func (c *Client) AddGroupUser(ctx context.Context, groupLUID, userLUID string) (
 	payload := userReferenceXML{ID: userLUID}
 	response, err := c.write(ctx, http.MethodPost, "admin.group.member.add", []string{"groups", groupLUID, "users"}, payload)
 	if err != nil {
-		return MutationResult{}, err
+		return mutationWriteFailure(userLUID, err)
 	}
 	unknown := MutationResult{Status: "unknown", ResourceLUID: userLUID, RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.group.member.add", response, http.StatusOK); err != nil {
@@ -325,13 +322,21 @@ func (c *Client) delete(ctx context.Context, operation string, parts []string, l
 	}
 	response, err := c.do(ctx, http.MethodDelete, operation, parts, nil, nil)
 	if err != nil {
-		return MutationResult{}, err
+		return mutationWriteFailure(luid, err)
 	}
 	unknown := MutationResult{Status: "unknown", ResourceLUID: luid, RequestID: response.TableauRequestID}
 	if response.StatusCode != http.StatusNoContent || len(response.Body) != 0 {
 		return unknown, tableau.NewProtocolError(operation, response, fmt.Errorf("%s returned HTTP %d with %d response bytes, expected empty HTTP 204", operation, response.StatusCode, len(response.Body)), false)
 	}
 	return MutationResult{Status: "deleted", ResourceLUID: luid, RequestID: response.TableauRequestID}, nil
+}
+
+func mutationWriteFailure(luid string, err error) (MutationResult, error) {
+	status := tableau.MutationFailureStatus(err)
+	if status != "unknown" {
+		return MutationResult{Status: status}, err
+	}
+	return MutationResult{Status: status, ResourceLUID: luid, RequestID: tableau.RequestID(err)}, err
 }
 
 func exactStatus(operation string, response tableau.Response, expected int) error {
@@ -472,9 +477,6 @@ func decodeGroup(operation string, response tableau.Response, expected string) (
 		return Group{}, mutationProtocol(operation, response, err)
 	}
 	group := normalizeGroup(envelope.Group)
-	if expected != "" && group.LUID == "" {
-		group.LUID = expected
-	}
 	if group.LUID == "" || group.Name == "" || (expected != "" && group.LUID != expected) {
 		return Group{}, mutationProtocol(operation, response, errors.New("group mutation response omitted authoritative identity"))
 	}

@@ -109,14 +109,14 @@ func (a adminGroupAdapter) UpdateGroup(ctx context.Context, luid string, input g
 	return adminGroupRecord(item), err
 }
 
-func (a adminGroupAdapter) AddGroupUser(ctx context.Context, groupLUID, userLUID string) (string, error) {
+func (a adminGroupAdapter) AddGroupUser(ctx context.Context, groupLUID, userLUID string) (groupops.MembershipReceipt, error) {
 	item, err := a.Adapter.AddGroupUser(ctx, groupLUID, userLUID)
-	return item.RequestID, err
+	return groupops.MembershipReceipt{Status: item.Status, RequestID: item.RequestID}, err
 }
 
-func (a adminGroupAdapter) RemoveGroupUser(ctx context.Context, groupLUID, userLUID string) (string, error) {
+func (a adminGroupAdapter) RemoveGroupUser(ctx context.Context, groupLUID, userLUID string) (groupops.MembershipReceipt, error) {
 	item, err := a.Adapter.RemoveGroupUser(ctx, groupLUID, userLUID)
-	return item.RequestID, err
+	return groupops.MembershipReceipt{Status: item.Status, RequestID: item.RequestID}, err
 }
 
 func (a adminGroupAdapter) DeleteGroup(ctx context.Context, luid string) (groupops.DeleteResult, error) {

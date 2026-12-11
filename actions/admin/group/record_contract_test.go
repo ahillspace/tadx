@@ -24,10 +24,10 @@ func (b *recordBackend) DeleteGroup(context.Context, string) (DeleteResult, erro
 	b.writes++
 	return DeleteResult{Status: "deleted", GroupLUID: "g"}, nil
 }
-func (*recordBackend) AddGroupUser(context.Context, string, string) (string, error) {
+func (*recordBackend) AddGroupUser(context.Context, string, string) (MembershipReceipt, error) {
 	panic("unexpected membership addition")
 }
-func (*recordBackend) RemoveGroupUser(context.Context, string, string) (string, error) {
+func (*recordBackend) RemoveGroupUser(context.Context, string, string) (MembershipReceipt, error) {
 	panic("unexpected membership removal")
 }
 
