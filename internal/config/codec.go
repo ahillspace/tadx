@@ -160,17 +160,21 @@ func decodeConfiguration(data []byte) (Config, bool, error) {
 			migrated = true
 		}
 	}
-	// Raw entries are authoritative for pre-existing mappings; generated migration
-	// registrations have no original node and are encoded from their typed values.
-	for alias := range c.InvalidEnvironments {
-		delete(c.Environments, alias)
-	}
-	for name := range c.InvalidWorkspaces {
-		delete(c.Workspaces, name)
-	}
-	c, err = classifyConfiguration(c)
-	if err != nil {
-		return Config{}, false, err
+	if !migrated {
+		c = initial
+	} else {
+		// Raw entries are authoritative for pre-existing mappings; generated migration
+		// registrations have no original node and are encoded from their typed values.
+		for alias := range c.InvalidEnvironments {
+			delete(c.Environments, alias)
+		}
+		for name := range c.InvalidWorkspaces {
+			delete(c.Workspaces, name)
+		}
+		c, err = classifyConfiguration(c)
+		if err != nil {
+			return Config{}, false, err
+		}
 	}
 	c.sourceInvalidEnvironments = cloneInvalidEntries(c.InvalidEnvironments)
 	c.sourceInvalidWorkspaces = cloneInvalidEntries(c.InvalidWorkspaces)
