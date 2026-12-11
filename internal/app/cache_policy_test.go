@@ -114,7 +114,7 @@ func TestCacheRefreshSavedPrerequisites(t *testing.T) {
 				delete(policy.allowed, denied)
 				options.managedPolicy = policy
 				out.Reset()
-				if code := Run(t.Context(), []string{"last", "--json"}, &out, options); code == 0 || !strings.Contains(out.String(), "last.unavailable") || !strings.Contains(out.String(), "administrator-managed policy blocks") || strings.Contains(out.String(), `"result"`) {
+				if code := Run(t.Context(), []string{"last", "--json"}, &out, options); code == 0 || !strings.Contains(out.String(), "policy.denied") || !strings.Contains(out.String(), "administrator-managed policy blocks") || strings.Contains(out.String(), `"result"`) {
 					t.Fatalf("last allowed %s: code=%d output=%s", denied, code, &out)
 				}
 			}

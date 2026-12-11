@@ -99,3 +99,36 @@ func TestManagedPolicyLegacySearchChecksOnlyTypedAdministrativeRows(t *testing.T
 		})
 	}
 }
+
+func TestLastDistinguishesDeniedFromUnavailableResults(t *testing.T) {
+	root := t.TempDir()
+	options := overviewOptions(t, root)
+	options.managedPolicy = fixtureManagedPolicy{state: managedpolicy.StateActive, allowed: map[string]bool{"last": true}}
+	check := func(id, resource string) {
+		t.Helper()
+		var out bytes.Buffer
+		code := Run(t.Context(), []string{"last", "--json"}, &out, options)
+		var response struct {
+			Error          struct{ ID, Resource string }
+			Output, Result json.RawMessage
+		}
+		if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if code != 1 || response.Error.ID != id || response.Error.Resource != resource || response.Output != nil || response.Result != nil || strings.Contains(out.String(), "private-result") {
+			t.Fatalf("want %s for %q without saved data, got code=%d %s", id, resource, code, &out)
+		}
+	}
+	check("last.unavailable", "")
+	store := lastcommand.Store{Path: filepath.Join(root, "last-result.json")}
+	record := value.SavedExecution{Operation: "version.get", Result: json.RawMessage(`{"version":"private-result"}`)}
+	if err := store.Save(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	check("last.unavailable", "")
+	record.RecordedAt = time.Now()
+	if err := store.Save(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	check("policy.denied", "version.get")
+}
