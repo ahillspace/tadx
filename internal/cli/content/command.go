@@ -220,7 +220,7 @@ func newPublish(deps Dependencies) *cobra.Command {
 		short = "Publish workbook artifacts in parallel."
 	}
 	var input workbookops.PublishInput
-	var prepared map[string]workbookops.PublishInput
+	var prepared map[string]workbookops.PublishOutput
 	var artifacts, bindings []string
 	var projectID, projectPath string
 	var preview bool
@@ -258,7 +258,11 @@ func newPublish(deps Dependencies) *cobra.Command {
 				item := input
 				item.ArtifactPath = artifact
 				if prepared != nil {
-					item = prepared[artifact]
+					out := prepared[artifact]
+					if preview {
+						return out, nil
+					}
+					item = out.Plan.PrepareInput(item)
 				}
 				return deps.Publisher.Execute(ctx, item, preview)
 			})

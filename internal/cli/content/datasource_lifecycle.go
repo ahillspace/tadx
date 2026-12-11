@@ -76,7 +76,7 @@ func newDatasourcePull(deps datasourceLifecycleDependencies) *cobra.Command {
 
 func newDatasourcePublish(deps datasourceLifecycleDependencies) *cobra.Command {
 	var input datasourceops.PublishInput
-	var prepared map[string]datasourceops.PublishInput
+	var prepared map[string]datasourceops.PublishOutput
 	var artifacts []string
 	var projectLUID, projectPath string
 	var create, overwrite, appendMode, replace bool
@@ -129,7 +129,11 @@ func newDatasourcePublish(deps datasourceLifecycleDependencies) *cobra.Command {
 				item := input
 				item.ArtifactPath = artifact
 				if prepared != nil {
-					item = prepared[artifact]
+					out := prepared[artifact]
+					if preview {
+						return out, nil
+					}
+					item = out.Plan.PrepareInput(item)
 				}
 				return deps.publisher.PublishDatasource(ctx, item, preview)
 			})

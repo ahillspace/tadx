@@ -115,7 +115,7 @@ func newFlowPull(deps Dependencies) *cobra.Command {
 
 func newFlowPublish(deps Dependencies) *cobra.Command {
 	var input flowops.PublishInput
-	var prepared map[string]flowops.PublishInput
+	var prepared map[string]flowops.PublishOutput
 	var artifacts []string
 	var projectLUID, projectPath string
 	var preview bool
@@ -144,7 +144,11 @@ func newFlowPublish(deps Dependencies) *cobra.Command {
 			item := input
 			item.ArtifactPath = artifact
 			if prepared != nil {
-				item = prepared[artifact]
+				out := prepared[artifact]
+				if preview {
+					return out, nil
+				}
+				item = out.Plan.PrepareInput(item)
 			}
 			return deps.FlowPublisher.PublishFlow(ctx, item, preview)
 		})
