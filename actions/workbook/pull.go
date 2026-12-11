@@ -36,15 +36,12 @@ type ArtifactWriter interface {
 
 // Pull resolves, downloads, and materializes one workbook artifact.
 func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input PullInput) (PullOutput, error) {
-	if err := ValidatePullInput(input); err != nil {
+	selector, err := pullSelector(input)
+	if err != nil {
 		return PullOutput{}, err
 	}
 	if reader == nil || writer == nil {
 		return PullOutput{}, &errs.Error{ID: "workbook.pull.unconfigured", Kind: errs.KindRuntime, Operation: "workbook.pull", Summary: "Workbook pull is not configured.", Retryable: new(false), CorrectiveAction: "Configure workbook pulling before retrying."}
-	}
-	selector := input.Selector
-	if selector.LUID == "" && selector.Name == "" && selector.ProjectPath == "" {
-		selector = identity.Selector{LUID: identity.LUID(input.LUID), Name: input.Name, ProjectPath: input.ProjectPath}
 	}
 	workbook, err := reader.ResolveWorkbook(ctx, selector)
 	if err != nil {
@@ -390,15 +387,23 @@ func pullReferencesError(workbook Record, input PullInput, err error) error {
 
 // ValidatePullInput checks caller-controlled arguments before dependency setup.
 func ValidatePullInput(input PullInput) error {
+	_, err := pullSelector(input)
+	return err
+}
+
+func pullSelector(input PullInput) (identity.Selector, error) {
 	selector := input.Selector
-	if selector.LUID == "" && selector.Name == "" && selector.ProjectPath == "" {
-		selector = identity.Selector{LUID: identity.LUID(input.LUID), Name: input.Name, ProjectPath: input.ProjectPath}
+	flat := identity.Selector{LUID: identity.LUID(input.LUID), Name: input.Name, ProjectPath: input.ProjectPath}
+	if selector == (identity.Selector{}) {
+		selector = flat
+	} else if flat != (identity.Selector{}) && flat != selector {
+		return identity.Selector{}, errs.New(errs.KindUsage, "conflicting workbook selectors")
 	}
 	if strings.TrimSpace(string(selector.LUID)) == "" && strings.TrimSpace(selector.Name) == "" {
-		return errs.New(errs.KindUsage, "one of workbook LUID or name is required")
+		return identity.Selector{}, errs.New(errs.KindUsage, "one of workbook LUID or name is required")
 	}
-	if input.Selector.LUID != "" && (input.Selector.Name != "" || input.Selector.ProjectPath != "") {
-		return errs.New(errs.KindUsage, "a LUID cannot be combined with name or project selectors")
+	if selector.LUID != "" && (selector.Name != "" || selector.ProjectPath != "" || selector.ProjectLUID != "") {
+		return identity.Selector{}, errs.New(errs.KindUsage, "a LUID cannot be combined with name or project selectors")
 	}
-	return nil
+	return selector, nil
 }

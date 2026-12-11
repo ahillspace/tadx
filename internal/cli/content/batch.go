@@ -78,17 +78,24 @@ func publishActivityLabel(kind, artifact string, preview bool) string {
 	return "Publishing " + kind + " " + name
 }
 
+func validatePullIDs(ids []string, name, projectPath string) error {
+	if err := contentbatch.Validate(ids); err != nil {
+		return err
+	}
+	if name != "" || projectPath != "" {
+		return errors.New("--id cannot be combined with --name or --project")
+	}
+	return nil
+}
+
 func batchPullArgs(operation string, ids *[]string, name, projectPath *string, set func(string, string, string)) cobra.PositionalArgs {
 	return func(command *cobra.Command, args []string) error {
 		if err := noContentArgs(operation)(command, args); err != nil {
 			return err
 		}
 		if len(*ids) > 0 {
-			if err := contentbatch.Validate(*ids); err != nil {
+			if err := validatePullIDs(*ids, *name, *projectPath); err != nil {
 				return clierr.Usage(operation, err)
-			}
-			if *name != "" || *projectPath != "" {
-				return clierr.Usage(operation, errors.New("use either --id or exact --name and --project"))
 			}
 			set((*ids)[0], "", "")
 			return nil

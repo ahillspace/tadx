@@ -321,6 +321,8 @@ func TestContentBatchRejectsDuplicateAndInvalidSelectorsBeforeAnyAction(t *testi
 			args []string
 		}{
 			{"pull", []string{"--id", "same", "--id", "same"}},
+			{"pull", []string{"--id", "first", "--name", "Name"}},
+			{"pull", []string{"--id", "first", "--project", "Ops"}},
 			{"pull", []string{"--id", "first", "--id", ""}},
 			{"pull", []string{"--id", "first", "--id", "second", "--name", "Name"}},
 			{"publish", []string{"--artifact", "artifacts/" + kind + "/valid", "--artifact", "../invalid", "--overwrite"}},

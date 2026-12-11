@@ -628,3 +628,24 @@ func TestPullWriteAdmissionOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestPullRejectsMixedSelectorsBeforeSetupAndResolution(t *testing.T) {
+	for _, input := range []workbookops.PullInput{
+		{LUID: "wb-1", Name: "Finance"},
+		{LUID: "wb-1", ProjectPath: "Ops"},
+		{Selector: identity.Selector{LUID: "wb-1"}, Name: "Finance"},
+		{Selector: identity.Selector{LUID: "wb-1", Name: "Finance"}},
+		{Selector: identity.Selector{LUID: "wb-1", ProjectPath: "Ops"}},
+		{Selector: identity.Selector{LUID: "wb-1", ProjectLUID: "project-1"}},
+	} {
+		r := &pullReader{}
+		_, err := workbookops.Pull(t.Context(), r, &pullWriter{}, input)
+		var structured *errs.Error
+		if !errors.As(err, &structured) || structured.Kind != errs.KindUsage || r.resolveCalls != 0 {
+			t.Errorf("Pull(%+v) error = %v, resolve calls = %d", input, err, r.resolveCalls)
+		}
+		if err := workbookops.ValidatePullInput(input); !errors.As(err, &structured) || structured.Kind != errs.KindUsage {
+			t.Errorf("ValidatePullInput(%+v) error = %v", input, err)
+		}
+	}
+}
