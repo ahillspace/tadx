@@ -285,6 +285,39 @@ func (a *Adapter) findExact(ctx context.Context, values []string, filter func([]
 
 // ResolveDatasource resolves one authoritative LUID or exact name and canonical project path.
 func (a *Adapter) ResolveDatasource(ctx context.Context, selector identity.Selector) (Datasource, error) {
+	return a.resolveDatasource(ctx, selector, nil)
+}
+
+// ResolveDatasourceMoveSource uses one named inventory for selection and
+// destination collisions. LUID selection defers a fresh collision read until
+// the destination and any identity changes have been checked.
+func (a *Adapter) ResolveDatasourceMoveSource(ctx context.Context, selector identity.Selector) (Datasource, func(projectLUID string) (bool, error), error) {
+	var occupied map[string]bool
+	if selector.LUID == "" {
+		occupied = make(map[string]bool)
+	}
+	source, err := a.resolveDatasource(ctx, selector, occupied)
+	if err != nil {
+		return Datasource{}, nil, err
+	}
+	return source, func(projectLUID string) (bool, error) {
+		if occupied != nil {
+			return occupied[projectLUID], nil
+		}
+		matches, err := a.FindDatasources(ctx, source.Name, projectLUID)
+		if err != nil {
+			return false, err
+		}
+		for _, match := range matches {
+			if match.LUID != source.LUID {
+				return true, nil
+			}
+		}
+		return false, nil
+	}, nil
+}
+
+func (a *Adapter) resolveDatasource(ctx context.Context, selector identity.Selector, occupied map[string]bool) (Datasource, error) {
 	if a == nil || a.client == nil || a.projects == nil {
 		return Datasource{}, errors.New("datasource resource adapter is not configured for identity resolution")
 	}
@@ -319,6 +352,10 @@ func (a *Adapter) ResolveDatasource(ctx context.Context, selector identity.Selec
 	}
 
 	filterName := datasourceNameFilter(selector.Name)
+	var collisionKey string
+	if occupied != nil {
+		collisionKey = identity.CollisionNameKey(selector.Name)
+	}
 	byLUID := make(map[string]Datasource)
 	seen := make(map[string]tableaudatasource.Datasource)
 	const pageSize = 1000
@@ -341,6 +378,9 @@ func (a *Adapter) ResolveDatasource(ctx context.Context, selector identity.Selec
 		for _, item := range page.Items {
 			if err := recordDatasource(seen, item); err != nil {
 				return Datasource{}, err
+			}
+			if occupied != nil && identity.CollisionNameKey(item.Name) == collisionKey {
+				occupied[item.ProjectLUID] = true
 			}
 			if item.Name != selector.Name {
 				continue
