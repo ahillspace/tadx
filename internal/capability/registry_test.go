@@ -94,10 +94,19 @@ func TestDiscoveriesAreFreshAndSorted(t *testing.T) {
 			t.Fatalf("capabilities are not in exact ID order at %d: %q, %q", i, items[i-1].ID, items[i].ID)
 		}
 	}
-	firstID := items[0].ID
+	definitions := All()
+	if len(items) != len(definitions) {
+		t.Fatalf("got %d discoveries for %d definitions", len(items), len(definitions))
+	}
+	for i, definition := range definitions {
+		if !reflect.DeepEqual(items[i], FromDefinition(definition)) {
+			t.Fatalf("discovery at %d differs from definition %q", i, definition.ID)
+		}
+	}
 	items[0].ID = "changed"
-	if got := AllDiscoveries()[0].ID; got != firstID {
-		t.Fatalf("discovery source retained caller mutation: %q, want %q", got, firstID)
+	items[0].Selectors[0] = "changed"
+	if got := AllDiscoveries()[0]; !reflect.DeepEqual(got, FromDefinition(definitions[0])) {
+		t.Fatalf("discovery source retained caller mutation: %#v", got)
 	}
 }
 
