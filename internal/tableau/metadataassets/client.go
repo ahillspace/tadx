@@ -342,7 +342,7 @@ func validateUpdate(u Update, kind string) error {
 	}
 	return nil
 }
-func (c *Client) update(ctx context.Context, kind, id string, parts []string, u Update) (nodeXML, error) {
+func (c *Client) update(ctx context.Context, kind, id, parent string, u Update) (nodeXML, error) {
 	if err := exact(id); err != nil {
 		return nodeXML{}, err
 	}
@@ -353,6 +353,13 @@ func (c *Client) update(ctx context.Context, kind, id string, parts []string, u 
 	if u.ContactLUID != nil {
 		p.Contact = &contactXML{*u.ContactLUID}
 	}
+	parts := []string{kind + "s", id}
+	if kind == "column" {
+		if err := exact(parent); err != nil {
+			return nodeXML{}, err
+		}
+		parts = []string{"tables", parent, "columns", id}
+	}
 	op := "catalog." + kind + ".update"
 	r, err := c.rest(ctx, http.MethodPut, parts, nil, patchEnvelope{Patch: p}, op)
 	if err != nil {
@@ -360,10 +367,13 @@ func (c *Client) update(ctx context.Context, kind, id string, parts []string, u 
 	}
 	n, err := one(r, op, kind)
 	if err != nil {
-		return nodeXML{Attrs: []xml.Attr{{Name: xml.Name{Local: "id"}, Value: id}}}, err
+		return nodeXML{}, &propertyVerificationError{cause: err}
 	}
 	if err = c.validateNode(n, kind, id); err != nil {
-		return n, protocol(op, r, err)
+		return nodeXML{}, &propertyVerificationError{cause: protocol(op, r, err)}
+	}
+	if kind == "column" && n.attr("parentTableId") != parent {
+		return nodeXML{}, &propertyVerificationError{cause: protocol(op, r, errors.New("updated column parent identity mismatch"))}
 	}
 	if u.Description != nil && (n.ptr("description") == nil || n.attr("description") != *u.Description) {
 		return n, &propertyVerificationError{cause: protocol(op, r, errors.New("metadata update succeeded but description read-back differs"))}
@@ -377,7 +387,7 @@ func (c *Client) update(ctx context.Context, kind, id string, parts []string, u 
 	return n, nil
 }
 func (c *Client) UpdateDatabase(ctx context.Context, id string, u Update) (value.MetadataDatabase, error) {
-	n, e := c.update(ctx, "database", id, []string{"databases", id}, u)
+	n, e := c.update(ctx, "database", id, "", u)
 	v, parse := database(n)
 	if e != nil {
 		return v, e
@@ -385,7 +395,7 @@ func (c *Client) UpdateDatabase(ctx context.Context, id string, u Update) (value
 	return v, parse
 }
 func (c *Client) UpdateTable(ctx context.Context, id string, u Update) (value.MetadataTable, error) {
-	n, e := c.update(ctx, "table", id, []string{"tables", id}, u)
+	n, e := c.update(ctx, "table", id, "", u)
 	v, parse := table(n)
 	if e != nil {
 		return v, e
@@ -393,16 +403,10 @@ func (c *Client) UpdateTable(ctx context.Context, id string, u Update) (value.Me
 	return v, parse
 }
 func (c *Client) UpdateColumn(ctx context.Context, parent, id string, u Update) (value.MetadataColumn, error) {
-	if err := exact(parent); err != nil {
-		return value.MetadataColumn{}, err
-	}
-	n, e := c.update(ctx, "column", id, []string{"tables", parent, "columns", id}, u)
+	n, e := c.update(ctx, "column", id, parent, u)
 	v, parse := column(n)
 	if e != nil {
 		return v, e
-	}
-	if v.Table.LUID != parent {
-		return v, errors.New("updated column parent identity mismatch")
 	}
 	return v, parse
 }
@@ -430,7 +434,7 @@ type tagsEnvelope struct {
 	Tags    []tagXML `xml:"tags>tag"`
 }
 
-// propertyVerificationError marks a completed property response whose read-back value is not verified.
+// propertyVerificationError marks a property response with an unverified target or value.
 // The protocol cause retains request context and conservative retry advice.
 type propertyVerificationError struct{ cause error }
 

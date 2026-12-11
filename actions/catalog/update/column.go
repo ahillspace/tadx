@@ -130,35 +130,23 @@ func (a *ColumnAction) Execute(ctx context.Context, in ColumnInput, preview bool
 	}
 	if request.Description != nil {
 		updated, e := a.writer.UpdateColumn(ctx, in.TableID, in.ID, request)
-		if e != nil {
+		if identityErr := columnValidTarget(updated, in); identityErr != nil {
 			out.Result.Status = "partial"
 			out.Result.Failed = "properties"
-			outcome := errs.OutcomeUnknown
-			if updated.LUID == in.ID {
-				out.Result.Identity = retainedIdentity(current.MetadataIdentity, updated.MetadataIdentity)
-				out.Result.Description = updated.Description
-				out.Result.Tags = slices.Clone(updated.Tags)
-				out.Result.TagsObserved = updated.TagsObserved
-				outcome = errs.OutcomeConfirmed
+			if e == nil {
+				e = &errs.Error{Kind: errs.KindOperation, Summary: identityErr.Error(), Phase: errs.PhaseVerification}
 			}
-			return out, columnFailure(in, "properties", out.Result.Completed, outcome, e)
-		}
-		if updated.LUID != in.ID {
-			out.Result.Status = "partial"
-			out.Result.Failed = "properties"
-			return out, columnFailure(in, "properties", out.Result.Completed, errs.OutcomeUnknown, fmt.Errorf("updated identity does not match target"))
+			return out, columnFailure(in, "properties", out.Result.Completed, errs.OutcomeUnknown, e)
 		}
 		out.Result.Identity = retainedIdentity(current.MetadataIdentity, updated.MetadataIdentity)
 		out.Result.Description = updated.Description
 		out.Result.Tags = slices.Clone(updated.Tags)
 		out.Result.TagsObserved = updated.TagsObserved
-		if request.Description != nil && (updated.Description == nil || *updated.Description != *request.Description) {
+		out.Result.Completed, e = propertyReceipt(request, updated.Description, "", e)
+		if e != nil {
 			out.Result.Status = "partial"
 			out.Result.Failed = "properties"
-			return out, columnFailure(in, "properties", out.Result.Completed, errs.OutcomeConfirmed, propertyVerification("description"))
-		}
-		if request.Description != nil {
-			out.Result.Completed = append(out.Result.Completed, "description")
+			return out, columnFailure(in, "properties", out.Result.Completed, errs.OutcomeConfirmed, e)
 		}
 	}
 	if len(add) > 0 {

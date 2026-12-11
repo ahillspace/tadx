@@ -93,6 +93,25 @@ func tagAdditionReceipt(requested, acknowledged []string) (confirmed, unconfirme
 	return confirmed, unconfirmed
 }
 
+func propertyReceipt(request value.MetadataUpdate, description *string, contact string, cause error) ([]string, error) {
+	completed := []string{}
+	if request.Description != nil {
+		if description != nil && *description == *request.Description {
+			completed = append(completed, "description")
+		} else if cause == nil {
+			cause = propertyVerification("description")
+		}
+	}
+	if request.ContactLUID != nil {
+		if contact == *request.ContactLUID {
+			completed = append(completed, "contact")
+		} else if cause == nil {
+			cause = propertyVerification("contact")
+		}
+	}
+	return completed, cause
+}
+
 func propertyVerification(property string) error {
 	return &errs.Error{Kind: errs.KindOperation, Summary: "Property response did not confirm requested " + property + ".", Retryable: errs.Bool(false), Phase: errs.PhaseVerification}
 }
