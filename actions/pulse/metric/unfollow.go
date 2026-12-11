@@ -49,8 +49,15 @@ func Unfollow(ctx context.Context, reader UnfollowReader, deleter UnfollowDelete
 		}
 	}
 	if err := deleter.DeleteSubscription(ctx, plan.SubscriptionLUID); err != nil {
-		retryable, corrective := errs.CompleteRetryAdvice(err, "Inspect the remote unfollow outcome before retrying.")
-		return UnfollowOutput{}, &errs.Error{ID: "pulse.metric.unfollow.failed", Kind: errs.KindOperation, Operation: "pulse.metric.unfollow", Resource: plan.SubscriptionLUID, Environment: input.Environment, Site: input.Site, Summary: "Pulse metric unfollow failed.", Cause: err, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(err), Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "pulse.metric.unfollow.failed", Kind: errs.KindOperation, Operation: "pulse.metric.unfollow",
+			Resource: plan.SubscriptionLUID, Environment: input.Environment, Site: input.Site,
+			Summary: "Pulse metric unfollow failed.", Cause: err,
+		}, "")
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.CorrectiveAction = "Inspect the exact Pulse subscription and Tableau request outcome before attempting to unfollow again."
+		}
+		return UnfollowOutput{}, failure
 	}
 	output.Result = &UnfollowResult{Status: "unfollowed", SubscriptionLUID: plan.SubscriptionLUID}
 	if plan.MetricLUID != "" {
