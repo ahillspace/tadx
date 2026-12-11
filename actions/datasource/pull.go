@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/errs"
+	"github.com/ahillspace/tadx/internal/identity"
 	"github.com/ahillspace/tadx/internal/pathspec"
 	"github.com/ahillspace/tadx/internal/value"
 	"path"
@@ -49,6 +50,19 @@ func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input P
 			return PullOutput{}, err
 		}
 		return PullOutput{Status: "preview", Workspace: input.WorkspaceName, Datasource: item, Preview: &plan}, nil
+	}
+	// Name resolution selects a list row. Only an ID lookup reads the datasource detail.
+	if input.Selector.LUID == "" {
+		current, err := reader.ResolveDatasource(ctx, identity.Selector{LUID: identity.LUID(item.LUID)})
+		if err != nil {
+			return PullOutput{}, pullOperationError("datasource.pull.resolve", "Datasource revalidation failed.", "Review the exact datasource selector, then retry.", input, item.LUID, err)
+		}
+		if pullIdentity(current) != pullIdentity(item) || current.ProjectName != item.ProjectName {
+			failure := pullOperationError("datasource.pull.target_changed", "The datasource name or project changed during resolution.", "Review the current datasource name and project, then pull again.", input, item.LUID, nil)
+			failure.TableauRequestID = current.RequestID
+			return PullOutput{}, failure
+		}
+		item = current
 	}
 	download, err := reader.DownloadDatasource(ctx, item.LUID)
 	if err != nil {

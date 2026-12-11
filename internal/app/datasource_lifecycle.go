@@ -124,9 +124,9 @@ func (r datasourcePullReader) ResolveDatasource(ctx context.Context, selector id
 
 func (r datasourcePullReader) DownloadDatasource(ctx context.Context, luid string) (datasourceops.Download, error) {
 	progress.SetLabel(ctx, "Downloading datasource")
-	var item resourcedatasource.Download
+	var item tableaudatasource.Download
 	path, err := r.downloads.File(ctx, func(destination io.Writer) (err error) {
-		item, err = r.datasources.DownloadDatasource(ctx, luid, destination)
+		item, err = r.datasources.DownloadDatasourceContent(ctx, luid, destination)
 		return err
 	})
 	return datasourceops.Download{Filename: item.Filename, Path: path, TableauRequestID: item.TableauRequestID}, err

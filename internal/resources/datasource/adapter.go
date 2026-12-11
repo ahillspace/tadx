@@ -503,7 +503,7 @@ func (a *Adapter) DownloadDatasource(ctx context.Context, luid string, destinati
 	if strings.TrimSpace(item.ProjectLUID) == "" {
 		return Download{}, fmt.Errorf("datasource %q omitted its authoritative project LUID", luid)
 	}
-	content, err := a.client.Download(ctx, luid, nil, destination)
+	content, err := a.DownloadDatasourceContent(ctx, luid, destination)
 	if err != nil {
 		return Download{}, err
 	}
@@ -511,4 +511,9 @@ func (a *Adapter) DownloadDatasource(ctx context.Context, luid string, destinati
 		LUID: item.LUID, Name: item.Name, ProjectLUID: item.ProjectLUID, ProjectPath: item.ProjectName,
 		Filename: content.Filename, TableauRequestID: content.TableauRequestID,
 	}, nil
+}
+
+// DownloadDatasourceContent streams native content after the caller has resolved the datasource by LUID.
+func (a *Adapter) DownloadDatasourceContent(ctx context.Context, luid string, destination io.Writer) (tableaudatasource.Download, error) {
+	return a.client.Download(ctx, luid, nil, destination)
 }
