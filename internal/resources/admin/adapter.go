@@ -127,33 +127,68 @@ func (a *Adapter) ListGroups(ctx context.Context, input tableau.ListGroupsReques
 }
 
 func (a *Adapter) ResolveGroup(ctx context.Context, selector GroupSelector, includeMembers bool) (GroupDetail, error) {
+	return a.resolveGroup(ctx, selector, includeMembers, nil)
+}
+
+type groupIndex map[string]tableau.Group
+
+func (a *Adapter) indexGroups(ctx context.Context) (groupIndex, error) {
+	items, err := a.groupInventory(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	byID := make(groupIndex, len(items))
+	for _, item := range items {
+		byID[item.LUID] = item
+	}
+	return byID, nil
+}
+
+func (a *Adapter) resolveGroup(ctx context.Context, selector GroupSelector, includeMembers bool, shared *inspectionRead[groupIndex]) (GroupDetail, error) {
 	if err := a.authorize("admin.group.inspect"); err != nil {
 		return GroupDetail{}, err
 	}
-	name := selector.Name
+	var group tableau.Group
 	if selector.LUID != "" {
-		name = ""
-	}
-	items, err := a.groupInventory(ctx, name)
-	if err != nil {
-		return GroupDetail{}, err
-	}
-	candidates := make([]identity.Candidate, len(items))
-	byLUID := make(map[identity.LUID]tableau.Group, len(items))
-	for i, item := range items {
-		candidates[i] = identity.Candidate{LUID: identity.LUID(item.LUID), Name: item.Name}
-		byLUID[candidates[i].LUID] = item
-	}
-	resolved, err := identity.Resolve(identity.Selector{LUID: identity.LUID(selector.LUID), Name: selector.Name}, candidates)
-	if err != nil {
-		return GroupDetail{}, err
-	}
-	detail := GroupDetail{Group: byLUID[resolved.LUID]}
-	if includeMembers {
-		detail.Members, err = a.allMembers(ctx, detail.Group.LUID)
+		var groups groupIndex
+		var err error
+		if shared == nil {
+			groups, err = a.indexGroups(ctx)
+		} else {
+			groups, err = shared.get(ctx, func() (groupIndex, error) { return a.indexGroups(ctx) })
+		}
 		if err != nil {
 			return GroupDetail{}, err
 		}
+		var found bool
+		group, found = groups[selector.LUID]
+		if !found {
+			return GroupDetail{}, &identity.ResolutionError{Kind: identity.ResolutionNotFound, Selector: identity.Selector{LUID: identity.LUID(selector.LUID)}}
+		}
+	} else {
+		items, err := a.groupInventory(ctx, selector.Name)
+		if err != nil {
+			return GroupDetail{}, err
+		}
+		candidates := make([]identity.Candidate, len(items))
+		byLUID := make(map[identity.LUID]tableau.Group, len(items))
+		for i, item := range items {
+			candidates[i] = identity.Candidate{LUID: identity.LUID(item.LUID), Name: item.Name}
+			byLUID[candidates[i].LUID] = item
+		}
+		resolved, err := identity.Resolve(identity.Selector{Name: selector.Name}, candidates)
+		if err != nil {
+			return GroupDetail{}, err
+		}
+		group = byLUID[resolved.LUID]
+	}
+	detail := GroupDetail{Group: group}
+	if includeMembers {
+		members, err := a.allMembers(ctx, group.LUID)
+		if err != nil {
+			return detail, err
+		}
+		detail.Members = members
 	}
 	return detail, nil
 }
@@ -172,13 +207,6 @@ func (a *Adapter) GroupExists(ctx context.Context, exactName string) (bool, erro
 		}
 	}
 	return false, nil
-}
-
-func (a *Adapter) GetPermissions(ctx context.Context, input tableau.PermissionRequest) (tableau.PermissionSet, error) {
-	if err := a.authorize("admin.permission.inspect"); err != nil {
-		return tableau.PermissionSet{}, err
-	}
-	return a.client.GetPermissions(ctx, input)
 }
 
 func (a *Adapter) CreateUser(ctx context.Context, input tableau.CreateUserRequest) (tableau.User, error) {

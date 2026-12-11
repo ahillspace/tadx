@@ -91,12 +91,23 @@ func adminGroupRecord(item tableauadmin.Group) groupops.Record {
 
 func (a adminGroupAdapter) ResolveGroup(ctx context.Context, selector groupops.Selector, members bool) (groupops.Record, error) {
 	detail, err := a.Adapter.ResolveGroup(ctx, resourceadmin.GroupSelector{LUID: selector.LUID, Name: selector.Name}, members)
+	return adminGroupDetail(detail, err)
+}
+
+func (a adminInspector) ResolveGroup(ctx context.Context, selector groupops.Selector, members bool) (groupops.Record, error) {
+	return adminGroupDetail(a.adapter.ResolveGroup(ctx, resourceadmin.GroupSelector{LUID: selector.LUID, Name: selector.Name}, members))
+}
+
+func adminGroupDetail(detail resourceadmin.GroupDetail, err error) (groupops.Record, error) {
 	item := adminGroupRecord(detail.Group)
+	if err != nil {
+		return item, err
+	}
 	item.Members = make([]groupops.Member, len(detail.Members))
 	for i, member := range detail.Members {
 		item.Members[i] = groupops.Member{LUID: member.LUID, Name: member.Name, SiteRole: member.SiteRole}
 	}
-	return item, err
+	return item, nil
 }
 
 func (a adminGroupAdapter) CreateGroup(ctx context.Context, input groupops.CreateRequest) (groupops.Record, error) {

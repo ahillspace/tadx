@@ -81,10 +81,6 @@ func (o InspectOutput) CompactOutput() any {
 }
 func (o InspectOutput) FullOutput() any {
 	g := o.Group
-	g.Members = append([]Member(nil), g.Members...)
-	if o.membersRequested {
-		g.Members = append([]Member{}, g.Members...)
-	}
 	if g.ExternalUserEnabled == nil {
 		g.ExternalUserEnabledState = "not_reported"
 	}
@@ -92,6 +88,11 @@ func (o InspectOutput) FullOutput() any {
 		g.MembersOmitted = len(g.Members) - memberLimit
 		g.Members = g.Members[:memberLimit]
 	}
+	var members []Member
+	if o.membersRequested {
+		members = []Member{}
+	}
+	g.Members = append(members, g.Members...)
 	return InspectFullResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Group: g, RequestID: o.RequestID, Help: o.Help, Source: o.Source}
 }
 
@@ -102,7 +103,19 @@ type Resolver interface {
 func Inspect(ctx context.Context, resolver Resolver, in InspectInput) (InspectOutput, error) {
 	g, err := resolver.ResolveGroup(ctx, in.Selector, in.IncludeMembers)
 	if err != nil {
-		return InspectOutput{}, err
+		if !in.IncludeMembers || g.LUID == "" {
+			return InspectOutput{}, err
+		}
+		g.Members = nil
+		out := InspectOutput{Status: "partial", Environment: in.Environment, Site: in.Site, Group: g, RequestID: g.RequestID}
+		retryable, advice := errs.CompleteRetryAdvice(err, "Check access to the group's direct members and retry.")
+		return out, &errs.Error{
+			ID: "admin.group.inspect.members", Kind: errs.KindOperation, Operation: "admin.group.inspect",
+			Environment: in.Environment, Site: in.Site, Resource: g.LUID,
+			Summary:   "The group was found but its direct members could not be read.",
+			Completed: []string{"group.resolve"}, Failed: "group.members", Phase: errs.PhaseVerification,
+			Cause: err, Retryable: retryable, CorrectiveAction: advice, TableauRequestID: errs.TableauRequestID(err),
+		}
 	}
 	var help []string
 	if !in.IncludeMembers {

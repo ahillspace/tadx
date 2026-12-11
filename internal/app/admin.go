@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 
 	groupops "github.com/ahillspace/tadx/actions/admin/group"
 	groupmember "github.com/ahillspace/tadx/actions/admin/group/member"
@@ -18,7 +19,10 @@ import (
 )
 
 // remoteAdminCommands composes administration actions without owning CLI behavior.
-type remoteAdminCommands struct{ runtime *runtimeDependencies }
+type remoteAdminCommands struct {
+	runtime    *runtimeDependencies
+	inspectors sync.Map // adminInspectTarget -> *resourceadmin.Inspector
+}
 
 // newRemoteAdminCommands creates the administration composition service used by root wiring.
 func newRemoteAdminCommands(runtime *runtimeDependencies) *remoteAdminCommands {
@@ -36,7 +40,19 @@ func (c *remoteAdminCommands) dependencies() *admincli.Dependencies {
 	}
 }
 
+type adminInspectTarget struct {
+	clientKey
+	alias string
+}
+
+func (c *remoteAdminCommands) inspector(connection adminConnection) adminInspector {
+	key := adminInspectTarget{connection.clientKey, connection.environment.Alias}
+	inspector, _ := c.inspectors.LoadOrStore(key, resourceadmin.NewInspector(connection.adapter))
+	return adminInspector{inspector.(*resourceadmin.Inspector)}
+}
+
 type adminConnection struct {
+	clientKey   clientKey
 	environment config.Environment
 	adapter     *resourceadmin.Adapter
 	inventory   tableaucache.Executor
@@ -49,7 +65,7 @@ func (c *remoteAdminCommands) connect(ctx context.Context, alias string, explici
 		return adminConnection{environment: connection.environment}, err
 	}
 	client := tableauadmin.NewClient(connection.transport, connection.session, connection.environment.URL)
-	return adminConnection{environment: connection.environment, adapter: resourceadmin.NewAdapter(client, c.runtime.checkManagedCapability), inventory: cacheTableauExecutor{checkCapability: c.runtime.checkManagedCapability, transport: connection.transport, session: connection.session, serverURL: connection.environment.URL, siteLUID: connection.session.SiteLUID()}, callerLUID: connection.session.UserLUID()}, nil
+	return adminConnection{clientKey: clientKey{connection.session, connection.transport}, environment: connection.environment, adapter: resourceadmin.NewAdapter(client, c.runtime.checkManagedCapability), inventory: cacheTableauExecutor{checkCapability: c.runtime.checkManagedCapability, transport: connection.transport, session: connection.session, serverURL: connection.environment.URL, siteLUID: connection.session.SiteLUID()}, callerLUID: connection.session.UserLUID()}, nil
 }
 
 func (c *remoteAdminCommands) ListAdminUsers(ctx context.Context, input userops.ListInput) (result userops.ListOutput, resultErr error) {
@@ -295,7 +311,7 @@ func (c *remoteAdminCommands) InspectAdminGroup(ctx context.Context, input group
 		return groupops.InspectOutput{}, remoteSetupError("admin.group.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := groupops.Inspect(ctx, adminGroupAdapter{connection.adapter}, input)
+	output, err := groupops.Inspect(ctx, c.inspector(connection), input)
 	if err != nil {
 		return output, adminActionError("admin.group.inspect", input.Environment, input.Site, err)
 	}
@@ -397,7 +413,7 @@ func (c *remoteAdminCommands) InspectAdminPermission(ctx context.Context, input 
 		}
 		input.PrincipalLUID, input.PrincipalUsername = user.LUID, ""
 	}
-	output, err := permissioninspect.Inspect(ctx, adminPermissionReader{connection.adapter}, input)
+	output, err := permissioninspect.Inspect(ctx, c.inspector(connection), input)
 	return output, adminActionError("admin.permission.inspect", input.Environment, input.Site, err)
 }
 
@@ -447,9 +463,9 @@ func (a adminGroupMemberAdapter) RemoveGroupUser(ctx context.Context, group, use
 	return groupmember.Result{Status: item.Status, GroupLUID: group, UserLUID: item.ResourceLUID, TableauRequestID: item.RequestID}, err
 }
 
-type adminPermissionReader struct{ adapter *resourceadmin.Adapter }
+type adminInspector struct{ adapter *resourceadmin.Inspector }
 
-func (a adminPermissionReader) GetPermissions(ctx context.Context, input permissioninspect.Input) (permissioninspect.PermissionSet, error) {
+func (a adminInspector) GetPermissions(ctx context.Context, input permissioninspect.Input) (permissioninspect.PermissionSet, error) {
 	item, err := a.adapter.GetPermissions(ctx, tableauadmin.PermissionRequest{ResourceKind: input.ResourceKind, ResourceLUID: input.ResourceLUID, DefaultFor: input.DefaultFor})
 	rules := make([]permissioninspect.Rule, len(item.Rules))
 	for i, v := range item.Rules {
