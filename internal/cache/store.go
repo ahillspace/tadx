@@ -256,7 +256,7 @@ func (s *Store) databasePath() string {
 	return filepath.Join(s.root, filepath.FromSlash(s.RelativePath()))
 }
 
-func (s *Store) open(ctx context.Context, refresh ...bool) (*sql.DB, error) {
+func (s *Store) connect(ctx context.Context, readOnly bool) (*sql.DB, error) {
 	if s.targetErr != nil {
 		return nil, s.targetErr
 	}
@@ -265,8 +265,10 @@ func (s *Store) open(ctx context.Context, refresh ...bool) (*sql.DB, error) {
 	}
 	path := s.databasePath()
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("create cache directory: %w", err)
+	if !readOnly {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create cache directory: %w", err)
+		}
 	}
 	// The cache now stores users, emails, permissions, and inventory; refuse to
 	// follow a symlinked directory so the database cannot be redirected elsewhere.
@@ -277,7 +279,10 @@ func (s *Store) open(ctx context.Context, refresh ...bool) (*sql.DB, error) {
 	if dirInfo.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("cache directory must not be a symlink")
 	}
-	if info, err := os.Lstat(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if !dirInfo.IsDir() {
+		return nil, errors.New("cache directory must be a directory")
+	}
+	if info, err := os.Lstat(path); err != nil && (readOnly || !errors.Is(err, os.ErrNotExist)) {
 		return nil, fmt.Errorf("inspect cache database: %w", err)
 	} else if err == nil && !info.Mode().IsRegular() {
 		return nil, errors.New("cache database must be a regular file")
@@ -286,13 +291,25 @@ func (s *Store) open(ctx context.Context, refresh ...bool) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if readOnly {
+		// Keep SQLite locking and WAL visibility while preventing database creation.
+		dsn += "&mode=ro"
+	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open cache database: %w", err)
 	}
 	db.SetMaxOpenConns(8)
 	db.SetMaxIdleConns(8)
-	if err := ensureSchema(ctx, db, path); err != nil {
+	return db, nil
+}
+
+func (s *Store) open(ctx context.Context, refresh ...bool) (*sql.DB, error) {
+	db, err := s.connect(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureSchema(ctx, db, s.databasePath()); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -551,24 +568,31 @@ func (s *Store) Status(ctx context.Context, selection Selection) (StatusResult, 
 	if err := validateSelection(selection.Environment, selection.SiteSelected); err != nil {
 		return StatusResult{}, err
 	}
-	db, err := s.open(ctx)
+	empty := StatusResult{Environment: selection.Environment, Site: selection.Site, Path: s.RelativePath()}
+	db, err := s.connect(ctx, true)
+	if errors.Is(err, os.ErrNotExist) {
+		return empty, nil
+	}
 	if err != nil {
 		return StatusResult{}, err
 	}
 	defer db.Close()
-	if err := checkIntegrity(ctx, db); err != nil {
-		return StatusResult{}, err
-	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return StatusResult{}, err
 	}
 	defer tx.Rollback()
+	if err := validateSchema(ctx, tx); err != nil {
+		return StatusResult{}, err
+	}
+	if err := checkIntegrity(ctx, tx); err != nil {
+		return StatusResult{}, err
+	}
 	meta, err := currentGeneration(ctx, tx, selection.Environment, selection.Site)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			retained, retainedErr := retainedCoverage(ctx, tx, selection.Environment, selection.Site, s.now())
-			return StatusResult{Retained: retained, Environment: selection.Environment, Site: selection.Site, Path: s.RelativePath()}, retainedErr
+			empty.Retained, err = retainedCoverage(ctx, tx, selection.Environment, selection.Site, s.now())
+			return empty, err
 		}
 		return StatusResult{}, err
 	}
