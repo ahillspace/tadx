@@ -83,25 +83,26 @@ func label(n nodeXML) (value.ContentLabel, error) {
 	return v, nil
 }
 
-func (c *Client) labelRows(r tableau.Response, op string, t *LabelTarget) ([]value.ContentLabel, error) {
+func labelRows(r tableau.Response, op string, t LabelTarget) ([]value.ContentLabel, error) {
 	nodes, e := many(r, op, "labelList", "label")
 	if e != nil {
 		return nil, e
 	}
 	out := make([]value.ContentLabel, 0, len(nodes))
+	seen := make(map[string]bool, len(nodes))
 	for _, n := range nodes {
 		v, e := label(n)
 		if e != nil {
 			return nil, protocol(op, r, e)
 		}
-		if t != nil && (v.TargetLUID != t.LUID || v.Type != t.Type) {
+		if v.TargetLUID != t.LUID || v.Type != t.Type {
 			return nil, protocol(op, r, fmt.Errorf("label target mismatch: requested type=%q target=%q, returned type=%q target=%q", t.Type, t.LUID, v.Type, v.TargetLUID))
 		}
+		if seen[v.LUID] {
+			return nil, protocol(op, r, errors.New("duplicate label identity"))
+		}
+		seen[v.LUID] = true
 		out = append(out, v)
-	}
-	out, e = unique(out, func(v value.ContentLabel) string { return v.LUID })
-	if e != nil {
-		return nil, protocol(op, r, e)
 	}
 	return out, nil
 }
@@ -126,7 +127,7 @@ func (c *Client) GetLabels(ctx context.Context, t LabelTarget, categories []stri
 	if e != nil {
 		return nil, e
 	}
-	return c.labelRows(r, op, &t)
+	return labelRows(r, op, t)
 }
 func (c *Client) GetLabel(ctx context.Context, id string) (value.ContentLabel, error) {
 	if e := exact(id); e != nil {
@@ -177,7 +178,7 @@ func (c *Client) SetLabel(ctx context.Context, t LabelTarget, u LabelUpdate) (va
 	if e != nil {
 		return value.ContentLabel{}, e
 	}
-	rows, e := c.labelRows(r, op, &t)
+	rows, e := labelRows(r, op, t)
 	if e != nil {
 		return value.ContentLabel{TargetLUID: t.LUID, Type: t.Type}, acknowledged(op, r, e)
 	}
