@@ -25,7 +25,7 @@ func TestBundleRollbackValidatesStageInEveryOriginalTargetState(t *testing.T) {
 					t.Fatal(err)
 				}
 				input.PayloadPath = PayloadFile(t, []byte("prepared"))
-				prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, defaultDirectoryOperations())
+				prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, newDatasourceLookup(input.Metadata.TableauID), defaultDirectoryOperations())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -100,7 +100,7 @@ func TestBundleRollbackPreservesUnverifiableSurvivingStage(t *testing.T) {
 				t.Fatal(err)
 			}
 			input := DatasourcePull{Workspace: workspace, Filename: "Sales.tds", Metadata: validDatasourceMetadata("Sales", "datasource-1"), PayloadPath: PayloadFile(t, []byte("prepared"))}
-			prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, defaultDirectoryOperations())
+			prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, newDatasourceLookup(input.Metadata.TableauID), defaultDirectoryOperations())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -152,7 +152,7 @@ func TestBundleRollbackPreflightsAllStagesBeforeAnyMutation(t *testing.T) {
 	var prepared []preparedDirectory
 	for _, input := range inputs {
 		input.PayloadPath = PayloadFile(t, []byte("prepared"))
-		item, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, defaultDirectoryOperations())
+		item, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, newDatasourceLookup(input.Metadata.TableauID), defaultDirectoryOperations())
 		if err != nil {
 			t.Fatal(err)
 		}

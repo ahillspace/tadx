@@ -157,7 +157,8 @@ func (m *DatasourceManager) Pull(ctx context.Context, input DatasourcePull) (_ D
 	if err != nil {
 		return DatasourcePullResult{}, err
 	}
-	target, existing, err := findDatasourceBySourceIdentity(root, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+	lookup := newDatasourceLookup(input.Metadata.TableauID)
+	target, existing, err := lookup.findManaged(ctx, root, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
 	if err != nil {
 		return DatasourcePullResult{}, err
 	}
@@ -516,47 +517,97 @@ func ensureDatasourceRoot(workspace string) (string, error) {
 	return current, nil
 }
 
-func findDatasourceBySourceIdentity(root, origin, siteLUID, datasourceLUID string) (string, *DatasourceMetadata, error) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
+// A lookup belongs to one preview or locked pull. Filter by requested LUIDs
+// during discovery, then validate exact matches in dependency order.
+type datasourceLookup struct {
+	requested map[string]bool
+	matches   map[string]datasourceMatch
+}
+
+func newDatasourceLookup(luids ...string) *datasourceLookup {
+	lookup := &datasourceLookup{requested: make(map[string]bool, len(luids))}
+	for _, luid := range luids {
+		lookup.requested[luid] = true
+	}
+	return lookup
+}
+
+type datasourceMatch struct {
+	path      string
+	metadata  *DatasourceMetadata
+	duplicate bool
+}
+
+func (lookup *datasourceLookup) findManaged(ctx context.Context, root, origin, siteLUID, datasourceLUID string) (string, *DatasourceMetadata, error) {
+	match, err := lookup.find(ctx, root, origin, siteLUID, datasourceLUID)
+	if err != nil || match.metadata == nil {
 		return "", nil, err
 	}
-	var path string
-	var found *DatasourceMetadata
+	if err := validateManagedDirectory(root, match.path); err != nil {
+		return "", nil, err
+	}
+	if err := validateManagedDatasource(match.path, *match.metadata); err != nil {
+		return "", nil, fmt.Errorf("invalid datasource artifact %q: %w", match.path, err)
+	}
+	return match.path, match.metadata, nil
+}
+
+func (lookup *datasourceLookup) find(ctx context.Context, root, origin, siteLUID, datasourceLUID string) (datasourceMatch, error) {
+	if lookup.matches == nil {
+		if err := lookup.scan(ctx, root); err != nil {
+			return datasourceMatch{}, err
+		}
+	}
+	match := lookup.matches[datasourceIdentityKey(origin, siteLUID, datasourceLUID)]
+	if match.duplicate {
+		return datasourceMatch{}, errors.New("multiple local datasource artifacts claim one Tableau source identity")
+	}
+	return match, nil
+}
+
+func (lookup *datasourceLookup) scan(ctx context.Context, root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	matches := make(map[string]datasourceMatch)
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if hiddenArtifactEntry(entry.Name()) {
 			continue
 		}
 		candidate := filepath.Join(root, entry.Name())
 		if entry.Type()&os.ModeSymlink != 0 {
-			return "", nil, fmt.Errorf("datasource artifact path %q escapes artifact root %q", candidate, root)
+			return fmt.Errorf("datasource artifact path %q escapes artifact root %q", candidate, root)
 		}
 		if !entry.IsDir() {
 			continue
 		}
 		if err := validateDatasourceContainedPath(root, candidate); err != nil {
-			return "", nil, err
+			return err
 		}
 		metadata, err := readDatasourceMetadata(candidate)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return "", nil, err
+			return err
 		}
-		if !sameDatasourceSourceIdentity(metadata, origin, siteLUID, datasourceLUID) {
+		if !lookup.requested[metadata.TableauID] {
 			continue
 		}
-		if err := validateManagedDatasource(candidate, metadata); err != nil {
-			return "", nil, fmt.Errorf("invalid datasource artifact %q: %w", candidate, err)
+		key := datasourceIdentityKey(metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.TableauID)
+		if previous, ok := matches[key]; ok {
+			previous.duplicate = true
+			matches[key] = previous
+			continue
 		}
-		if found != nil {
-			return "", nil, errors.New("multiple local datasource artifacts claim one Tableau source identity")
-		}
-		copy := metadata
-		path, found = candidate, &copy
+		matches[key] = datasourceMatch{path: candidate, metadata: &metadata}
 	}
-	return path, found, nil
+	lookup.matches = matches
+	return nil
 }
 
 func validateManagedDatasource(directory string, metadata DatasourceMetadata) error {
@@ -739,7 +790,6 @@ func recoverDatasourceRoot(root string, operations directoryOperations) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	live := map[string]bool{}
 	var backups, stages, warnings []string
 	for _, entry := range entries {
 		if (strings.HasPrefix(entry.Name(), datasourceBackupPrefix) || strings.HasPrefix(entry.Name(), datasourceStagePrefix)) && !isRealDirectory(entry) {
@@ -751,18 +801,24 @@ func recoverDatasourceRoot(root string, operations directoryOperations) ([]strin
 			backups = append(backups, entry.Name())
 		case strings.HasPrefix(entry.Name(), datasourceStagePrefix):
 			stages = append(stages, entry.Name())
-		case hiddenArtifactEntry(entry.Name()):
-			continue
-		case entry.IsDir() && entry.Type()&os.ModeSymlink == 0:
-			metadata, err := readDatasourceMetadata(filepath.Join(root, entry.Name()))
-			if err == nil {
-				live[datasourceIdentityKey(metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.TableauID)] = true
-			}
 		}
 	}
 	for _, name := range stages {
 		if err := operations.removeAll(filepath.Join(root, name)); err != nil {
 			warnings = append(warnings, fmt.Sprintf("stale datasource staging directory %q could not be removed: %s", name, warningCause(err, "unexpected error")))
+		}
+	}
+	if len(backups) == 0 {
+		return warnings, nil
+	}
+	live := map[string]bool{}
+	for _, entry := range entries {
+		if hiddenArtifactEntry(entry.Name()) || !isRealDirectory(entry) {
+			continue
+		}
+		metadata, err := readDatasourceMetadata(filepath.Join(root, entry.Name()))
+		if err == nil {
+			live[datasourceIdentityKey(metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.TableauID)] = true
 		}
 	}
 	changed := false

@@ -31,7 +31,7 @@ func TestStandalonePullReconcilesInterruptedBundleBeforeAcceptingNewWork(t *test
 				t.Fatal(err)
 			}
 			input.PayloadPath = PayloadFile(t, []byte(`<datasource><connection dbname="interrupted"/></datasource>`))
-			prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, defaultDirectoryOperations())
+			prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, newDatasourceLookup(input.Metadata.TableauID), defaultDirectoryOperations())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +109,7 @@ func TestBundleRecoveryPreservesEditsToItsOwnInstalledGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := DatasourcePull{Workspace: workspace, Filename: "Sales.tds", Metadata: validDatasourceMetadata("Sales", "ds-1"), PayloadPath: PayloadFile(t, []byte(`<datasource/>`))}
-	prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, defaultDirectoryOperations())
+	prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, newDatasourceLookup(input.Metadata.TableauID), defaultDirectoryOperations())
 	if err != nil {
 		t.Fatal(err)
 	}

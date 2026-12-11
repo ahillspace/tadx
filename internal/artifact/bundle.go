@@ -131,6 +131,10 @@ func (m *WorkbookBundleManager) Pull(ctx context.Context, input WorkbookBundlePu
 
 	datasourceResults := make([]DatasourcePullResult, 0, len(input.Datasources))
 	pathsByLUID := make(map[string]string, len(input.Datasources))
+	lookup := newDatasourceLookup()
+	for _, datasource := range input.Datasources {
+		lookup.requested[datasource.Metadata.TableauID] = true
+	}
 	for _, datasource := range input.Datasources {
 		if datasource.Overwrite {
 			return WorkbookBundlePullResult{}, fmt.Errorf("datasource dependency %q cannot inherit workbook overwrite authorization", datasource.Metadata.TableauID)
@@ -142,7 +146,7 @@ func (m *WorkbookBundleManager) Pull(ctx context.Context, input WorkbookBundlePu
 		if !sameFilesystemPath(datasourceWorkspace, workspace) {
 			return WorkbookBundlePullResult{}, errors.New("workbook bundle artifacts must use one workspace")
 		}
-		item, result, prepareErr := m.prepareDatasource(ctx, workspace, datasourceRoot, datasource, operations)
+		item, result, prepareErr := m.prepareDatasource(ctx, workspace, datasourceRoot, datasource, lookup, operations)
 		if prepareErr != nil {
 			return WorkbookBundlePullResult{}, prepareErr
 		}
@@ -196,7 +200,7 @@ func (m *WorkbookBundleManager) Pull(ctx context.Context, input WorkbookBundlePu
 	return WorkbookBundlePullResult{Workbook: workbookResult, Datasources: datasourceResults}, nil
 }
 
-func (m *WorkbookBundleManager) prepareDatasource(ctx context.Context, workspace, root string, input DatasourcePull, operations directoryOperations) (preparedDirectory, DatasourcePullResult, error) {
+func (m *WorkbookBundleManager) prepareDatasource(ctx context.Context, workspace, root string, input DatasourcePull, lookup *datasourceLookup, operations directoryOperations) (preparedDirectory, DatasourcePullResult, error) {
 	if strings.TrimSpace(input.Metadata.TableauID) == "" || strings.TrimSpace(input.Metadata.Name) == "" {
 		return preparedDirectory{}, DatasourcePullResult{}, errors.New("datasource artifact requires Tableau ID and name")
 	}
@@ -216,16 +220,22 @@ func (m *WorkbookBundleManager) prepareDatasource(ctx context.Context, workspace
 		return preparedDirectory{}, DatasourcePullResult{}, fmt.Errorf("unsupported datasource artifact filename %q", input.Filename)
 	}
 	filename := portableComponent(strings.TrimSuffix(nativeName, nativeExtension), "datasource", maxPortableComponentBytes-len(nativeExtension)) + nativeExtension
-	target, existing, err := findDatasourceBySourceIdentity(root, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+	match, err := lookup.find(ctx, root, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
 	if err != nil {
 		return preparedDirectory{}, DatasourcePullResult{}, err
 	}
+	target := match.path
 	if target == "" {
 		target = filepath.Join(root, datasourceIdentityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID))
-		existing, err = inspectDatasourceTarget(root, target, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
-		if err != nil {
-			return preparedDirectory{}, DatasourcePullResult{}, err
-		}
+	}
+	// Staging previous dependencies can take time. Recheck this destination's
+	// identity and managed files before using its baseline.
+	existing, err := inspectDatasourceTarget(root, target, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+	if err != nil {
+		return preparedDirectory{}, DatasourcePullResult{}, err
+	}
+	if existing == nil && match.path != "" {
+		return preparedDirectory{}, DatasourcePullResult{}, fmt.Errorf("datasource artifact %q disappeared during bundle preparation", target)
 	}
 	var warnings []string
 	if existing != nil {
