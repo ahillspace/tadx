@@ -64,7 +64,12 @@ func Delete(ctx context.Context, resolver Resolver, deleter Deleter, input Delet
 
 func deleteOperationError(id string, input DeleteInput, summary, fallback string, cause error, resource string) error {
 	retryable, correctiveAction := errs.CompleteRetryAdvice(cause, fallback)
-	return &errs.Error{ID: id, Kind: errs.KindOperation, Operation: "workbook.delete", Resource: resource, Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(cause)}
+	return &errs.Error{
+		ID: id, Kind: errs.KindOperation, Operation: "workbook.delete", Resource: resource,
+		Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause,
+		Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(cause),
+		Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
+	}
 }
 
 func deleteUsage(field, message string) error {
