@@ -88,14 +88,24 @@ func (a *Service) Clean(ctx context.Context, input CleanInput) (CleanOutput, err
 		return CleanOutput{}, &errs.Error{ID: "workspace.clean.usage", Kind: errs.KindUsage, Operation: "workspace.clean", Summary: message, Cause: errors.New(message), Retryable: errs.Bool(false), CorrectiveAction: "Select one exact workspace and disposable cleanup class."}
 	}
 	result, err := a.Cleaner.Clean(ctx, input)
-	if err != nil {
-		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Inspect the selected workspace state before retrying: "+commandhint.Command("workspace", "status", "--workspace", input.Workspace))
-		return CleanOutput{}, &errs.Error{ID: "workspace.clean.failed", Kind: errs.KindOperation, Operation: "workspace.clean", Resource: input.Workspace, Summary: "Workspace cleanup failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction}
-	}
+	nextCommand := commandhint.Command("workspace", "status", "--workspace", input.Workspace)
 	result.Status, result.Workspace, result.Class = "cleaned", input.Workspace, input.Class
-	if input.Preview {
+	if err != nil {
+		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Inspect the selected workspace state before retrying: "+nextCommand)
+		failure := &errs.Error{ID: "workspace.clean.failed", Kind: errs.KindOperation, Operation: "workspace.clean", Resource: input.Workspace, Summary: "Workspace cleanup failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction}
+		if input.Preview || len(result.Removed) == 0 {
+			return CleanOutput{}, failure
+		}
+		result.Status = "partial"
+		failure.Summary = "Workspace cleanup stopped after removing some disposable state."
+		failure.Phase, failure.Outcome = errs.PhasePersistence, errs.OutcomeConfirmed
+		failure.Completed = result.Removed
+		nextCommand = commandhint.Command("workspace", "clean", "--workspace", input.Workspace, "--class", input.Class, "--preview")
+		failure.CorrectiveAction = "Resolve the reported error and preview the remaining disposable state: " + nextCommand
+		err = failure
+	} else if input.Preview {
 		result.Status = "preview"
 	}
 	result.CanonicalArtifactsPreserved = true
-	return CleanOutput{CleanResult: result, Help: []string{commandhint.Command("workspace", "status", "--workspace", input.Workspace)}}, nil
+	return CleanOutput{CleanResult: result, Help: []string{nextCommand}}, err
 }

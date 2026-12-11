@@ -52,8 +52,12 @@ func PreviewClean(ctx context.Context, root, class string) (CleanResult, error) 
 	return clean(ctx, root, class, true)
 }
 
-func clean(ctx context.Context, root, class string, preview bool) (_ CleanResult, err error) {
+func clean(ctx context.Context, root, class string, preview bool) (result CleanResult, err error) {
 	defer func() {
+		if preview && err != nil {
+			result = CleanResult{}
+		}
+		sort.Strings(result.Removed)
 		absolute, _ := filepath.Abs(root)
 		err = errs.WithWorkspaceRelativePaths(err, root, absolute)
 	}()
@@ -87,29 +91,27 @@ func clean(ctx context.Context, root, class string, preview bool) (_ CleanResult
 		defer held.Release()
 	}
 
-	result := CleanResult{}
 	for _, child := range children {
 		if err := ctx.Err(); err != nil {
-			return CleanResult{}, err
+			return result, err
 		}
 		target := filepath.Join(control, child)
 		entries, bytes, exists, err := measureDisposable(ctx, target)
 		if err != nil {
-			return CleanResult{}, err
+			return result, err
 		}
 		if !exists {
 			continue
 		}
 		if !preview {
 			if err := os.RemoveAll(target); err != nil {
-				return CleanResult{}, fmt.Errorf("remove disposable workspace state %q: %w", child, err)
+				return result, fmt.Errorf("remove disposable workspace state %q: %w", child, err)
 			}
 		}
 		result.EntriesRemoved += entries
 		result.BytesRemoved += bytes
 		result.Removed = append(result.Removed, filepath.ToSlash(filepath.Join(".tadx", child)))
 	}
-	sort.Strings(result.Removed)
 	return result, nil
 }
 
