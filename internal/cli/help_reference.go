@@ -128,7 +128,7 @@ func writeOperationalReference(out io.Writer, owner, focus *cobra.Command) {
 				continue
 			}
 			text := referenceSharedText(shared[name])
-			if name == "workspace" || name == "cache" || name == "preview" {
+			if focus == nil && !referenceLeaf(owner) && (name == "workspace" || name == "cache" || name == "preview") {
 				var scope []string
 				for _, action := range actions {
 					if action.Flags().Lookup(name) != nil {
@@ -299,6 +299,9 @@ func referenceSharedText(flag *pflag.Flag) string {
 	case "preview":
 		return "--preview (no writes; mutation gate can be off)"
 	case "workspace":
+		if helpRequired(flag) {
+			return "--workspace (--ws,-w) <name> (required registered workspace)"
+		}
 		return "--workspace (--ws,-w) <name> (registered; directory > env > global)"
 	}
 	return referenceFlagSyntax(flag)
@@ -451,10 +454,10 @@ func referenceActionNotes(action *cobra.Command) []string {
 		"auth logout":               {"Does not revoke the Tableau PAT; configured environment credentials remain usable."},
 		"mutation status":           {"Default: environment and enabled. --full adds canonical server_url, exact site_content_url, and source.", "Enabled reports site consent only. Managed policy restrictions appear separately; other execution checks still apply."},
 		"mutation set":              {"Changes write permission, not credentials. Obtain explicit approval for the requested scope."},
-		"workspace create":          {"Default root: <home>/TADX/workspaces/<name>."},
+		"workspace create":          {"Choose a new workspace root or existing empty real directory.", "Default root: <home>/TADX/workspaces/<name>."},
 		"workspace clone":           {"Source: registered workspace name; destination root must not exist.", "Default root: <home>/TADX/workspaces/<name>."},
 		"workspace delete":          {"Deletes the registered root; --force acknowledges dirty/invalid artifacts. Unregister keeps files."},
-		"workspace register":        {"Uses existing tadx.yaml identity; optional name must agree."},
+		"workspace register":        {"The optional local alias defaults to the name in tadx.yaml."},
 		"workspace clean":           {"Only disposable state; canonical artifact files are preserved."},
 		"admin group inspect":       {"The external-user setting applies to Embedded Analytics usage- or capacity-based licensing with Cloud+ or Tableau+. An omitted provider value is unknown, not false."},
 		"admin group create":        {"--external-user-enabled requests on-demand external users for Embedded Analytics usage- or capacity-based licensing with Cloud+ or Tableau+. If Tableau omits the setting, its value is unknown, not false."},

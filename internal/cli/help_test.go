@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ahillspace/tadx/internal/cli/env"
+	"github.com/ahillspace/tadx/internal/cli/workspace"
 	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/spf13/cobra"
 )
@@ -92,6 +94,40 @@ func TestCategoryHelpNavigatesWithoutExpandingReferences(t *testing.T) {
 	}
 	if strings.Contains(focused, "--limit") || strings.Contains(focused, "\n  list:") {
 		t.Fatalf("focused reference contains sibling action details:\n%s", focused)
+	}
+}
+
+func TestEnvironmentAndWorkspaceReferences(t *testing.T) {
+	root := NewRoot(Dependencies{EnvironmentProfiles: &env.Dependencies{}, Workspaces: &workspace.Dependencies{}})
+	for _, test := range []struct {
+		path  string
+		want  []string
+		avoid string
+	}{
+		{"env default", []string{"--preview (no writes"}, "--preview (default)"},
+		{"env", []string{"--preview (add,default,remove,update)"}, ""},
+		{"workspace clean", []string{"--workspace (--ws,-w) <name> (required"}, "directory > env > global"},
+		{"workspace artifact delete", []string{"--workspace (--ws,-w) <name> (required"}, "directory > env > global"},
+		{"workspace artifact", []string{"--workspace (delete) (--ws,-w) <name> (required"}, "directory > env > global"},
+		{"workspace status", []string{"--workspace (--ws,-w) <name>", "directory > env > global"}, "(required)"},
+		{"workspace create", []string{"new workspace root or existing empty real directory", "<home>/TADX/workspaces/<name>"}, ""},
+		{"workspace register", []string{"local alias", "defaults to the name in tadx.yaml"}, "must agree"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			command, rest, err := root.Find(strings.Fields(test.path))
+			if err != nil || len(rest) != 0 {
+				t.Fatalf("find command: rest=%v err=%v", rest, err)
+			}
+			got := renderedHelp(t, command)
+			for _, want := range test.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q in help:\n%s", want, got)
+				}
+			}
+			if test.avoid != "" && strings.Contains(got, test.avoid) {
+				t.Errorf("unexpected %q in help:\n%s", test.avoid, got)
+			}
+		})
 	}
 }
 
