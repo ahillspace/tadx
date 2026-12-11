@@ -23,7 +23,7 @@ type CreateWriter interface {
 
 func ValidateCreateInput(in CreateInput) error {
 	if !validName(in.Name) {
-		return createUsage("an exact --name containing 1 to 128 characters is required")
+		return createUsage("--name must contain 1 to 128 characters without surrounding whitespace, line breaks or NUL")
 	}
 	if !validDescription(in.Description) {
 		return createUsage("description must contain 1 to 500 characters")
@@ -31,7 +31,10 @@ func ValidateCreateInput(in CreateInput) error {
 	return nil
 }
 func Create(ctx context.Context, reader CreateReader, writer CreateWriter, in CreateInput, preview bool) (WriteOutput, error) {
-	out := WriteOutput{Plan: WritePlan{Mode: "preview", Operation: "admin.label.category.create", Environment: in.Environment, Site: in.Site, Name: in.Name, Effect: "Creates a new shared category; an existing exact name is rejected."}}
+	out := WriteOutput{Plan: WritePlan{Mode: "perform", Operation: "admin.label.category.create", Environment: in.Environment, Site: in.Site, Name: in.Name, Effect: "Creates a new shared category; an existing exact name is rejected."}}
+	if preview {
+		out.Plan.Mode = "preview"
+	}
 	before, err := createBaseline(ctx, reader, in)
 	if err != nil {
 		return out, createFail(in, "read", errs.OutcomeNotAttempted, err)
@@ -40,12 +43,16 @@ func Create(ctx context.Context, reader CreateReader, writer CreateWriter, in Cr
 	if before != nil {
 		return out, createFail(in, "exists", errs.OutcomeNotAttempted, fmt.Errorf("category already exists; use update"))
 	}
+	if reservedName(in.Name) {
+		failure := createFail(in, "reserved", errs.OutcomeNotAttempted, fmt.Errorf("category name matches a built-in Tableau category"))
+		failure.CorrectiveAction = reservedNameAdvice
+		return out, failure
+	}
 	desired := value.LabelCategory{Name: in.Name, Description: in.Description}
 	out.Plan.Desired = desired
 	if preview {
 		return out, nil
 	}
-	out.Plan.Mode = "perform"
 	current, err := createBaseline(ctx, reader, in)
 	if err != nil {
 		return out, createFail(in, "recheck", errs.OutcomeNotAttempted, err)
@@ -94,7 +101,7 @@ func createBaseline(ctx context.Context, reader CreateReader, in CreateInput) (*
 func createUsage(s string) error {
 	return &errs.Error{ID: "admin.label.category.create.usage", Kind: errs.KindUsage, Operation: "admin.label.category.create", Summary: s, Retryable: errs.Bool(false), CorrectiveAction: "Correct the shared label definition and preview its changes."}
 }
-func createFail(in CreateInput, step string, outcome errs.Outcome, cause error) error {
+func createFail(in CreateInput, step string, outcome errs.Outcome, cause error) *errs.Error {
 	phase := errs.PhaseValidation
 	if outcome == errs.OutcomeUnknown {
 		phase = errs.PhaseSubmission
