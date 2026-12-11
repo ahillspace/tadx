@@ -68,7 +68,7 @@ func ValidateInspectInput(in InspectInput) error {
 	return nil
 }
 func Inspect(ctx context.Context, reader InspectReader, in InspectInput) (InspectOutput, error) {
-	out := InspectOutput{Status: "inspected", Environment: in.Environment, Site: in.Site}
+	out := InspectOutput{Status: "failed", Environment: in.Environment, Site: in.Site}
 	if reader == nil {
 		return out, inspectUsage("label reader is not configured")
 	}
@@ -80,6 +80,7 @@ func Inspect(ctx context.Context, reader InspectReader, in InspectInput) (Inspec
 	if item.LUID != in.ID || (in.Type != "" && item.Type != in.Type) || (in.TargetID != "" && item.TargetLUID != in.TargetID) {
 		return out, inspectFailure(in.Environment, in.Site, fmt.Errorf("label identity mismatch: requested attachment=%q type=%q target=%q, returned attachment=%q type=%q target=%q", in.ID, in.Type, in.TargetID, item.LUID, item.Type, item.TargetLUID))
 	}
+	out.Status = "inspected"
 	out.Item = &item
 	return out, nil
 }

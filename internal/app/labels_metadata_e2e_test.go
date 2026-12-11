@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ahillspace/tadx/internal/app"
@@ -150,18 +151,19 @@ func TestLabelsMetadataHTTPAdminNativeValueUpsert(t *testing.T) {
 }
 
 func TestLabelsMetadataHTTPAdminCategoryExactNameAndMembers(t *testing.T) {
-	writes := 0
+	var reads, writes atomic.Int32
 	s := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if catalogMetadataSignIn(w, r) {
 			return
 		}
 		if r.Method != http.MethodGet {
-			writes++
+			writes.Add(1)
 			w.WriteHeader(500)
 			return
 		}
 		switch r.URL.Path {
 		case "/api/3.29/sites/site-1/labelCategories":
+			reads.Add(1)
 			io.WriteString(w, `<tsResponse><labelCategoryList><labelCategory name="Custom" description="Meaning"/></labelCategoryList></tsResponse>`)
 		case "/api/3.29/sites/site-1/labelValues":
 			io.WriteString(w, "<tsResponse><labelValueList>"+valueFixture+"</labelValueList></tsResponse>")
@@ -172,13 +174,28 @@ func TestLabelsMetadataHTTPAdminCategoryExactNameAndMembers(t *testing.T) {
 	}))
 	defer s.Close()
 	opts := catalogMetadataOptions(t, s, true)
-	for _, args := range [][]string{{"admin", "label", "category", "inspect", "--name", "custom"}, {"admin", "label", "category", "delete", "--name", "Custom"}} {
-		var out bytes.Buffer
-		args = append(args, "--env", "production", "--json")
-		code := app.Run(context.Background(), args, &out, opts)
-		if code == 0 || writes != 0 {
-			t.Fatalf("code=%d writes=%d %s", code, writes, &out)
+	run := func(verb, name, projection string) (int, map[string]any) {
+		t.Helper()
+		reads.Store(0)
+		code, doc := resultContractJSON(t, []string{"admin", "label-category", verb, "--name", name, "--env", "production", projection}, opts)
+		if reads.Load() != 1 || writes.Load() != 0 {
+			t.Fatalf("%s %s reads=%d writes=%d output=%v", verb, name, reads.Load(), writes.Load(), doc)
 		}
+		return code, doc
+	}
+	for _, projection := range []string{"--full=false", "--full"} {
+		code, doc := run("inspect", "custom", projection)
+		if _, present := doc["output"]; code != 1 || present || contractObject(t, doc["error"])["id"] != "admin.label.category.inspect.failed" {
+			t.Fatalf("case mismatch exit=%d output=%v", code, doc)
+		}
+		code, doc = run("inspect", "Custom", projection)
+		if code != 0 || doc["status"] != "inspected" || contractObject(t, doc["item"])["name"] != "Custom" {
+			t.Fatalf("exact match exit=%d output=%v", code, doc)
+		}
+	}
+	code, doc := run("delete", "Custom", "--full")
+	if code != 1 || contractObject(t, doc["error"])["id"] != "admin.label.category.delete.members" {
+		t.Fatalf("nonempty category exit=%d output=%v", code, doc)
 	}
 }
 
@@ -191,8 +208,8 @@ func TestLabelsMetadataLocalErrorsBeforeAuthentication(t *testing.T) {
 		{"catalog", "label", "list", "--type", "workbook", "--target-id", "book"},
 		{"catalog", "label", "delete", "--id", "label", "--type", "workbook", "--target-id", "book"},
 		{"catalog", "label", "update", "--id", "label"},
-		{"admin", "label", "value", "update", "--name", "Warning", "--elevated-default"},
-		{"admin", "label", "category", "create", "--name", "Custom"},
+		{"admin", "label-value", "update", "--name", "Warning", "--elevated-default"},
+		{"admin", "label-category", "create", "--name", "Custom"},
 	} {
 		var out bytes.Buffer
 		args = append(args, "--env", "production", "--json")

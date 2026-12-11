@@ -36,13 +36,11 @@ func ValidateInspectInput(in InspectInput) error {
 	return nil
 }
 func Inspect(ctx context.Context, reader InspectReader, in InspectInput) (InspectOutput, error) {
-	out := InspectOutput{Status: "inspected", Environment: in.Environment, Site: in.Site}
 	item, err := reader.GetLabelValue(ctx, in.Name)
 	if err != nil {
-		return out, inspectFailure(in.Environment, in.Site, err)
+		return InspectOutput{}, inspectFailure(in.Environment, in.Site, err)
 	}
-	out.Item = item
-	return out, nil
+	return InspectOutput{Status: "inspected", Environment: in.Environment, Site: in.Site, Item: item}, nil
 }
 
 func inspectUsage(s string) error {
