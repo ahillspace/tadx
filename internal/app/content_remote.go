@@ -356,7 +356,7 @@ func (c *remoteContentCommands) InspectFlow(ctx context.Context, input flowops.I
 		return flowops.InspectOutput{}, remoteSetupError("flow.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := flowops.Inspect(ctx, connection.flows, input)
+	output, err := flowops.Inspect(ctx, resourceflow.InspectResolver{Adapter: connection.flows}, input)
 	if err != nil {
 		return output, err
 	}

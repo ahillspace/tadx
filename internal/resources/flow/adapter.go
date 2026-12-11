@@ -78,20 +78,49 @@ func (a *Adapter) ListFlows(ctx context.Context, input tableauflow.ListRequest) 
 	return Page{Number: page.Number, Size: page.Size, Total: page.Total, Items: items, RequestID: page.TableauRequestID}, nil
 }
 
+// InspectResolver fetches complete detail after exact selection.
+type InspectResolver struct {
+	Adapter *Adapter
+}
+
+// ResolveFlow uses the selected project's path only while the flow still belongs to it.
+func (r InspectResolver) ResolveFlow(ctx context.Context, selector identity.Selector) (Flow, error) {
+	selected, err := r.Adapter.ResolveFlow(ctx, selector)
+	if err != nil || selector.LUID != "" {
+		return selected, err
+	}
+	item, err := r.Adapter.get(ctx, selected.LUID)
+	if err != nil {
+		return Flow{}, err
+	}
+	if item.Name != selected.Name || item.ProjectLUID != selected.ProjectLUID {
+		return Flow{}, errors.New("flow name or project changed during inspection")
+	}
+	return normalize(item, selected.ProjectPath), nil
+}
+
+func (a *Adapter) get(ctx context.Context, luid string) (tableauflow.Flow, error) {
+	item, err := a.client.Get(ctx, luid)
+	if err != nil {
+		return tableauflow.Flow{}, err
+	}
+	if item.LUID != luid {
+		return tableauflow.Flow{}, fmt.Errorf("flow response returned LUID %q, expected %q", item.LUID, luid)
+	}
+	if err := validateIdentity(item); err != nil {
+		return tableauflow.Flow{}, err
+	}
+	return item, nil
+}
+
 // ResolveFlow resolves one authoritative LUID or exact name and project path.
 func (a *Adapter) ResolveFlow(ctx context.Context, selector identity.Selector) (Flow, error) {
 	if a == nil || a.client == nil || a.projects == nil {
 		return Flow{}, errors.New("flow resource adapter is not configured")
 	}
 	if selector.LUID != "" {
-		item, err := a.client.Get(ctx, string(selector.LUID))
+		item, err := a.get(ctx, string(selector.LUID))
 		if err != nil {
-			return Flow{}, err
-		}
-		if item.LUID != string(selector.LUID) {
-			return Flow{}, fmt.Errorf("flow response returned LUID %q, expected %q", item.LUID, selector.LUID)
-		}
-		if err := validateIdentity(item); err != nil {
 			return Flow{}, err
 		}
 		path, err := a.projects.ResolveProjectPath(ctx, item.ProjectLUID)
