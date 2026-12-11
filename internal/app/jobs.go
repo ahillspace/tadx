@@ -166,26 +166,56 @@ func (c *jobCommands) Cancel(ctx context.Context, input jobactions.CancelInput) 
 	if !supportedCancellation(status.Type) {
 		return jobactions.CancelResult{}, &errs.Error{ID: "job.cancel.unsupported", Kind: errs.KindOperation, Operation: "job.cancel", Resource: input.ID, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL, TableauJobID: input.ID, Summary: "Tableau does not document cancellation for this job type.", Retryable: errs.Bool(false), CorrectiveAction: "Use job inspect or job wait for this job; cancellation is limited to documented refresh and flow-run job types.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 	}
+	result := jobactions.CancelResult{Status: status, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL}
 	if status.Terminal() {
-		return jobactions.CancelResult{}, &errs.Error{ID: "job.cancel.terminal", Kind: errs.KindOperation, Operation: "job.cancel", Resource: input.ID, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL, TableauJobID: input.ID, Summary: "The exact job is already terminal and was not cancelled.", Retryable: errs.Bool(false), CorrectiveAction: "Use the authoritative terminal status; do not repeat cancellation.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeConfirmed}
+		return result, &errs.Error{
+			ID: "job.cancel.terminal", Kind: errs.KindOperation, Operation: "job.cancel", Resource: input.ID,
+			Environment: result.Environment, Site: result.Site, TableauJobID: input.ID,
+			Summary: "The job had already finished. No cancellation was requested.", Retryable: errs.Bool(false),
+			CorrectiveAction: "Use the reported job status. Do not repeat cancellation.",
+			Phase:            errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
+		}
 	}
 	if input.Preview {
-		return jobactions.CancelResult{Status: status, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL, Warnings: []string{"Preview only; Tableau was not asked to cancel the job."}}, nil
+		result.Warnings = []string{"Preview only; Tableau was not asked to cancel the job."}
+		return result, nil
 	}
-	requestID, err := client.Cancel(ctx, input.ID)
+	result.RequestID, err = client.Cancel(ctx, input.ID)
 	if err != nil {
-		return jobactions.CancelResult{Status: status, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL, RequestID: requestID}, &errs.Error{ID: "job.cancel.request", Kind: errs.KindOperation, Operation: "job.cancel", Resource: input.ID, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL, TableauJobID: input.ID, TableauRequestID: requestID, Summary: "Tableau did not acknowledge the cancellation request.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact job before attempting cancellation again.", Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "job.cancel.request", Kind: errs.KindOperation, Operation: "job.cancel", Resource: input.ID,
+			Environment: result.Environment, Site: result.Site, TableauJobID: input.ID, TableauRequestID: result.RequestID,
+			Summary: "Tableau did not acknowledge the cancellation request.", Cause: err,
+			CorrectiveAction: "Inspect the exact job before attempting cancellation again.",
+		}, "")
+		if failure.Outcome == errs.OutcomeNotApplied {
+			failure.Summary = "Tableau rejected the cancellation request."
+			failure.CorrectiveAction = "Correct the cause of the rejection before requesting cancellation again."
+		}
+		return result, failure
 	}
 	confirmCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	confirmed, err := client.Inspect(confirmCtx, input.ID)
 	if err != nil {
-		return jobactions.CancelResult{Status: status, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL, RequestID: requestID}, &errs.Error{ID: "job.cancel.confirmation", Kind: errs.KindOperation, Operation: "job.cancel", Resource: input.ID, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL, TableauJobID: input.ID, TableauRequestID: requestID, Summary: "Tableau accepted cancellation, but bounded confirmation could not read the exact job state.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: "Retain the cancellation request ID and inspect the exact job; do not submit a replacement job.", Phase: errs.PhaseVerification, Outcome: errs.OutcomeUnknown}
+		return result, &errs.Error{
+			ID: "job.cancel.confirmation", Kind: errs.KindOperation, Operation: "job.cancel", Resource: input.ID,
+			Environment: result.Environment, Site: result.Site, TableauJobID: input.ID, TableauRequestID: result.RequestID,
+			Summary: "Tableau accepted cancellation, but bounded confirmation could not read the exact job state.", Cause: err, Retryable: errs.Bool(false),
+			CorrectiveAction: "Retain the cancellation request ID and inspect the exact job; do not submit a replacement job.",
+			Phase:            errs.PhaseVerification, Outcome: errs.OutcomeUnknown,
+		}
 	}
-	if confirmed.Status == "cancelled" {
-		return jobactions.CancelResult{Status: confirmed, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL, RequestID: requestID, Confirmed: true}, nil
+	result.Status = confirmed
+	switch {
+	case confirmed.Status == "cancelled":
+		result.Confirmed = true
+	case confirmed.Terminal():
+		result.Warnings = []string{"Tableau acknowledged the cancellation request, but the job finished without cancellation."}
+	default:
+		result.Warnings = []string{"Cancellation was acknowledged, but the exact job is not yet cancelled; inspect the exact job again before taking further action."}
 	}
-	return jobactions.CancelResult{Status: confirmed, Environment: connection.environment.Alias, Site: connection.environment.SiteContentURL, RequestID: requestID, Warnings: []string{"Cancellation was acknowledged, but the exact job is not yet cancelled; inspect the exact job again before taking further action."}}, nil
+	return result, nil
 }
 
 func (c *jobCommands) connection(ctx context.Context, environment, site, operation, id string) (authenticatedTableau, error) {
