@@ -147,12 +147,22 @@ func inventoryWithScanLimit(ctx context.Context, workspace string, options Inven
 	if !complete {
 		return InventoryPage{}, errors.New("artifact inventory exceeds its bounded scan limit")
 	}
+	var buffer []byte
 	for index, item := range items {
+		if err := ctx.Err(); err != nil {
+			return InventoryPage{}, err
+		}
 		if item.State == StateInvalid {
 			continue
 		}
-		inspected, inspectErr := inspectArtifactState(ctx, root, item, false, 0)
+		if buffer == nil {
+			buffer = make([]byte, fingerprintBufferSize)
+		}
+		inspected, inspectErr := inspectInventoryItem(ctx, root, item, buffer)
 		if inspectErr != nil {
+			if err := ctx.Err(); err != nil {
+				return InventoryPage{}, err
+			}
 			item.State = StateInvalid
 			reason, warning := invalidArtifactDiagnostic(inspectErr)
 			item.Reason = reason
@@ -184,6 +194,9 @@ func inventoryWithScanLimit(ctx context.Context, workspace string, options Inven
 		case StateInvalid:
 			page.Invalid++
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return InventoryPage{}, err
 	}
 	if offset >= len(items) {
 		return page, nil
@@ -218,7 +231,7 @@ func resolveArtifactSnapshot(ctx context.Context, root string, selector Selector
 	if err != nil {
 		return Item{}, err
 	}
-	return inspectArtifactState(ctx, root, item, true, maxEntries)
+	return inspectArtifactSnapshot(ctx, root, item, maxEntries)
 }
 
 // Select resolves exact metadata and validates containment without reading
@@ -449,7 +462,7 @@ func inspectArtifact(ctx context.Context, workspace, kind, directory string) (It
 	if err != nil {
 		return Item{}, err
 	}
-	return inspectArtifactState(ctx, workspace, item, true, 0)
+	return inspectArtifactSnapshot(ctx, workspace, item, 0)
 }
 
 func readArtifactMetadata(ctx context.Context, workspace, kind, directory string) (Item, error) {
@@ -572,26 +585,31 @@ func readArtifactMetadata(ctx context.Context, workspace, kind, directory string
 	return item, nil
 }
 
-func inspectArtifactState(ctx context.Context, workspace string, item Item, snapshot bool, maxEntries int) (Item, error) {
+func inspectArtifactSnapshot(ctx context.Context, workspace string, item Item, maxEntries int) (Item, error) {
 	directory := filepath.Join(workspace, filepath.FromSlash(item.Path))
 	canonical := filepath.Join(workspace, filepath.FromSlash(item.CanonicalPath))
-	var current string
-	var err error
-	if snapshot {
-		item.TreeFingerprint, current, err = artifactSnapshotFingerprints(ctx, directory, canonical, maxEntries)
-	} else {
-		// Status needs canonical dirtiness and structural containment, not a
-		// content snapshot of every extra file in every artifact directory.
-		if err := walkArtifactTree(ctx, directory, 0, nil); err != nil {
-			return Item{}, err
-		}
-		_, statErr := canonicalPayloadInfo(canonical)
-		if statErr != nil {
-			err = statErr
-		} else {
-			current, err = fingerprintFile(ctx, canonical)
-		}
+	tree, current, err := artifactSnapshotFingerprints(ctx, directory, canonical, maxEntries)
+	item.TreeFingerprint = tree
+	return classifyArtifactState(item, directory, current, err)
+}
+
+func inspectInventoryItem(ctx context.Context, workspace string, item Item, buffer []byte) (Item, error) {
+	// Status needs canonical dirtiness and structural containment, not a
+	// content snapshot of every extra file in every artifact directory.
+	directory := filepath.Join(workspace, filepath.FromSlash(item.Path))
+	if err := walkArtifactTree(ctx, directory, 0, nil); err != nil {
+		return Item{}, err
 	}
+	canonical := filepath.Join(workspace, filepath.FromSlash(item.CanonicalPath))
+	var current string
+	_, err := canonicalPayloadInfo(canonical)
+	if err == nil {
+		current, err = fingerprintFileWithBuffer(ctx, canonical, buffer)
+	}
+	return classifyArtifactState(item, directory, current, err)
+}
+
+func classifyArtifactState(item Item, directory, current string, err error) (Item, error) {
 	missing := errors.Is(err, os.ErrNotExist)
 	if err != nil && !missing {
 		return Item{}, err

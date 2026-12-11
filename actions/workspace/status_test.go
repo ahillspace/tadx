@@ -78,7 +78,7 @@ func TestStatusCompactOutputRetainsCompleteEmptyInventory(t *testing.T) {
 }
 
 func TestStatusExecuteKeepsDetailsOutOfCompactStatus(t *testing.T) {
-	result, err := (&workspaceaction.Service{Reader: statusReader{}}).Status(t.Context(), workspaceaction.StatusInput{Workspace: "development", Limit: 20})
+	result, err := (&workspaceaction.Service{Reader: statusReader{}}).Status(t.Context(), workspaceaction.StatusInput{Workspace: "development"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,4 +101,24 @@ func TestStatusExecuteKeepsDetailsOutOfCompactStatus(t *testing.T) {
 		t.Fatalf("full output omits the registered root:\n%s", full.String())
 	}
 	assertGolden(t, full.Bytes(), "testdata/status/output_full.toon")
+}
+
+func TestStatusFullHelpPreservesBounds(t *testing.T) {
+	for _, tt := range []struct {
+		input workspaceaction.StatusInput
+		want  string
+	}{
+		{workspaceaction.StatusInput{}, "tadx workspace status --workspace development --full"},
+		{workspaceaction.StatusInput{Limit: 1, Cursor: "hidden"}, "tadx workspace status --workspace development --limit 1 --full"},
+		{workspaceaction.StatusInput{Limit: 20}, "tadx workspace status --workspace development --limit 20 --full"},
+		{workspaceaction.StatusInput{All: true}, "tadx workspace status --workspace development --all --full"},
+	} {
+		result, err := (&workspaceaction.Service{Reader: statusReader{}}).Status(t.Context(), tt.input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Help) != 1 || result.Help[0] != tt.want {
+			t.Errorf("help=%q want %q", result.Help, tt.want)
+		}
+	}
 }

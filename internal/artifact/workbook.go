@@ -1040,35 +1040,30 @@ func fingerprint(content []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+const fingerprintBufferSize = 1024 * 1024
+
 func fingerprintFile(ctx context.Context, path string) (string, error) {
+	return fingerprintFileWithBuffer(ctx, path, nil)
+}
+
+func fingerprintFileWithBuffer(ctx context.Context, path string, buffer []byte) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	return fingerprintReader(ctx, file)
+	return fingerprintReader(ctx, file, buffer)
 }
 
-func fingerprintReader(ctx context.Context, reader io.Reader) (string, error) {
-	hash := sha256.New()
-	buffer := make([]byte, 1024*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		count, readErr := reader.Read(buffer)
-		if count > 0 {
-			if _, err := hash.Write(buffer[:count]); err != nil {
-				return "", err
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
-		}
-		if readErr != nil {
-			return "", readErr
-		}
+func fingerprintReader(ctx context.Context, reader io.Reader, buffer []byte) (string, error) {
+	if buffer == nil {
+		buffer = make([]byte, fingerprintBufferSize)
 	}
+	hash := sha256.New()
+	if _, err := io.CopyBuffer(hash, &contextReader{ctx: ctx, reader: reader}, buffer); err != nil {
+		return "", err
+	}
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func safeName(value string) string {

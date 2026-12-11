@@ -108,7 +108,7 @@ func RewriteWorkbookDatasources(ctx context.Context, request WorkbookDatasourceR
 	if err != nil || !info.Mode().IsRegular() || info.Size() != request.Size {
 		return RewrittenWorkbook{}, errors.New("workbook file changed after it was validated")
 	}
-	fingerprint, err := fingerprintReader(ctx, io.NewSectionReader(file, 0, info.Size()))
+	fingerprint, err := fingerprintReader(ctx, io.NewSectionReader(file, 0, info.Size()), nil)
 	if err != nil {
 		return RewrittenWorkbook{}, fmt.Errorf("fingerprint workbook file: %w", err)
 	}
