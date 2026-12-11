@@ -11,9 +11,8 @@ import (
 )
 
 type MoveResolver interface {
-	Resolver
 	ProjectResolver
-	CollisionReader
+	ResolveWorkbookMoveSource(context.Context, identity.Selector) (Record, func(projectLUID string) (bool, error), error)
 }
 
 type Mover interface {
@@ -28,11 +27,8 @@ func Move(ctx context.Context, resolver MoveResolver, mover Mover, input MoveInp
 	if err := moveValidate(input); err != nil {
 		return MoveOutput{}, err
 	}
-	source, destination, err := moveResolve(ctx, resolver, input)
+	source, destination, err := moveResolve(ctx, resolver, input, nil)
 	if err != nil {
-		return MoveOutput{}, err
-	}
-	if err := moveRejectCollision(ctx, resolver, input, source, destination); err != nil {
 		return MoveOutput{}, err
 	}
 	out := MoveOutput{Plan: MovePlan{Mode: "preview", Operation: "workbook.move", Environment: input.Environment, Site: input.Site, Source: moveIdentity(source), Destination: destination, NoOp: source.ProjectLUID == destination.LUID}, Help: []string{"Run without --preview to move this exact workbook."}}
@@ -42,14 +38,7 @@ func Move(ctx context.Context, resolver MoveResolver, mover Mover, input MoveInp
 	out.Plan.Mode = "execute"
 	out.Help = nil
 	ctx = beginProjectResolution(ctx, resolver)
-	current, currentDestination, err := moveResolveByLUID(ctx, resolver, input, source.LUID, destination.LUID)
-	if err != nil {
-		return MoveOutput{}, err
-	}
-	if current.Name != source.Name || current.ProjectLUID != source.ProjectLUID || current.OwnerLUID != source.OwnerLUID || currentDestination.LUID != destination.LUID {
-		return MoveOutput{}, moveOperationError("workbook.move.target_changed", input, source.LUID, "The workbook move source or destination changed during revalidation.", "Review a new preview before moving.", errors.New("workbook move identity changed during revalidation"))
-	}
-	if err := moveRejectCollision(ctx, resolver, input, current, currentDestination); err != nil {
+	if _, _, err := moveResolve(ctx, resolver, input, &out.Plan); err != nil {
 		return MoveOutput{}, err
 	}
 	if out.Plan.NoOp {
@@ -68,8 +57,12 @@ func Move(ctx context.Context, resolver MoveResolver, mover Mover, input MoveInp
 	return out, nil
 }
 
-func moveResolve(ctx context.Context, resolver MoveResolver, input MoveInput) (Record, Project, error) {
-	source, err := resolver.ResolveWorkbook(ctx, input.WorkbookSelector)
+func moveResolve(ctx context.Context, resolver MoveResolver, input MoveInput, plan *MovePlan) (Record, Project, error) {
+	if plan != nil {
+		input.WorkbookSelector = identity.Selector{LUID: identity.LUID(plan.Source.LUID)}
+		input.ProjectSelector = identity.Selector{LUID: identity.LUID(plan.Destination.LUID)}
+	}
+	source, occupied, err := resolver.ResolveWorkbookMoveSource(ctx, input.WorkbookSelector)
 	if err != nil {
 		return Record{}, Project{}, moveOperationError("workbook.move.resolve", input, "", "Workbook resolution failed.", "Review the exact workbook selector, then retry.", err)
 	}
@@ -77,30 +70,19 @@ func moveResolve(ctx context.Context, resolver MoveResolver, input MoveInput) (R
 	if err != nil {
 		return Record{}, Project{}, moveOperationError("workbook.move.project", input, source.LUID, "Destination project resolution failed.", "Review the exact destination project, then retry.", err)
 	}
-	return source, destination, nil
-}
-
-func moveResolveByLUID(ctx context.Context, resolver MoveResolver, input MoveInput, workbookLUID, projectLUID string) (Record, Project, error) {
-	copy := input
-	copy.WorkbookSelector = identity.Selector{LUID: identity.LUID(workbookLUID)}
-	copy.ProjectSelector = identity.Selector{LUID: identity.LUID(projectLUID)}
-	return moveResolve(ctx, resolver, copy)
-}
-
-func moveRejectCollision(ctx context.Context, resolver MoveResolver, input MoveInput, source Record, destination Project) error {
-	if source.ProjectLUID == destination.LUID {
-		return nil
+	if plan != nil && (source.Name != plan.Source.Name || source.ProjectLUID != plan.Source.ProjectLUID || source.OwnerLUID != plan.Source.OwnerLUID || destination.LUID != plan.Destination.LUID) {
+		return Record{}, Project{}, moveOperationError("workbook.move.target_changed", input, plan.Source.LUID, "The workbook move source or destination changed during revalidation.", "Review a new preview before moving.", errors.New("workbook move identity changed during revalidation"))
 	}
-	matches, err := resolver.FindWorkbooks(ctx, source.Name, destination.LUID)
-	if err != nil {
-		return moveOperationError("workbook.move.collision", input, source.LUID, "Workbook collision check failed.", "Review the exact destination before moving.", err)
-	}
-	for _, match := range matches {
-		if match.LUID != source.LUID {
-			return moveOperationError("workbook.move.collision", input, source.LUID, "The destination already contains this workbook name.", "Rename the workbook or choose another destination.", errors.New("exact workbook name collision in destination project"))
+	if source.ProjectLUID != destination.LUID {
+		collision, err := occupied(destination.LUID)
+		if err != nil {
+			return Record{}, Project{}, moveOperationError("workbook.move.collision", input, source.LUID, "Workbook collision check failed.", "Review the exact destination before moving.", err)
+		}
+		if collision {
+			return Record{}, Project{}, moveOperationError("workbook.move.collision", input, source.LUID, "The destination already contains this workbook name.", "Rename the workbook or choose another destination.", errors.New("exact workbook name collision in destination project"))
 		}
 	}
-	return nil
+	return source, destination, nil
 }
 
 func moveValidate(input MoveInput) error {

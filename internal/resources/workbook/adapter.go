@@ -278,6 +278,57 @@ func (a *Adapter) normalizeWorkbookItems(ctx context.Context, rawItems []tableau
 
 // ResolveWorkbook applies LUID-authoritative exact selection across all pages.
 func (a *Adapter) ResolveWorkbook(ctx context.Context, selector identity.Selector) (Workbook, error) {
+	return a.resolveWorkbook(ctx, selector, nil)
+}
+
+// ResolveWorkbookMoveSource returns a destination check for this resolution phase.
+// Named moves already scan every candidate. LUID moves defer the scan until
+// after the caller checks the destination and any changes to the source.
+func (a *Adapter) ResolveWorkbookMoveSource(ctx context.Context, selector identity.Selector) (Workbook, func(projectLUID string) (bool, error), error) {
+	if selector.LUID != "" {
+		source, err := a.ResolveWorkbook(ctx, selector)
+		if err != nil {
+			return Workbook{}, nil, err
+		}
+		return source, func(projectLUID string) (bool, error) {
+			matches, err := a.FindWorkbooks(ctx, source.Name, projectLUID)
+			if err != nil {
+				return false, err
+			}
+			for _, match := range matches {
+				if match.LUID != source.LUID {
+					return true, nil
+				}
+			}
+			return false, nil
+		}, nil
+	}
+
+	// Collision evidence is only relevant after exact source and destination
+	// resolution, and only for a cross-project move.
+	occupied := make(map[string]bool)
+	var collisionErr error
+	matches := workbookCollisionMatcher(selector.Name)
+	source, err := a.resolveWorkbook(ctx, selector, func(item tableauworkbook.Workbook) {
+		if collisionErr != nil {
+			return
+		}
+		match, err := matches(item)
+		if err != nil {
+			collisionErr = err
+		} else if match {
+			occupied[item.ProjectLUID] = true
+		}
+	})
+	if err != nil {
+		return Workbook{}, nil, err
+	}
+	return source, func(projectLUID string) (bool, error) {
+		return occupied[projectLUID], collisionErr
+	}, nil
+}
+
+func (a *Adapter) resolveWorkbook(ctx context.Context, selector identity.Selector, observe func(tableauworkbook.Workbook)) (Workbook, error) {
 	if a == nil || a.client == nil {
 		return Workbook{}, errors.New("workbook resource adapter is not configured")
 	}
@@ -324,7 +375,14 @@ func (a *Adapter) ResolveWorkbook(ctx context.Context, selector identity.Selecto
 	}
 	seenByLUID := make(map[string]tableauworkbook.Workbook)
 	itemsByLUID := make(map[string]tableauworkbook.Workbook, 2)
-	err := a.scanWorkbooks(ctx, tableauworkbook.ListRequest{Name: selector.Name, ProjectLUID: string(selector.ProjectLUID)}, func(item tableauworkbook.Workbook) error {
+	request := tableauworkbook.ListRequest{Name: selector.Name}
+	if observe == nil {
+		request.ProjectLUID = string(selector.ProjectLUID)
+	}
+	err := a.scanWorkbooks(ctx, request, func(item tableauworkbook.Workbook) error {
+		if observe != nil {
+			observe(item)
+		}
 		if selector.Name != "" && item.Name != selector.Name {
 			return nil
 		}
@@ -395,23 +453,14 @@ func (a *Adapter) resolveSelectedProjectPath(ctx context.Context, workbook Workb
 
 // FindWorkbooks returns exact name and project matches for collision checks.
 func (a *Adapter) FindWorkbooks(ctx context.Context, name, projectLUID string) ([]Workbook, error) {
-	nameKey := identity.CollisionNameKey(name)
-	seenByLUID := make(map[string]tableauworkbook.Workbook)
+	matchesName := workbookCollisionMatcher(name)
 	byLUID := make(map[string]Workbook)
 	err := a.scanWorkbooks(ctx, tableauworkbook.ListRequest{Name: name}, func(item tableauworkbook.Workbook) error {
-		if identity.CollisionNameKey(item.Name) != nameKey {
-			return nil
-		}
-		if item.LUID == "" {
-			return fmt.Errorf("workbook %q omitted its authoritative LUID", name)
-		}
-		if item.ProjectLUID == "" {
-			return fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", name, item.LUID)
-		}
-		if err := recordWorkbookIdentity(seenByLUID, item); err != nil {
+		match, err := matchesName(item)
+		if err != nil {
 			return err
 		}
-		if item.ProjectLUID != projectLUID {
+		if !match || item.ProjectLUID != projectLUID {
 			return nil
 		}
 		if _, exists := byLUID[item.LUID]; !exists {
@@ -431,6 +480,23 @@ func (a *Adapter) FindWorkbooks(ctx context.Context, name, projectLUID string) (
 	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i].LUID < matches[j].LUID })
 	return matches, nil
+}
+
+func workbookCollisionMatcher(name string) func(tableauworkbook.Workbook) (bool, error) {
+	key := identity.CollisionNameKey(name)
+	seen := make(map[string]tableauworkbook.Workbook)
+	return func(item tableauworkbook.Workbook) (bool, error) {
+		if identity.CollisionNameKey(item.Name) != key {
+			return false, nil
+		}
+		if item.LUID == "" {
+			return false, fmt.Errorf("workbook %q omitted its authoritative LUID", name)
+		}
+		if item.ProjectLUID == "" {
+			return false, fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", name, item.LUID)
+		}
+		return true, recordWorkbookIdentity(seen, item)
+	}
 }
 
 func recordWorkbookIdentity(byLUID map[string]tableauworkbook.Workbook, item tableauworkbook.Workbook) error {

@@ -10,19 +10,16 @@ import (
 type moveResolver struct {
 	workbook workbookops.Record
 	project  workbookops.Project
-	matches  []workbookops.Record
+	occupied bool
 	calls    int
 }
 
-func (r *moveResolver) ResolveWorkbook(context.Context, identity.Selector) (workbookops.Record, error) {
+func (r *moveResolver) ResolveWorkbookMoveSource(context.Context, identity.Selector) (workbookops.Record, func(string) (bool, error), error) {
 	r.calls++
-	return r.workbook, nil
+	return r.workbook, func(string) (bool, error) { return r.occupied, nil }, nil
 }
 func (r *moveResolver) ResolveProject(context.Context, identity.Selector) (workbookops.Project, error) {
 	return r.project, nil
-}
-func (r *moveResolver) FindWorkbooks(context.Context, string, string) ([]workbookops.Record, error) {
-	return r.matches, nil
 }
 
 type moveMover struct{ calls int }
@@ -46,7 +43,7 @@ func TestMovePreviewsThenRevalidatesAndMoves(t *testing.T) {
 }
 
 func TestMoveRejectsDestinationCollision(t *testing.T) {
-	r := &moveResolver{workbook: workbookops.Record{LUID: "wb-1", Name: "Sales", ProjectLUID: "p-1"}, project: workbookops.Project{LUID: "p-2"}, matches: []workbookops.Record{{LUID: "wb-2", Name: "Sales", ProjectLUID: "p-2"}}}
+	r := &moveResolver{workbook: workbookops.Record{LUID: "wb-1", Name: "Sales", ProjectLUID: "p-1"}, project: workbookops.Project{LUID: "p-2"}, occupied: true}
 	_, err := workbookops.Move(context.Background(), r, &moveMover{}, workbookops.MoveInput{Environment: "dev", Site: "site", WorkbookSelector: identity.Selector{LUID: "wb-1"}, ProjectSelector: identity.Selector{LUID: "p-2"}}, false)
 	if err == nil {
 		t.Fatal("expected collision error")
