@@ -48,31 +48,39 @@ func TestWarningCauseOmitsPaths(t *testing.T) {
 }
 
 func TestReplacementCleanupWarningsOmitAbsolutePaths(t *testing.T) {
-	for _, replace := range []struct {
-		name string
-		run  func(staging, target string, operations directoryOperations) ([]string, error)
-	}{
-		{"workbook", replaceDirectoryWithOperations},
-		{"datasource", replaceDatasourceDirectory},
-	} {
-		t.Run(replace.name, func(t *testing.T) {
-			root := t.TempDir()
-			target := filepath.Join(root, "target")
-			staging := filepath.Join(root, "staging")
-			for _, directory := range []string{target, staging} {
-				if err := os.Mkdir(directory, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			operations := defaultDirectoryOperations()
-			operations.removeAll = func(path string) error { return deniedAt(path) }
-			warnings, err := replace.run(staging, target, operations)
-			if err != nil {
+	t.Run("workbook", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "target")
+		staging := filepath.Join(root, "staging")
+		for _, directory := range []string{target, staging} {
+			if err := os.Mkdir(directory, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			assertWarningsOmitRoot(t, warnings, root, syscall.EACCES.Error())
-		})
-	}
+		}
+		operations := defaultDirectoryOperations()
+		operations.removeAll = func(path string) error { return deniedAt(path) }
+		warnings, err := replaceDirectoryWithOperations(staging, target, operations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertWarningsOmitRoot(t, warnings, root, syscall.EACCES.Error())
+	})
+	t.Run("datasource", func(t *testing.T) {
+		manager, input, first := datasourceRefresh(t)
+		manager.operations.removeAll = func(path string) error { return deniedAt(path) }
+		result, err := manager.Pull(t.Context(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertWarningsOmitRoot(t, result.Warnings, input.Workspace, syscall.EACCES.Error())
+		root := filepath.Dir(first.ArtifactPath)
+		if _, err := recoverDatasourceRoot(root, defaultDirectoryOperations()); err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := os.ReadDir(root); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(first.ArtifactPath) {
+			t.Fatalf("recovered entries = %v, error = %v", entries, err)
+		}
+	})
 }
 
 func TestRecoveryWarningsOmitAbsolutePaths(t *testing.T) {
