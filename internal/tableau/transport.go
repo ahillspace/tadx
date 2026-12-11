@@ -135,6 +135,8 @@ func (e *responseReadError) Error() string {
 	return fmt.Sprintf("read Tableau %s response: %v", e.operation, e.cause)
 }
 
+func (*responseReadError) IncompleteResponse() {}
+
 func (e *responseReadError) Unwrap() error     { return e.cause }
 func (e *responseReadError) RequestID() string { return e.requestID }
 func (e *responseReadError) HTTPStatus() int   { return e.statusCode }
