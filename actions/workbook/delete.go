@@ -29,7 +29,7 @@ func Delete(ctx context.Context, resolver Resolver, deleter Deleter, input Delet
 	if validationErr != nil {
 		return DeleteOutput{}, validationErr
 	}
-	target, err := resolver.ResolveWorkbook(ctx, input.Selector)
+	target, err := resolver.ResolveWorkbook(beginProjectResolution(ctx, resolver), input.Selector)
 	if err != nil {
 		return DeleteOutput{}, deleteOperationError("workbook.delete.resolve", input, "Workbook resolution failed.", "Review the exact workbook selector, then retry.", err, "")
 	}
@@ -43,7 +43,7 @@ func Delete(ctx context.Context, resolver Resolver, deleter Deleter, input Delet
 	}
 	output.Plan.Mode = "execute"
 	output.Help = nil
-	current, err := resolver.ResolveWorkbook(ctx, identity.Selector{LUID: identity.LUID(target.LUID)})
+	current, err := resolver.ResolveWorkbook(beginProjectResolution(ctx, resolver), identity.Selector{LUID: identity.LUID(target.LUID)})
 	if err != nil {
 		return DeleteOutput{}, deleteOperationError("workbook.delete.resolve", input, "Workbook revalidation failed.", "Review a new preview before deleting.", err, target.LUID)
 	}

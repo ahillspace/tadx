@@ -76,6 +76,7 @@ func (r batchTargetResolver) ResolveBatchResource(ctx context.Context, environme
 	if err != nil {
 		return "", remoteSetupError(batchinput.Operation(ctx), environment, "", connection.environment, err)
 	}
+	ctx = connection.projects.BeginProjectResolution(ctx)
 	switch kind {
 	case "workbook":
 		item, err := connection.workbooks.ResolveWorkbook(ctx, selector)

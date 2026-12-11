@@ -108,7 +108,7 @@ func (c *remoteContentCommands) DeleteDatasource(ctx context.Context, input data
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	adapter := datasourceMutationAdapter{Adapter: connection.datasources, changes: connection.datasourceChanges}
+	adapter := datasourceMutationAdapter{Adapter: connection.datasources, projects: connection.projects, changes: connection.datasourceChanges}
 	return datasourceops.Delete(ctx, adapter, adapter, input, preview)
 }
 

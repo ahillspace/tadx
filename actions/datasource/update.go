@@ -24,7 +24,7 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, in Up
 	if err := updateValidate(in); err != nil {
 		return UpdateOutput{}, err
 	}
-	target, err := resolver.ResolveDatasource(ctx, in.Selector)
+	target, err := resolver.ResolveDatasource(beginProjectResolution(ctx, resolver), in.Selector)
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("datasource.update.resolve", in, "", "Datasource resolution failed.", "Review the exact datasource selector, then retry.", err)
 	}
@@ -38,7 +38,7 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, in Up
 	}
 	out.Plan.Mode = "execute"
 	out.Help = nil
-	current, err := resolver.ResolveDatasource(ctx, identity.Selector{LUID: identity.LUID(target.LUID)})
+	current, err := resolver.ResolveDatasource(beginProjectResolution(ctx, resolver), identity.Selector{LUID: identity.LUID(target.LUID)})
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("datasource.update.resolve", in, target.LUID, "Datasource revalidation failed.", "Review a new preview before updating.", err)
 	}
