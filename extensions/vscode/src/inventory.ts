@@ -111,9 +111,9 @@ export class Inventory {
     return this.load(key, reload, async signal => {
       const inventory = await this.client.workspaceInventory(name, signal);
       return () => this.locals.set(name, inventory);
-    });
+    }, () => this.locals.delete(name));
   }
-  private load(key: string, reload: boolean, read: (signal: AbortSignal) => Promise<() => unknown>): Promise<void> {
+  private load(key: string, reload: boolean, read: (signal: AbortSignal) => Promise<() => unknown>, onFailure?: () => void): Promise<void> {
     if (this.disposed) return Promise.resolve();
     const existing = this.loading.get(key);
     if (existing && !reload) return existing.promise;
@@ -129,7 +129,10 @@ export class Inventory {
         this.errors.delete(key);
       }
     }, error => {
-      if (current()) this.errors.set(key, message(error));
+      if (current()) {
+        onFailure?.();
+        this.errors.set(key, message(error));
+      }
     }).finally(() => {
       if (current()) {
         this.loading.delete(key);
@@ -228,9 +231,11 @@ export class Inventory {
         }),
         workspaces: this.workspaces.map(workspace => {
           const inventory = this.locals.get(workspace.name);
+          const unavailable = !workspace.available || !workspace.manifestValid || this.errors.has(`workspace:${workspace.name}`);
+          const complete = inventory ? inventory.scanComplete && !inventory.moreAvailable : undefined;
           return { id: workspace.name, label: workspace.name + (workspace.default ? ' (default)' : ''),
-            status: !workspace.available || !workspace.manifestValid ? 'Unavailable' : inventory ? inventory.scanComplete && !inventory.moreAvailable ? 'Scanned' : 'Partial scan' : 'Not loaded',
-            complete: inventory ? inventory.scanComplete && !inventory.moreAvailable : undefined,
+            status: unavailable ? 'Unavailable' : inventory ? complete ? 'Scanned' : 'Partial scan' : 'Not loaded',
+            complete,
             warnings: inventory?.warnings ?? workspace.violations };
         }),
       }, artifacts, busy: this.busy || operationBusy, errors: [...this.errors.values()],

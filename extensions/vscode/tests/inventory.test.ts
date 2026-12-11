@@ -73,6 +73,36 @@ test('a failed site read is not represented as an empty successful site', async 
   assert.match(inventory.snapshot().errors?.join(' ') ?? '', /Cache generation/);
 });
 
+test('a failed workspace rescan invalidates its rows until ordinary selection retries', async () => {
+  let scans = 0;
+  const inventory = new Inventory(client({ workspaceInventory: async () => {
+    if (++scans === 2) throw new Error('Workspace scan failed.');
+    const result = local();
+    if (scans > 2) result.artifacts[0]!.state = 'dirty';
+    return result;
+  } }));
+  await inventory.refresh();
+  const key = localArtifactKey('work', local().artifacts[0]!);
+  assert.equal(inventory.snapshot().artifacts.find(row => row.key === key)?.state, 'Unchanged locally');
+  assert.equal(inventory.transferSelection([key], 'local').length, 1);
+
+  await inventory.loadWorkspace('work', true);
+  const failed = inventory.snapshot();
+  assert.equal(failed.sources.workspaces[0]?.status, 'Unavailable');
+  assert.equal(failed.sources.workspaces[0]?.complete, undefined);
+  assert.deepEqual(failed.errors, ['Workspace scan failed.']);
+  assert.deepEqual(failed.artifacts.map(row => row.sourceKind), ['sites']);
+  assert.throws(() => inventory.transferSelection([key], 'local'), /unavailable/);
+
+  await inventory.selectWorkspace('work');
+  const recovered = inventory.snapshot();
+  assert.equal(scans, 3);
+  assert.deepEqual(recovered.errors, []);
+  assert.equal(recovered.sources.workspaces[0]?.status, 'Scanned');
+  assert.equal(recovered.artifacts.find(row => row.key === key)?.state, 'Changed locally');
+  assert.equal(inventory.transferSelection([key], 'local')[0]?.artifact.state, 'dirty');
+});
+
 test('duplicate site loads share one request and source switching preserves explicit selection', async () => {
   const loading = deferred<SiteInventory>();
   let reads = 0;
