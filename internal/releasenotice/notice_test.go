@@ -194,6 +194,8 @@ func TestEligibilitySkipsWithoutCacheOrNetwork(t *testing.T) {
 		{"completion", func(o *Options) { o.Args = []string{"completion", "bash"} }},
 		{"update", func(o *Options) { o.Args = []string{"update", "--check"} }},
 		{"update alias", func(o *Options) { o.Args = []string{"upd", "--chk"} }},
+		{"version", func(o *Options) { o.Args = []string{"version"} }},
+		{"version alias with config", func(o *Options) { o.Args = []string{"--config", "config.yaml", "ver", "--check"} }},
 		{"cache category", func(o *Options) { o.Args = []string{"cache", "status"} }},
 		{"cache flag", func(o *Options) { o.Args = []string{"content", "workbook", "list", "--cache"} }},
 		{"cache alias", func(o *Options) { o.Args = []string{"content", "workbook", "list", "--cch=true"} }},
