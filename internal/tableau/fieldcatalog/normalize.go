@@ -6,6 +6,7 @@ import (
 	"strings"
 )
 
+var typeReplacer = strings.NewReplacer(" ", "_", "-", "_", "__", "_")
 var tableIDSuffix = regexp.MustCompile(`(?i)^(.*)_[0-9a-f]{8,}$`)
 
 func normalizeSchema(datasourceLUID, datasourceName string, tableNames map[string]string, raw []rawField, provenance string) Schema {
@@ -123,7 +124,7 @@ func tableCaption(value string) string {
 
 func normalizeType(value string) string {
 	value = strings.ToUpper(strings.TrimSpace(value))
-	value = strings.NewReplacer(" ", "_", "-", "_", "__", "_").Replace(value)
+	value = typeReplacer.Replace(value)
 	if value == "" {
 		return "STRING"
 	}

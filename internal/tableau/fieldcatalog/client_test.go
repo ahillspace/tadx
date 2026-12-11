@@ -279,3 +279,39 @@ func TestClientClassifiesVisibleCalculationsThroughHiddenMetadataDependencies(t 
 		})
 	}
 }
+
+func TestClientRejectsIncompleteVDSInventories(t *testing.T) {
+	for _, tc := range []struct {
+		name, describe, want string
+	}{
+		{"valid describe", `{"fieldGroups":[{"fields":[{"name":"described"}]}]}`, "described"},
+		{"missing name", `{"fieldGroups":[{"fields":[{"name":"partial"}]},{"fields":[{"caption":"missing"}]}]}`, "metadata"},
+		{"nested blank name", `{"model":{"fieldGroups":[{"fields":[{"name":"partial"},{"name":" \t"}]}]}}`, "metadata"},
+		{"empty describe", `{"fieldGroups":[]}`, "metadata"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/vizql-data-service/read-metadata":
+					_, _ = w.Write([]byte(`{"data":[{"fieldName":"partial"},{"fieldName":"  "}]}`))
+				case "/api/v1/vizql-data-service/describe-datasource":
+					w.Header().Set("X-Tableau-Request-Id", "described")
+					_, _ = w.Write([]byte(tc.describe))
+				case "/api/metadata/graphql":
+					w.Header().Set("X-Tableau-Request-Id", "metadata")
+					_, _ = w.Write([]byte(`{"data":{"publishedDatasources":[{"luid":"ds-1","fieldsConnection":{"totalCount":1,"nodes":[{"id":"meta-1","name":"metadata"}]}}]}}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			client := fieldcatalog.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			got, err := client.Read(t.Context(), "ds-1", "Sales")
+			if err != nil || got.RequestID != tc.want || len(got.Fields) != 1 || got.Fields[0].ID != tc.want {
+				t.Fatalf("schema=%+v err=%v", got, err)
+			}
+		})
+	}
+}

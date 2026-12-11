@@ -40,20 +40,16 @@ func (c *Client) Read(ctx context.Context, datasourceLUID, datasourceName string
 		datasourceName = datasourceLUID
 	}
 
-	read, readErr := c.readMetadata(ctx, datasourceLUID)
-	if readErr == nil && len(read.Data) > 0 {
-		result := normalizeReadMetadata(datasourceLUID, datasourceName, read)
-		result.RequestID = read.requestID
-		return result, nil
+	read, readErr := c.readMetadata(ctx, datasourceLUID, datasourceName)
+	if readErr == nil && len(read.Fields) > 0 {
+		return read, nil
 	}
 	if isAuthenticationError(readErr) {
 		return Schema{}, readErr
 	}
-	described, describeErr := c.describeDatasource(ctx, datasourceLUID)
-	if describeErr == nil && described.populated() {
-		result := normalizeDescribe(datasourceLUID, datasourceName, described)
-		result.RequestID = described.requestID
-		return result, nil
+	described, describeErr := c.describeDatasource(ctx, datasourceLUID, datasourceName)
+	if describeErr == nil && len(described.Fields) > 0 {
+		return described, nil
 	}
 	if isAuthenticationError(describeErr) {
 		return Schema{}, describeErr
@@ -84,21 +80,33 @@ type readMetadataResponse struct {
 		IsHidden           bool    `json:"isHidden"`
 		IsInternal         bool    `json:"isInternal"`
 	} `json:"data"`
-	requestID string
 }
 
-func (c *Client) readMetadata(ctx context.Context, luid string) (readMetadataResponse, error) {
+func (c *Client) readMetadata(ctx context.Context, luid, name string) (Schema, error) {
 	body, _ := json.Marshal(map[string]any{"datasource": map[string]string{"datasourceLuid": luid}})
 	response, err := c.post(ctx, "/api/v1/vizql-data-service/read-metadata", "datasource.schema.vds.read", body)
 	if err != nil {
-		return readMetadataResponse{}, err
+		return Schema{}, err
 	}
 	var result readMetadataResponse
 	if err := json.Unmarshal(response.Body, &result); err != nil {
-		return readMetadataResponse{}, tableau.NewProtocolError("datasource.schema.vds.read", response, fmt.Errorf("decode VDS read-metadata response: %w", err), true)
+		return Schema{}, tableau.NewProtocolError("datasource.schema.vds.read", response, fmt.Errorf("decode VDS read-metadata response: %w", err), true)
 	}
-	result.requestID = response.TableauRequestID
-	return result, nil
+	tables := make(map[string]string)
+	fields := make([]rawField, 0, len(result.Data))
+	for i, row := range result.Data {
+		if strings.TrimSpace(row.FieldName) == "" {
+			return Schema{}, tableau.NewProtocolError("datasource.schema.vds.read", response, fmt.Errorf("VDS read-metadata field %d omitted fieldName", i), true)
+		}
+		logicalTableID := value(row.LogicalTableID)
+		if logicalTableID != "" {
+			tables[logicalTableID] = tableCaption(logicalTableID)
+		}
+		fields = append(fields, rawField{Name: row.FieldName, Caption: row.FieldCaption, DataType: row.DataType, PhysicalType: row.PhysicalType, ColumnClass: row.ColumnClass, DefaultAggregation: value(row.DefaultAggregation), Formula: value(row.Formula), Role: row.FieldRole, LogicalTableID: logicalTableID, Hidden: row.IsHidden, Internal: row.IsInternal, Provenance: "vds_read_metadata"})
+	}
+	schema := normalizeVDSSchema(luid, name, tables, fields, "vds_read_metadata")
+	schema.RequestID = response.TableauRequestID
+	return schema, nil
 }
 
 type describeResponse struct {
@@ -124,8 +132,7 @@ type describeResponse struct {
 			LogicalTableID     *string `json:"logicalTableId"`
 		} `json:"fields"`
 	} `json:"fieldGroups"`
-	Model     *json.RawMessage `json:"model"`
-	requestID string
+	Model *json.RawMessage `json:"model"`
 }
 
 func (d describeResponse) populated() bool {
@@ -137,25 +144,44 @@ func (d describeResponse) populated() bool {
 	return false
 }
 
-func (c *Client) describeDatasource(ctx context.Context, luid string) (describeResponse, error) {
+func (c *Client) describeDatasource(ctx context.Context, luid, name string) (Schema, error) {
 	body, _ := json.Marshal(map[string]string{"datasourceLuid": luid})
 	response, err := c.post(ctx, "/api/v1/vizql-data-service/describe-datasource", "datasource.schema.vds.describe", body)
 	if err != nil {
-		return describeResponse{}, err
+		return Schema{}, err
 	}
 	var result describeResponse
 	if err := json.Unmarshal(response.Body, &result); err != nil {
-		return describeResponse{}, tableau.NewProtocolError("datasource.schema.vds.describe", response, fmt.Errorf("decode VDS describe-datasource response: %w", err), true)
+		return Schema{}, tableau.NewProtocolError("datasource.schema.vds.describe", response, fmt.Errorf("decode VDS describe-datasource response: %w", err), true)
 	}
-	if !result.populated() && result.Model != nil {
+	if result.Model != nil && !result.populated() {
 		var nested describeResponse
 		if err := json.Unmarshal(*result.Model, &nested); err != nil {
-			return describeResponse{}, tableau.NewProtocolError("datasource.schema.vds.describe", response, fmt.Errorf("decode nested VDS datasource model: %w", err), true)
+			return Schema{}, tableau.NewProtocolError("datasource.schema.vds.describe", response, fmt.Errorf("decode nested VDS datasource model: %w", err), true)
 		}
 		result = nested
 	}
-	result.requestID = response.TableauRequestID
-	return result, nil
+	tables := make(map[string]string)
+	for _, table := range result.DatasourceModel.LogicalTables {
+		tables[table.LogicalTableID] = fallback(strings.TrimSpace(table.Caption), tableCaption(table.LogicalTableID))
+	}
+	fields := make([]rawField, 0)
+	for i, group := range result.FieldGroups {
+		groupID := value(group.LogicalTableID)
+		for j, field := range group.Fields {
+			if strings.TrimSpace(field.Name) == "" {
+				return Schema{}, tableau.NewProtocolError("datasource.schema.vds.describe", response, fmt.Errorf("VDS describe-datasource group %d field %d omitted name", i, j), true)
+			}
+			logicalTableID := value(field.LogicalTableID)
+			if logicalTableID == "" {
+				logicalTableID = groupID
+			}
+			fields = append(fields, rawField{Name: field.Name, Caption: value(field.Caption), DataType: field.DataType, PhysicalType: value(field.PhysicalType), ColumnClass: field.ColumnClass, DefaultAggregation: value(field.DefaultAggregation), Formula: value(field.Formula), Role: field.Role, LogicalTableID: logicalTableID, Hidden: field.IsHidden, Internal: field.IsInternal, Provenance: "vds_describe_datasource"})
+		}
+	}
+	schema := normalizeVDSSchema(luid, name, tables, fields, "vds_describe_datasource")
+	schema.RequestID = response.TableauRequestID
+	return schema, nil
 }
 
 func (c *Client) post(ctx context.Context, path, operation string, body []byte) (tableau.Response, error) {
@@ -172,39 +198,10 @@ func isAuthenticationError(err error) bool {
 	return errors.As(err, &carrier) && (carrier.HTTPStatus() == http.StatusUnauthorized || carrier.HTTPStatus() == http.StatusForbidden)
 }
 
-func normalizeReadMetadata(luid, name string, response readMetadataResponse) Schema {
-	tables := make(map[string]string)
-	fields := make([]rawField, 0, len(response.Data))
-	for _, row := range response.Data {
-		logicalTableID := value(row.LogicalTableID)
-		if logicalTableID != "" {
-			tables[logicalTableID] = tableCaption(logicalTableID)
-		}
-		fields = append(fields, rawField{Name: row.FieldName, Caption: row.FieldCaption, DataType: row.DataType, PhysicalType: row.PhysicalType, ColumnClass: row.ColumnClass, DefaultAggregation: value(row.DefaultAggregation), Formula: value(row.Formula), Role: row.FieldRole, LogicalTableID: logicalTableID, Hidden: row.IsHidden, Internal: row.IsInternal, Provenance: "vds_read_metadata"})
-	}
-	return normalizeVDSSchema(luid, name, tables, fields, "vds_read_metadata")
-}
-
-func normalizeDescribe(luid, name string, response describeResponse) Schema {
-	tables := make(map[string]string)
-	for _, table := range response.DatasourceModel.LogicalTables {
-		tables[table.LogicalTableID] = fallback(strings.TrimSpace(table.Caption), tableCaption(table.LogicalTableID))
-	}
-	fields := make([]rawField, 0)
-	for _, group := range response.FieldGroups {
-		groupID := value(group.LogicalTableID)
-		for _, field := range group.Fields {
-			logicalTableID := value(field.LogicalTableID)
-			if logicalTableID == "" {
-				logicalTableID = groupID
-			}
-			fields = append(fields, rawField{Name: field.Name, Caption: value(field.Caption), DataType: field.DataType, PhysicalType: value(field.PhysicalType), ColumnClass: field.ColumnClass, DefaultAggregation: value(field.DefaultAggregation), Formula: value(field.Formula), Role: field.Role, LogicalTableID: logicalTableID, Hidden: field.IsHidden, Internal: field.IsInternal, Provenance: "vds_describe_datasource"})
-		}
-	}
-	return normalizeVDSSchema(luid, name, tables, fields, "vds_describe_datasource")
-}
-
 func normalizeVDSSchema(luid, name string, tables map[string]string, fields []rawField, provenance string) Schema {
+	if len(fields) == 0 {
+		return Schema{}
+	}
 	result := normalizeSchema(luid, name, tables, fields, provenance)
 	var dependencies []rawField
 	for _, field := range fields {
