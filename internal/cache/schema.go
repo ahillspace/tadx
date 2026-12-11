@@ -197,7 +197,7 @@ func (e schemaIncompatible) Error() string               { return e.reason }
 func (schemaIncompatible) CacheSchemaIncompatible() bool { return true }
 
 func (e schemaRebuildRequired) Error() string {
-	return fmt.Sprintf("cache schema version %d requires rebuilding; run tadx cache refresh --environment <alias>", e.version)
+	return fmt.Sprintf("cache schema version %d requires rebuilding with tadx cache refresh for the selected environment", e.version)
 }
 func (schemaRebuildRequired) CacheSchemaRefreshRequired() bool { return true }
 

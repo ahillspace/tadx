@@ -173,6 +173,13 @@ func statusError(id string, kind errs.Kind, input StatusInput, summary string, c
 	}](cause); ok && incompatible.CacheSchemaIncompatible() {
 		id = "cache.status.schema_incompatible"
 		advice = "Preserve the cache and repair its schema or use a compatible TADX build; identical refresh attempts cannot repair inconsistent schema markers."
+	} else if required, ok := errors.AsType[interface {
+		error
+		CacheSchemaRefreshRequired() bool
+	}](cause); ok && required.CacheSchemaRefreshRequired() {
+		id = "cache.status.schema_refresh_required"
+		summary = "The cache schema requires an explicit refresh before status can be read."
+		advice = "Run " + commandhint.Environment(input.Environment, "cache", "refresh") + " to rebuild the cache. Rebuilding replaces the old cached data."
 	}
 	return &errs.Error{ID: id, Kind: kind, Operation: "cache.status", Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: advice}
 }
