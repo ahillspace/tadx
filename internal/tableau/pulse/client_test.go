@@ -135,7 +135,7 @@ func TestCreateDefinitionUsesProvenMediaTypesAndResolvesExplicitDefaultMetric(t 
 				t.Fatalf("poll=%s %s", request.Method, request.URL.Path)
 			}
 			writer.Header().Set("X-Tableau-Request-Id", "poll-request")
-			_, _ = io.WriteString(writer, `{"metrics":[{"id":"metric-scoped","is_default":false},{"metadata":{"id":"metric-default","name":"default"},"is_default":true}]}`)
+			_, _ = io.WriteString(writer, `{"metrics":[{"id":"metric-scoped","is_default":false},{"metadata":{"id":"metric-default","name":"default"},"definition_id":"definition-1","is_default":true}],"next_page_token":"more"}`)
 		default:
 			t.Fatalf("unexpected request %d", requests)
 		}
@@ -156,6 +156,37 @@ func TestCreateDefinitionUsesProvenMediaTypesAndResolvesExplicitDefaultMetric(t 
 	}
 	if result.DefinitionLUID != "definition-1" || result.DefaultMetricLUID != "metric-default" || result.DefaultMetricStatus != "resolved" || result.TableauRequestID != "create-request" || result.PollRequestID != "poll-request" {
 		t.Fatalf("result=%#v", result)
+	}
+}
+
+func TestCreateDefinitionWaitsForOwnedDefaultOrCompleteSingleton(t *testing.T) {
+	pages := []string{
+		`{"metrics":[{"id":"foreign-default","definition_id":"other","is_default":true}]}`,
+		`{"metrics":[{"id":"foreign-singleton","definition_id":"other"}]}`,
+		`{"metrics":[{"id":"partial"}],"next_page_token":"more"}`,
+		`{"metrics":[{"id":"variant","is_default":false}]}`,
+		`{"metrics":[{"id":"only-metric"}]}`,
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodPost {
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(writer, `{"definition":{"metadata":{"id":"definition-1"}}}`)
+			return
+		}
+		if len(pages) == 0 {
+			t.Error("unexpected poll after complete singleton")
+			writer.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(writer, pages[0])
+		pages = pages[1:]
+	}))
+	defer server.Close()
+	client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+	client.SetPollPolicy(time.Millisecond, 2*time.Second)
+	result, err := client.CreateDefinition(t.Context(), createRequest())
+	if err != nil || result.DefinitionLUID != "definition-1" || result.DefaultMetricLUID != "only-metric" || result.DefaultMetricStatus != "resolved" {
+		t.Fatalf("result=%#v err=%v", result, err)
 	}
 }
 

@@ -463,17 +463,16 @@ func (c *Client) createDefinitionDocument(ctx context.Context, body []byte) (Cre
 		page, pollErr := c.ListMetrics(pollCtx, result.DefinitionLUID, PageRequest{PageSize: 100})
 		if pollErr == nil {
 			result.PollRequestID = page.TableauRequestID
+			soleMetric := len(page.Metrics) == 1 && page.NextPageToken == ""
 			for _, metric := range page.Metrics {
-				if metric.IsDefault {
+				if metric.DefinitionLUID != result.DefinitionLUID {
+					continue
+				}
+				if metric.IsDefault || (soleMetric && !metric.DefaultKnown) {
 					result.DefaultMetricLUID = metric.LUID
 					result.DefaultMetricStatus = "resolved"
 					return result, nil
 				}
-			}
-			if len(page.Metrics) == 1 && !page.Metrics[0].DefaultKnown {
-				result.DefaultMetricLUID = page.Metrics[0].LUID
-				result.DefaultMetricStatus = "resolved"
-				return result, nil
 			}
 		} else if code := statusCode(pollErr); code == http.StatusUnauthorized || code == http.StatusForbidden {
 			return result, pollErr
