@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -450,60 +451,56 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 	if len(items) == 0 || len(items) != len(record.ReceiptPaths) {
 		return nil, nil
 	}
+	// An unavailable receipt cannot supersede the saved outcome for that path.
+	restorePublicationOutcomes(record, items)
 	failed := record.Phase == operationrun.PhaseFailed || publicationHasFailure(record.FullResult) || publicationHasFailure(record.CompactResult)
-	mergedFull := mergePublicationResult(record.FullResult, items, "succeeded", record.Operation)
-	pending := publicationHasPending(mergedFull)
+	pending := false
 	for _, item := range items {
 		switch item.Status {
 		case "failed", "cancelled":
 			failed = true
 		case "succeeded":
-		case "destination_pending", "pending", "running", "unknown", "":
-			pending = true
 		default:
 			pending = true
 		}
 	}
-	if pending {
-		status := "pending"
+	phase, status := operationrun.PhaseCompleted, "succeeded"
+	if failed {
+		phase, status = operationrun.PhaseFailed, "failed"
+	}
+	full := mergePublicationResult(record.FullResult, items, status, record.Operation)
+	if pending || publicationHasPending(full) {
+		pending = true
+		phase, status = record.Phase, "pending"
 		if failed {
 			status = "partial_failure"
 		}
-		updated, err := publicationOperationStore(r.operationDirectory)
-		if err != nil {
-			return nil, []string{fmt.Sprintf("operation state could not be reopened for reconciliation: %v", err)}
-		}
-		result, err := updated.Update(record.ID, func(current *operationrun.Record) error {
-			current.CompactResult = mergePublicationResult(current.CompactResult, items, status, current.Operation)
-			current.FullResult = mergePublicationResult(current.FullResult, items, status, current.Operation)
-			return nil
-		})
-		if err != nil {
-			return nil, []string{fmt.Sprintf("partial receipt states could not be saved to operation %q: %v", record.ID, err)}
-		}
-		return &result, nil
+		full = mergePublicationResult(record.FullResult, items, status, record.Operation)
 	}
-	nextPhase := operationrun.PhaseCompleted
-	nextStatus := "succeeded"
-	if failed {
-		nextPhase = operationrun.PhaseFailed
-		nextStatus = "failed"
+	compact := mergePublicationResult(record.CompactResult, items, status, record.Operation)
+	if phase == record.Phase && (pending || (!record.FinishedAt.IsZero() && record.ExitCode != nil)) &&
+		bytes.Equal(compact, record.CompactResult) && bytes.Equal(full, record.FullResult) {
+		return nil, nil
 	}
-	updated, err := publicationOperationStore(r.operationDirectory)
+	store, err := publicationOperationStore(r.operationDirectory)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("operation state could not be reopened for reconciliation: %v", err)}
 	}
-	result, err := updated.Update(record.ID, func(current *operationrun.Record) error {
-		current.Phase = nextPhase
-		if current.FinishedAt.IsZero() {
-			finishedAt := time.Now().UTC()
-			if r.now != nil {
-				finishedAt = r.now().UTC()
-			}
-			current.FinishedAt = finishedAt
+	result, err := store.Update(record.ID, func(current *operationrun.Record) error {
+		if current.Version != record.Version {
+			return errors.New("operation changed during receipt inspection")
 		}
-		current.CompactResult = mergePublicationResult(current.CompactResult, items, nextStatus, current.Operation)
-		current.FullResult = mergePublicationResult(current.FullResult, items, nextStatus, current.Operation)
+		current.CompactResult, current.FullResult = compact, full
+		if pending {
+			return nil
+		}
+		current.Phase = phase
+		if current.FinishedAt.IsZero() {
+			current.FinishedAt = time.Now().UTC()
+			if r.now != nil {
+				current.FinishedAt = r.now().UTC()
+			}
+		}
 		if current.ExitCode == nil {
 			code := 0
 			if failed {
@@ -514,9 +511,52 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 		return nil
 	})
 	if err != nil {
-		return nil, []string{fmt.Sprintf("confirmed receipt states could not be saved to operation %q: %v", record.ID, err)}
+		kind := "confirmed"
+		if pending {
+			kind = "partial"
+		}
+		return nil, []string{fmt.Sprintf("%s receipt states could not be saved to operation %q: %v", kind, record.ID, err)}
 	}
 	return &result, nil
+}
+
+func restorePublicationOutcomes(record operationrun.Record, items []jobactions.OperationItem) {
+	missing := make(map[string]*jobactions.OperationItem)
+	for i := range items {
+		item := &items[i]
+		if item.Status == "unknown" && item.Error != "" && item.ReceiptPath != "" {
+			missing[filepath.ToSlash(item.ReceiptPath)] = item
+		}
+	}
+	var visit func(any)
+	visit = func(value any) {
+		switch v := value.(type) {
+		case map[string]any:
+			path, _ := v["receipt_path"].(string)
+			path = filepath.ToSlash(path)
+			status, _ := v["status"].(string)
+			if item := missing[path]; item != nil && (status == "succeeded" || status == "failed" || status == "cancelled") {
+				item.Status = status
+				delete(missing, path)
+			}
+			visit(v["output"])
+			visit(v["result"])
+			visit(v["items"])
+		case []any:
+			for _, child := range v {
+				visit(child)
+			}
+		}
+	}
+	for _, data := range []json.RawMessage{record.FullResult, record.CompactResult} {
+		if len(missing) == 0 {
+			break
+		}
+		var value any
+		if json.Unmarshal(data, &value) == nil {
+			visit(value)
+		}
+	}
 }
 
 func mergePublicationResult(data []byte, items []jobactions.OperationItem, status, operation string) []byte {
@@ -527,10 +567,24 @@ func mergePublicationResult(data []byte, items []jobactions.OperationItem, statu
 	if err := json.Unmarshal(data, &value); err != nil {
 		return data
 	}
-	value = mergePublicationValue(value, items, operation)
-	if object, ok := value.(map[string]any); ok {
-		object["status"] = status
-		countPublicationItems(object)
+	object, _ := value.(map[string]any)
+	_, explicit := object["status"]
+	mergePublicationValue(value, items, operation)
+	if object != nil {
+		// Failed operations can wrap the same batch projection in an error envelope.
+		batch := object
+		if output, ok := object["output"].(map[string]any); ok {
+			if _, ok := output["items"].([]any); ok {
+				batch = output
+			}
+		}
+		batch["status"] = status
+		countPublicationItems(batch)
+		object["status"] = batch["status"]
+		// Single full results can inherit success from the completed phase.
+		if nested, ok := object["result"].(map[string]any); ok && !explicit && status == "succeeded" && nested["status"] == "succeeded" {
+			delete(object, "status")
+		}
 	}
 	merged, err := json.Marshal(value)
 	if err != nil {
@@ -539,11 +593,11 @@ func mergePublicationResult(data []byte, items []jobactions.OperationItem, statu
 	return merged
 }
 
-func mergePublicationValue(value any, items []jobactions.OperationItem, operation string) any {
+func mergePublicationValue(value any, items []jobactions.OperationItem, operation string) {
 	switch typed := value.(type) {
 	case map[string]any:
-		for key, child := range typed {
-			typed[key] = mergePublicationValue(child, items, operation)
+		for _, child := range typed {
+			mergePublicationValue(child, items, operation)
 		}
 		if item, ok := matchingPublicationItem(typed, items); ok {
 			if item.Status != "unknown" && item.Status != "destination_pending" && item.Status != "" {
@@ -556,11 +610,10 @@ func mergePublicationValue(value any, items []jobactions.OperationItem, operatio
 		}
 		promotePublicationStatus(typed)
 	case []any:
-		for index, child := range typed {
-			typed[index] = mergePublicationValue(child, items, operation)
+		for _, child := range typed {
+			mergePublicationValue(child, items, operation)
 		}
 	}
-	return value
 }
 
 func matchingPublicationItem(object map[string]any, items []jobactions.OperationItem) (jobactions.OperationItem, bool) {

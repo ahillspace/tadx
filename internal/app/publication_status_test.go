@@ -137,12 +137,13 @@ func TestInspectPublicationOperationPreservesSubmissionFailureWhenAcceptedItemSu
 	if err != nil {
 		t.Fatalf("Save() receipt error = %v", err)
 	}
-	snapshot := json.RawMessage(`{"status":"partial_failure","items":[{"status":"failed","selector":"bad-item"},{"status":"pending","receipt_path":"` + filepath.ToSlash(receiptPath) + `"}]}`)
+	missing := filepath.Join(receiptDirectory, "lost.json")
+	snapshot := json.RawMessage(`{"status":"partial_failure","items":[{"status":"failed","selector":"bad-item"},{"status":"succeeded","receipt_path":"` + filepath.ToSlash(missing) + `","workbook_luid":"wb-retained"},{"status":"pending","receipt_path":"` + filepath.ToSlash(receiptPath) + `"}]}`)
 	if _, err := operationStore.Update(record.ID, func(record *operationrun.Record) error {
 		record.Phase = operationrun.PhaseRemotePending
-		record.ReceiptPaths = []string{receiptPath}
-		record.CompactResult = snapshot
-		record.FullResult = snapshot
+		record.ReceiptPaths = []string{receiptPath, missing}
+		record.FullResult = json.RawMessage(`{"error":{"id":"publication.failed"},"output":` + string(snapshot) + `}`)
+		record.CompactResult = record.FullResult
 		return nil
 	}); err != nil {
 		t.Fatalf("Update() error = %v", err)
@@ -166,9 +167,13 @@ func TestInspectPublicationOperationPreservesSubmissionFailureWhenAcceptedItemSu
 	if err := json.Unmarshal(saved.FullResult, &decoded); err != nil {
 		t.Fatalf("decode reconciled result: %v", err)
 	}
-	items, ok := decoded["items"].([]any)
-	if !ok || len(items) != 2 || items[0].(map[string]any)["status"] != "failed" || items[1].(map[string]any)["status"] != "succeeded" {
-		t.Fatalf("reconciled item states = %#v", decoded["items"])
+	output, ok := decoded["output"].(map[string]any)
+	if !ok || output["status"] != "partial_failure" || output["succeeded"] != float64(2) || output["failed"] != float64(1) {
+		t.Fatalf("mixed batch output = %#v", decoded)
+	}
+	items, ok := output["items"].([]any)
+	if !ok || len(items) != 3 || items[0].(map[string]any)["status"] != "failed" || items[1].(map[string]any)["workbook_luid"] != "wb-retained" || items[1].(map[string]any)["status"] != "succeeded" || items[2].(map[string]any)["status"] != "succeeded" {
+		t.Fatalf("reconciled item states = %#v", output["items"])
 	}
 }
 
@@ -270,5 +275,40 @@ func TestInspectPublicationOperationPersistsPartialReceiptProgress(t *testing.T)
 	}
 	if saved.Phase != operationrun.PhaseRemotePending || !saved.FinishedAt.IsZero() {
 		t.Fatalf("partial reconciled record = %#v", saved)
+	}
+
+	if _, err := runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := operationStore.Read(record.ID); err != nil || current.Version != saved.Version {
+		t.Fatalf("unchanged partial progress revision = %d, want %d, err = %v", current.Version, saved.Version, err)
+	}
+}
+
+func TestInspectPublicationOperationPreservesNewerRevision(t *testing.T) {
+	store := operationrun.Store{Directory: t.TempDir()}
+	initial, err := store.Create(operationrun.Request{Operation: "workbook.publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.Update(initial.ID, func(current *operationrun.Record) error {
+		current.Phase = operationrun.PhaseRemotePending
+		current.ReceiptPaths = []string{"a.json"}
+		current.FullResult = json.RawMessage(`{"status":"pending","result":{"receipt_path":"a.json","status":"pending"}}`)
+		current.CompactResult = current.FullResult
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &runtimeDependencies{operationDirectory: store.Directory}
+	confirmed, warnings := runtime.reconcilePublicationReceipts(t.Context(), pending, []jobactions.OperationItem{{ReceiptPath: "a.json", Status: "succeeded", ResourceID: "wb-new", Verification: "confirmed"}})
+	if confirmed == nil || len(warnings) != 0 {
+		t.Fatalf("confirmation = %#v, warnings = %v", confirmed, warnings)
+	}
+	_, warnings = runtime.reconcilePublicationReceipts(t.Context(), pending, []jobactions.OperationItem{{ReceiptPath: "a.json", Status: "running"}})
+	saved, err := store.Read(initial.ID)
+	if err != nil || len(warnings) == 0 || saved.Version != confirmed.Version || string(saved.FullResult) != string(confirmed.FullResult) {
+		t.Fatalf("stale inspection changed the operation: %#v warnings=%v err=%v", saved, warnings, err)
 	}
 }

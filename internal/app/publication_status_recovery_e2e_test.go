@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/ahillspace/tadx/internal/jobmonitor"
+	"github.com/ahillspace/tadx/internal/operationrun"
 )
 
 // TestPublicationStatusRecoveryThroughCLI starts from operation records and
@@ -30,8 +31,29 @@ func TestPublicationStatusRecoveryThroughCLI(t *testing.T) {
 			t.Fatalf("first recovery requests: jobs=%d destinations=%d publishes=%d, want 1, 1, 0", fixture.jobGets.Load(), fixture.destinationGets.Load(), fixture.publishes.Load())
 		}
 
+		store := operationrun.Store{Directory: options.OperationDirectory}
+		settled, err := store.Read(operationID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		second := inspectPublicationOperationThroughCLI(t, operationID, options)
 		assertPublicationItem(t, second, "succeeded", "confirmed", "wb-new")
+		if current, err := store.Read(operationID); err != nil || current.Version != settled.Version {
+			t.Errorf("unchanged inspection revision = %d, want %d, err = %v", current.Version, settled.Version, err)
+		}
+		if err := os.Remove(settled.ReceiptPaths[0]); err != nil {
+			t.Fatal(err)
+		}
+		for _, flags := range [][]string{nil, {"--full"}} {
+			result := inspectPublicationOperationThroughCLI(t, operationID, options, flags...)
+			assertPublicationItem(t, result, "succeeded", "confirmed", "wb-new")
+			if result["check_status"] != nil || !strings.Contains(fmt.Sprint(result["warnings"]), "could not be read") {
+				t.Fatalf("missing receipt should warn without requesting more checks: %#v", result)
+			}
+		}
+		if current, err := store.Read(operationID); err != nil || current.Version != settled.Version {
+			t.Fatalf("missing receipt revision = %d, want %d, err = %v", current.Version, settled.Version, err)
+		}
 		if fixture.jobGets.Load() != 1 || fixture.destinationGets.Load() != 1 || fixture.publishes.Load() != 0 {
 			t.Fatalf("repeated recovery requests: jobs=%d destinations=%d publishes=%d, want no duplicate reads or write", fixture.jobGets.Load(), fixture.destinationGets.Load(), fixture.publishes.Load())
 		}
@@ -53,9 +75,28 @@ func TestPublicationStatusRecoveryThroughCLI(t *testing.T) {
 			t.Fatalf("repeated pending recovery republished or polled job: jobs=%d publishes=%d", fixture.jobGets.Load(), fixture.publishes.Load())
 		}
 
+		store := operationrun.Store{Directory: options.OperationDirectory}
+		before, err := store.Read(operationID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		fixture.indexVisible.Store(true)
 		resolved := inspectPublicationOperationThroughCLI(t, operationID, options)
 		assertPublicationItem(t, resolved, "succeeded", "confirmed", "wb-new")
+
+		// Recreate a successful receipt save followed by a lost operation update.
+		stale, err := store.Update(operationID, func(current *operationrun.Record) error {
+			current.FullResult, current.CompactResult = before.FullResult, before.CompactResult
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, operationID, options, "--full"), "succeeded", "confirmed", "wb-new")
+		repaired, err := store.Read(operationID)
+		if err != nil || repaired.Version != stale.Version+1 || publicationNeedsDestination(repaired.FullResult) || publicationNeedsDestination(repaired.CompactResult) {
+			t.Fatalf("receipt progress was not retained: revision=%d full=%s compact=%s err=%v", repaired.Version, repaired.FullResult, repaired.CompactResult, err)
+		}
 		if fixture.jobGets.Load() != 1 || fixture.publishes.Load() != 0 {
 			t.Fatalf("later index recovery changed accepted identity: jobs=%d publishes=%d", fixture.jobGets.Load(), fixture.publishes.Load())
 		}
@@ -236,10 +277,10 @@ func jsonStringContent(t *testing.T, value string) string {
 	return string(data[1 : len(data)-1])
 }
 
-func inspectPublicationOperationThroughCLI(t *testing.T, operationID string, options Options) map[string]any {
+func inspectPublicationOperationThroughCLI(t *testing.T, operationID string, options Options, flags ...string) map[string]any {
 	t.Helper()
 	var output strings.Builder
-	args := []string{"job", "inspect", "--operation-id", operationID, "--json"}
+	args := append([]string{"job", "inspect", "--operation-id", operationID, "--json"}, flags...)
 	if exit := Run(t.Context(), args, &output, options); exit != 0 {
 		t.Fatalf("operation inspect exit=%d output=%s", exit, output.String())
 	}
