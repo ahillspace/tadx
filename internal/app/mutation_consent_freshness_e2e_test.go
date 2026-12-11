@@ -28,7 +28,8 @@ func TestBatchDispatchRejectsConsentRevokedDuringAuthoritativePreparation(t *tes
 				if err != nil {
 					return current, err
 				}
-				return current, current.SetMutationSetting(environment, false)
+				_, err = current.SetMutationSetting(environment, false)
+				return current, err
 			})
 			if err != nil {
 				t.Errorf("revoke consent during preparation: %v", err)

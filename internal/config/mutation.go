@@ -76,21 +76,21 @@ func (c Config) MutationSetting(environment Environment) (*bool, error) {
 	return nil, nil
 }
 
-// SetMutationSetting saves consent for one resolved site without changing other sites.
-func (c *Config) SetMutationSetting(environment Environment, enabled bool) error {
+// SetMutationSetting returns the canonical consent record assigned to the resolved site.
+func (c *Config) SetMutationSetting(environment Environment, enabled bool) (SiteMutation, error) {
 	server, err := CanonicalMutationServer(environment.URL)
 	if err != nil {
-		return err
+		return SiteMutation{}, err
 	}
 	index, err := validatedSiteMutationIndex(c.SiteMutations)
 	if err != nil {
-		return err
+		return SiteMutation{}, err
 	}
+	record := SiteMutation{ServerURL: server, SiteContentURL: environment.SiteContentURL, Enabled: enabled}
 	if i, ok := index[[2]string{server, environment.SiteContentURL}]; ok {
-		c.SiteMutations[i].Enabled = enabled
-		c.SiteMutations[i].ServerURL = server
-		return nil
+		c.SiteMutations[i] = record
+	} else {
+		c.SiteMutations = append(c.SiteMutations, record)
 	}
-	c.SiteMutations = append(c.SiteMutations, SiteMutation{ServerURL: server, SiteContentURL: environment.SiteContentURL, Enabled: enabled})
-	return nil
+	return record, nil
 }

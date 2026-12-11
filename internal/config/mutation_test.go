@@ -11,7 +11,7 @@ func TestSiteMutationIdentity(t *testing.T) {
 	if saved, err := cfg.MutationSetting(target); err != nil || saved != nil {
 		t.Fatalf("legacy global enabled site: %v %v", saved, err)
 	}
-	if err := cfg.SetMutationSetting(target, true); err != nil {
+	if _, err := cfg.SetMutationSetting(target, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
@@ -36,7 +36,7 @@ func TestSiteMutationIdentity(t *testing.T) {
 			}
 		})
 	}
-	if err := cfg.SetMutationSetting(Environment{URL: "https://tableau.example.com", SiteContentURL: "Sales"}, false); err != nil {
+	if _, err := cfg.SetMutationSetting(Environment{URL: "https://tableau.example.com", SiteContentURL: "Sales"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(cfg.SiteMutations) != 1 || cfg.SiteMutations[0].Enabled {
@@ -71,7 +71,7 @@ func TestSiteMutationValidatesWholeListBeforeMatching(t *testing.T) {
 				t.Fatalf("read got=%v err=%v, want %q", got, err, tt.wantError)
 			}
 			before := append([]SiteMutation(nil), cfg.SiteMutations...)
-			if err := cfg.SetMutationSetting(target, false); err == nil || !strings.Contains(err.Error(), tt.wantError) {
+			if _, err := cfg.SetMutationSetting(target, false); err == nil || !strings.Contains(err.Error(), tt.wantError) {
 				t.Fatalf("write err=%v, want %q", err, tt.wantError)
 			}
 			for i, setting := range cfg.SiteMutations {
@@ -86,7 +86,7 @@ func TestSiteMutationValidatesWholeListBeforeMatching(t *testing.T) {
 func TestSiteMutationCloneDoesNotMutateOriginal(t *testing.T) {
 	cfg := Config{SiteMutations: []SiteMutation{{ServerURL: "https://tableau.example.com", Enabled: true}}}
 	clone := cloneConfig(cfg)
-	if err := clone.SetMutationSetting(Environment{URL: "https://tableau.example.com"}, false); err != nil {
+	if _, err := clone.SetMutationSetting(Environment{URL: "https://tableau.example.com"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.SiteMutations[0].Enabled {

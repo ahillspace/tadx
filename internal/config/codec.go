@@ -80,13 +80,18 @@ func decodeConfiguration(data []byte) (Config, bool, error) {
 				if err != nil {
 					return Config{}, false, errors.New("site_mutations entries must be mappings with unique fields")
 				}
-				for key, value := range values {
-					if !slices.Contains([]string{"server_url", "site_content_url", "enabled"}, key) {
-						return Config{}, false, errors.New("site_mutations contains an unknown field")
+				required := []string{"server_url", "site_content_url", "enabled"}
+				for _, key := range required {
+					value, ok := values[key]
+					if !ok {
+						return Config{}, false, fmt.Errorf("site_mutations %s is required", key)
 					}
 					if (key == "enabled" && value.Tag != "!!bool") || (key != "enabled" && value.Tag != "!!str") {
 						return Config{}, false, fmt.Errorf("site_mutations %s has an invalid type", key)
 					}
+				}
+				if len(values) > len(required) {
+					return Config{}, false, errors.New("site_mutations contains an unknown field")
 				}
 				var mutation SiteMutation
 				if entry.Decode(&mutation) != nil {

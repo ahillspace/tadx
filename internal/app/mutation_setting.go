@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/config"
 	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/managedpolicy"
@@ -67,40 +68,67 @@ func siteMutationSetting(cfg config.Config, environment config.Environment) (val
 	if err != nil {
 		return value.MutationSetting{}, err
 	}
-	state := value.MutationSetting{Source: "default_disabled", Scope: "site", Environment: environment.Alias, ServerURL: server, SiteContentURL: environment.SiteContentURL, Saved: saved}
+	return mutationSettingValue(environment.Alias, server, environment.SiteContentURL, saved), nil
+}
+
+func mutationSettingValue(alias, server, site string, saved *bool) value.MutationSetting {
+	state := value.MutationSetting{Source: "default_disabled", Scope: "site", Environment: alias, ServerURL: server, SiteContentURL: site, Saved: saved}
 	if saved != nil {
 		state.Enabled = *saved
 		state.Source = "saved_site_setting"
 		state.SourceSetting = "site_mutations"
 	}
-	return state, nil
+	return state
 }
+
 func (r *runtimeDependencies) WriteMutationSetting(_ context.Context, alias string, enabled bool) (value.MutationSetting, error) {
-	var environment config.Environment
-	cfg, err := config.Update(r.configPath, false, func(cfg config.Config) (config.Config, error) {
-		var resolveErr error
-		environment, resolveErr = cfg.ResolveWriteEnvironment(alias)
-		if resolveErr != nil {
-			return cfg, &errs.Error{ID: "mutation.set.environment", Kind: errs.KindUsage, Operation: "mutation.set", Environment: alias, Summary: "Select one configured environment before changing site consent.", Cause: resolveErr, Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false)}
+	var record config.SiteMutation
+	_, err := config.Update(r.configPath, false, func(cfg config.Config) (config.Config, error) {
+		environment, err := cfg.ResolveWriteEnvironment(alias)
+		if err != nil {
+			if len(cfg.Environments) == 0 && len(cfg.InvalidEnvironments) == 0 {
+				return cfg, missingMutationEnvironment(alias, err)
+			}
+			return cfg, &errs.Error{ID: "mutation.set.environment", Kind: errs.KindUsage, Operation: "mutation.set", Environment: alias, Summary: "Select one configured environment before changing site consent.", Cause: err, Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false)}
 		}
-		if err := cfg.SetMutationSetting(environment, enabled); err != nil {
-			return cfg, err
-		}
-		return cfg, nil
+		alias = environment.Alias
+		record, err = cfg.SetMutationSetting(environment, enabled)
+		return cfg, err
 	})
-	if err != nil {
+	// A missing staging or restoration file after selection is a write failure.
+	if pathErr, ok := errors.AsType[*os.PathError](err); ok && record.ServerURL == "" && pathErr.Path == r.configPath && errors.Is(pathErr, os.ErrNotExist) {
+		return value.MutationSetting{}, missingMutationEnvironment(alias, err)
+	}
+	return mutationWriteResult(alias, record, err)
+}
+
+func missingMutationEnvironment(alias string, cause error) error {
+	return &errs.Error{
+		ID: "mutation.set.environment", Kind: errs.KindUsage, Operation: "mutation.set", Environment: alias,
+		Summary: "Configure a Tableau environment before changing site consent.", Cause: cause,
+		Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false),
+		Prerequisite:     &errs.Prerequisite{Kind: "environment", Resource: alias, Summary: "Select a configured environment alias."},
+		CorrectiveAction: "Run tadx env add --help to see how to configure a Tableau connection.",
+	}
+}
+
+func mutationWriteResult(alias string, record config.SiteMutation, err error) (value.MutationSetting, error) {
+	if _, installed := errors.AsType[*config.InstalledError](err); err != nil && !installed {
 		return value.MutationSetting{}, err
 	}
-	state, err := siteMutationSetting(cfg, environment)
-	state.Persisted = new(true)
+	state := mutationSettingValue(alias, record.ServerURL, record.SiteContentURL, &record.Enabled)
 	if err != nil {
-		state.Saved = new(enabled)
-		state.Source = "unavailable"
-		state.Scope = "site"
-		return state, &errs.Error{ID: "mutation.set.policy_unavailable", Kind: errs.KindOperation, Operation: "mutation.set", Summary: "The site setting was saved, but mutation policy could not be resolved.", Cause: err, Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed, Retryable: errs.Bool(false), CorrectiveAction: "Inspect mutation status for the selected environment; do not repeat the save."}
+		return state, &errs.Error{
+			ID: "mutation.set.durability", Kind: errs.KindOperation, Operation: "mutation.set", Environment: alias, Site: record.SiteContentURL,
+			Summary: "The site setting took effect but may not survive power loss.", Cause: err,
+			Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed, Retryable: errs.Bool(false),
+			CorrectiveAction: "Repair access to the configuration directory and inspect the current setting with " + commandhint.Command("mutation", "status", "--environment", alias, "--full") + ".",
+		}
 	}
+	state.Persisted = new(true)
 	return state, nil
 }
+
 func (r *runtimeDependencies) mutationPolicy(alias string) (bool, string, error) {
 	if alias == "" {
 		cfg, err := r.configuration()

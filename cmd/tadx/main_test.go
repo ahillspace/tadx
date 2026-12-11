@@ -249,7 +249,7 @@ func processSiteConfig(t *testing.T, consent bool) string {
 	t.Helper()
 	environment := config.Environment{URL: "https://tableau.example.invalid", SiteContentURL: "fixture-site", Auth: config.Auth{Type: config.AuthTypePAT}}
 	configuration := config.Config{Version: config.CurrentVersion, DefaultEnvironment: "fixture", Environments: map[string]config.Environment{"fixture": environment}}
-	if err := configuration.SetMutationSetting(environment, consent); err != nil {
+	if _, err := configuration.SetMutationSetting(environment, consent); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "config.yaml")
