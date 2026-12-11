@@ -122,6 +122,33 @@ func TestCachedSearchUnavailableFamilyProvidesExactCacheOnlyRecovery(t *testing.
 	}
 }
 
+func TestCachedSearchRequiresEntireFamilyEvenWhenFirstTypeFillsLimit(t *testing.T) {
+	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
+	configPath, store := cacheRecoveryFixture(t, now)
+	if err := store.UpsertResources(t.Context(), []cache.ResourceEntry{{Environment: "dev", Site: "test-site", Kind: "datasource", LUID: "ds-1", Name: "Sales", Coverage: "summary", ObservedAt: now}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []string{"1", "2"} {
+		t.Run("limit="+limit, func(t *testing.T) {
+			network := &cacheRecoveryNoNetwork{}
+			var output bytes.Buffer
+			args := []string{"search", "Sales", "--type", "content", "--cache", "--limit", limit, "--json"}
+			code := Run(t.Context(), args, &output, Options{ConfigPath: configPath, HTTPClient: &http.Client{Transport: network}, Now: func() time.Time { return now }})
+			if code != 2 || network.calls != 0 {
+				t.Fatalf("exit=%d requests=%d output=%s", code, network.calls, output.String())
+			}
+			var envelope errs.Envelope
+			if err := json.Unmarshal(output.Bytes(), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			advice := envelope.Error.CorrectiveAction
+			if envelope.Error.Resource != "datasource,flow,project,workbook" || !strings.Contains(advice, "Available cached types: datasource (partial, current).") || !strings.Contains(advice, "Missing required types: flow, project, workbook.") {
+				t.Fatalf("recovery=%#v", envelope.Error)
+			}
+		})
+	}
+}
+
 func TestCachedSearchRecoveryRendersInTOONJSONAndFullModes(t *testing.T) {
 	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	configPath, store := cacheRecoveryFixture(t, now)

@@ -34,7 +34,7 @@ func executeCachedSearchAction(ctx context.Context, store *cache.Store, input se
 		return searchaction.Output{}, err
 	}
 	defer reader.Close()
-	return executeSearchAction(ctx, cacheGlobalSearchSource{reader: reader}, input)
+	return executeSearchAction(ctx, &cacheGlobalSearchSource{reader: reader}, input)
 }
 
 func searchWithTypes(ctx context.Context, source globalSearchSource, input searchaction.Input) (searchaction.Result, error) {

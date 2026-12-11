@@ -90,7 +90,7 @@ func (c *searchCommands) Execute(ctx context.Context, input searchaction.Input) 
 			return searchaction.Output{}, capabilitySetupError("search.cache.setup", "search", input.Environment, input.Site, "Cache search setup failed.", "Review the selected environment and cache configuration.", err)
 		}
 		defer reader.Close()
-		return searchaction.Execute(ctx, cacheGlobalSearchSource{reader: reader}, input, types)
+		return searchaction.Execute(ctx, &cacheGlobalSearchSource{reader: reader}, input, types)
 	}
 	if strings.TrimSpace(input.Terms) == "" && completeListSearchSelector(input.Type) {
 		_, environment, err := c.runtime.environment(input.Environment, false)
@@ -362,21 +362,21 @@ func combinedSearchChecksum(state combinedSearchCursor) string {
 }
 
 type cacheGlobalSearchSource struct {
-	reader *cache.ResourceReadSession
+	reader        *cache.ResourceReadSession
+	scopesChecked bool
 }
 
-func (s cacheGlobalSearchSource) Search(ctx context.Context, input searchaction.Input, types []string) (searchaction.Result, error) {
+func (s *cacheGlobalSearchSource) Search(ctx context.Context, input searchaction.Input, types []string) (searchaction.Result, error) {
 	lister := &cacheSearchLister{reader: s.reader, environment: input.Environment, site: input.Site, skipUnavailable: input.Type == "", observations: make(map[string]cache.ResourceResult)}
 	adapter := resourcesearch.NewAdapter(lister)
 	page, err := adapter.Search(ctx, resourcesearch.Input{Types: types, Terms: input.Terms, ProjectPath: input.ProjectPath, Owner: input.Owner, Cursor: input.Cursor, Limit: input.Limit})
+	// A result limit can stop the scan before every requested scope is visited.
+	// All internal batches share this command's read snapshot.
+	if input.Type != "" && !s.scopesChecked {
+		err = lister.requireScopes(ctx, types, err)
+		s.scopesChecked = true
+	}
 	if err != nil {
-		if unavailable, ok := errors.AsType[cacheSearchScopeUnavailable](err); ok {
-			recovery, observeErr := lister.observeCacheRecovery(ctx, input, types)
-			if observeErr == nil {
-				unavailable.recovery = recovery
-				return searchaction.Result{}, unavailable
-			}
-		}
 		return searchaction.Result{}, err
 	}
 	var generation *searchaction.Generation
@@ -399,23 +399,46 @@ func (s cacheGlobalSearchSource) Search(ctx context.Context, input searchaction.
 	return searchResult(page, nil), nil
 }
 
-func (s *cacheSearchLister) observeCacheRecovery(ctx context.Context, input searchaction.Input, required []string) (searchaction.CacheRecovery, error) {
-	recovery := searchaction.CacheRecovery{Required: append([]string(nil), required...)}
-	for _, resourceType := range required {
-		result, err := s.reader.ReadResources(ctx, cache.ResourceQuery{Environment: input.Environment, Site: input.Site, Kind: resourceType, Limit: 1})
-		if err == nil {
-			recovery.Available = append(recovery.Available, searchaction.CacheTypeObservation{Type: resourceType, Coverage: result.Coverage, Stale: result.Stale, Count: result.Total})
-			continue
-		}
-		var unavailable interface{ CacheScopeUnavailable() bool }
-		var uninitialized interface{ CacheUninitialized() bool }
-		if errors.As(err, &unavailable) && unavailable.CacheScopeUnavailable() || errors.As(err, &uninitialized) && uninitialized.CacheUninitialized() {
-			recovery.Missing = append(recovery.Missing, resourceType)
-			continue
-		}
-		return searchaction.CacheRecovery{}, err
+func (s *cacheSearchLister) requireScopes(ctx context.Context, required []string, scanErr error) error {
+	unavailable, missing := errors.AsType[cacheSearchScopeUnavailable](scanErr)
+	if scanErr != nil && !missing {
+		return scanErr
 	}
-	return recovery, nil
+	if len(s.observations) == len(required) {
+		return nil
+	}
+	recovery := searchaction.CacheRecovery{Required: required}
+	var cause error
+	for _, kind := range required {
+		result, observed := s.observations[kind]
+		var err error
+		if kind == unavailable.resourceType {
+			err = unavailable.cause
+		} else if !observed {
+			result, err = s.reader.ReadResources(ctx, cache.ResourceQuery{Environment: s.environment, Site: s.site, Kind: kind, Limit: 1})
+		}
+		if err == nil {
+			recovery.Available = append(recovery.Available, searchaction.CacheTypeObservation{Type: kind, Coverage: result.Coverage, Stale: result.Stale, Count: result.Total})
+			continue
+		}
+		if !cacheScopeMissing(err) {
+			return err
+		}
+		if cause == nil {
+			cause = err
+		}
+		recovery.Missing = append(recovery.Missing, kind)
+	}
+	if cause != nil {
+		return cacheSearchScopeUnavailable{resourceType: recovery.Missing[0], cause: cause, recovery: recovery}
+	}
+	return nil
+}
+
+func cacheScopeMissing(err error) bool {
+	var unavailable interface{ CacheScopeUnavailable() bool }
+	var uninitialized interface{ CacheUninitialized() bool }
+	return errors.As(err, &unavailable) && unavailable.CacheScopeUnavailable() || errors.As(err, &uninitialized) && uninitialized.CacheUninitialized()
 }
 
 type cacheSearchLister struct {
@@ -435,10 +458,7 @@ func (s *cacheSearchLister) List(ctx context.Context, resourceType, cursor strin
 	query := cache.ResourceQuery{Environment: s.environment, Site: s.site, Kind: resourceType, Offset: state.Offset, Limit: limit}
 	result, err := s.reader.ReadResources(ctx, query)
 	if err != nil {
-		var unavailable interface{ CacheScopeUnavailable() bool }
-		var uninitialized interface{ CacheUninitialized() bool }
-		missing := (errors.As(err, &unavailable) && unavailable.CacheScopeUnavailable()) || (errors.As(err, &uninitialized) && uninitialized.CacheUninitialized())
-		if missing {
+		if cacheScopeMissing(err) {
 			if s.skipUnavailable {
 				return resourcesearch.Page{Warnings: []string{"Cache does not contain " + resourceType + " resources; that type was omitted."}}, nil
 			}
