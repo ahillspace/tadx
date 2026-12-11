@@ -139,3 +139,30 @@ func TestInventoryMaxRowsDoesNotCapPrerequisitePopulation(t *testing.T) {
 		t.Fatalf("snapshot=%+v error=%v", got, err)
 	}
 }
+
+func TestFilteredProjectsReadHierarchyOnlyForMissingParents(t *testing.T) {
+	for _, test := range []struct {
+		name, items string
+		total       int
+	}{
+		{"empty", "", 0},
+		{"root", `<project id="root" name="Root"/>`, 1},
+		{"included parent", `<project id="child" name="Child" parentProjectId="root"/><project id="root" name="Root"/>`, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine, err := NewEngine(executorFunc(func(_ context.Context, req Request) (Response, error) {
+				if req.Query.Get("filter") != "ownerName:eq:Owner" {
+					t.Errorf("unexpected request: %v", req.Query)
+				}
+				return Response{StatusCode: 200, TableauRequestID: "filtered", Body: []byte(listXML("projects", "project", 1, 1000, test.total, test.items))}, nil
+			}), Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := engine.CollectInventory(t.Context(), ScopeProjects, InventoryOptions{Filter: "ownerName:eq:Owner"})
+			if err != nil || got.Total != test.total || got.Requests != 1 || len(got.Dependencies) != 0 || len(got.TableauRequestIDs) != 1 || got.TableauRequestIDs[0] != "filtered" {
+				t.Fatalf("snapshot=%+v error=%v", got, err)
+			}
+		})
+	}
+}

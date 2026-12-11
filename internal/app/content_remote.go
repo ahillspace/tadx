@@ -7,6 +7,7 @@ import (
 	"github.com/ahillspace/tadx/actions/structure"
 	"io"
 	"path/filepath"
+	"slices"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
 	lineagepull "github.com/ahillspace/tadx/actions/lineage/pull"
@@ -126,7 +127,8 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 		}
 		return output, err
 	}
-	filter, err := tableauproject.ListFilter(tableauproject.ListRequest{Name: input.Name, ParentLUID: input.ParentLUID, OwnerName: input.OwnerName, TopLevel: input.TopLevel})
+	request := tableauproject.ListRequest{Name: input.Name, ParentLUID: input.ParentLUID, OwnerName: input.OwnerName, TopLevel: input.TopLevel}
+	filter, err := tableauproject.ListFilter(request)
 	if err != nil {
 		return projectops.ListOutput{}, err
 	}
@@ -136,16 +138,27 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 
-	if input.All && !projectops.MayBeOwnerLUID(input.OwnerName) {
+	if input.All {
 		observedAt := c.runtime.now().UTC()
-		inventory, err := collectResourceInventory(ctx, connection.inventory, c.cacheStore(input.Environment), tableaucache.ScopeProjects, input.Environment, input.Site, observedAt, inventoryCollectionOptions{MaxConcurrency: connection.environment.CacheMaxConcurrency, Filter: filter})
-		if err != nil {
-			return projectops.ListOutput{}, inventoryRefreshError("project.list", input.Environment, input.Site, err)
+		reader := &projectInventoryReader{
+			executor: connection.inventory, environment: input.Environment, site: input.Site, observedAt: observedAt,
+			options: inventoryCollectionOptions{MaxConcurrency: connection.environment.CacheMaxConcurrency, Filter: filter}, request: request,
 		}
-		output, err := projectops.NewList(inventory.memoryReader()).Execute(ctx, input)
+		output, err := projectops.NewList(reader).Execute(ctx, input)
 		if err != nil {
 			return output, err
 		}
+		inventory := reader.inventory
+		// A fallback owner lookup reads a broader inventory than the action returns.
+		if len(output.Projects) != len(inventory.entries) {
+			selected := make(map[string]bool, len(output.Projects))
+			for _, project := range output.Projects {
+				selected[project.LUID] = true
+			}
+			inventory.entries = slices.DeleteFunc(inventory.entries, func(entry cache.ResourceEntry) bool { return !selected[entry.LUID] })
+		}
+		inventory.filtered = filter != ""
+		inventory.publish(ctx, c.cacheStore(input.Environment), input.Environment, input.Site, observedAt)
 		if inventory.cacheErr != nil {
 			output.Source = inventory.warningSource(observedAt)
 			output.Help = append(output.Help, inventory.warningHelp())

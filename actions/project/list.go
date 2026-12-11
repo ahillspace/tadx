@@ -27,9 +27,6 @@ var ownerLUIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-
 
 const ownerLUIDCursor = "owner_luid"
 
-// MayBeOwnerLUID recognizes the UUID form Tableau returns for owner LUIDs.
-func MayBeOwnerLUID(value string) bool { return ownerLUIDPattern.MatchString(value) }
-
 // Reader is the action-owned project listing seam.
 type Reader interface {
 	ListProjects(context.Context, PageRequest) (Page, error)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/readsource"
 	tableaucache "github.com/ahillspace/tadx/internal/tableau/cache"
+	tableauproject "github.com/ahillspace/tadx/internal/tableau/project"
 )
 
 const inventoryRefreshHelp = "Complete live inventory refreshed the local cache; use --cache --all for all matching records, up to 10000."
@@ -35,13 +37,17 @@ type collectedResourceInventory struct {
 	kind        string
 }
 
-func collectResourceInventory(ctx context.Context, executor tableaucache.Executor, store *corecache.Store, scope tableaucache.Scope, environment, site string, observedAt time.Time, options ...inventoryCollectionOptions) (collectedResourceInventory, error) {
-	config := tableaucache.Config{}
-	option := inventoryCollectionOptions{}
-	if len(options) > 0 {
-		option = options[0]
+func collectResourceInventory(ctx context.Context, executor tableaucache.Executor, store *corecache.Store, scope tableaucache.Scope, environment, site string, observedAt time.Time, option inventoryCollectionOptions) (collectedResourceInventory, error) {
+	inventory, err := readResourceInventory(ctx, executor, scope, environment, site, observedAt, option)
+	if err != nil {
+		return collectedResourceInventory{}, err
 	}
-	config.MaxConcurrency = option.MaxConcurrency
+	inventory.publish(ctx, store, environment, site, observedAt)
+	return inventory, nil
+}
+
+func readResourceInventory(ctx context.Context, executor tableaucache.Executor, scope tableaucache.Scope, environment, site string, observedAt time.Time, option inventoryCollectionOptions) (collectedResourceInventory, error) {
+	config := tableaucache.Config{MaxConcurrency: option.MaxConcurrency}
 	engine, err := tableaucache.NewEngine(executor, config)
 	if err != nil {
 		return collectedResourceInventory{}, err
@@ -70,22 +76,24 @@ func collectResourceInventory(ctx context.Context, executor tableaucache.Executo
 		entries:  entries, requestIDs: append([]string(nil), snapshot.TableauRequestIDs...),
 		skippedRows: skippedRows, kind: inventoryKind(scope),
 	}
-	if skippedRows > 0 {
-		inventory.cacheErr = errors.New("incomplete live inventory cannot replace a complete cache scope")
-		return inventory, nil
-	}
 	if len(entries) > 10000 {
 		return collectedResourceInventory{}, errors.New("--all exceeds the 10000-record bound; use narrower filters")
 	}
-	if option.Filter != "" {
-		inventory.cacheErr = store.UpsertResources(ctx, entries)
-		return inventory, nil
-	}
-	result, err := store.ReplaceResourceScope(ctx, corecache.ResourceScopeReplacement{
-		Environment: environment, Site: site, Kind: inventoryKind(scope), Source: "tableau-rest", GeneratedAt: observedAt, Entries: entries,
-	})
-	inventory.published, inventory.cacheErr = result, err
 	return inventory, nil
+}
+
+func (i *collectedResourceInventory) publish(ctx context.Context, store *corecache.Store, environment, site string, observedAt time.Time) {
+	if i.skippedRows > 0 {
+		i.cacheErr = errors.New("incomplete live inventory cannot replace a complete cache scope")
+		return
+	}
+	if i.filtered {
+		i.cacheErr = store.UpsertResources(ctx, i.entries)
+		return
+	}
+	i.published, i.cacheErr = store.ReplaceResourceScope(ctx, corecache.ResourceScopeReplacement{
+		Environment: environment, Site: site, Kind: i.kind, Source: "tableau-rest", GeneratedAt: observedAt, Entries: i.entries,
+	})
 }
 
 func (i collectedResourceInventory) warningSource(observedAt time.Time) *readsource.Metadata {
@@ -154,9 +162,38 @@ func (r inventoryMemoryReader) ListFlows(_ context.Context, input flowops.ListPa
 	return flowops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Flows: items, RequestID: r.requestID}, err
 }
 
-func (r inventoryMemoryReader) ListProjects(_ context.Context, input projectops.PageRequest) (projectops.Page, error) {
-	items, err := decodeInventoryPage[projectops.ListProject](r.page(input.PageNumber, input.PageSize))
-	return projectops.Page{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Projects: items, RequestID: r.requestID}, err
+type projectInventoryReader struct {
+	executor          tableaucache.Executor
+	environment, site string
+	observedAt        time.Time
+	options           inventoryCollectionOptions
+	request           tableauproject.ListRequest
+	inventory         collectedResourceInventory
+}
+
+func (r *projectInventoryReader) ListProjects(ctx context.Context, input projectops.PageRequest) (projectops.Page, error) {
+	// A second first page requests the owner LUID fallback. A partial
+	// name match cannot establish that the owner name was absent.
+	if input.PageNumber == 1 && r.inventory.skippedRows == 0 {
+		options := r.options
+		if input.OwnerName != r.request.OwnerName {
+			request := r.request
+			request.OwnerName = input.OwnerName
+			filter, err := tableauproject.ListFilter(request)
+			if err != nil {
+				return projectops.Page{}, err
+			}
+			options.Filter = filter
+		}
+		inventory, err := readResourceInventory(ctx, r.executor, tableaucache.ScopeProjects, r.environment, r.site, r.observedAt, options)
+		if err != nil {
+			return projectops.Page{}, inventoryRefreshError("project.list", r.environment, r.site, err)
+		}
+		r.inventory = inventory
+	}
+	reader := r.inventory.memoryReader()
+	items, err := decodeInventoryPage[projectops.ListProject](reader.page(input.PageNumber, input.PageSize))
+	return projectops.Page{Number: input.PageNumber, Size: input.PageSize, Total: len(reader.entries), Projects: items, RequestID: reader.requestID}, err
 }
 
 func (r inventoryMemoryReader) ListUsers(_ context.Context, input userops.ListPageRequest) (userops.ListPage, error) {
@@ -197,16 +234,20 @@ func inventoryProjects(snapshot tableaucache.InventorySnapshot, tolerant ...bool
 	skipMalformed := len(tolerant) > 0 && tolerant[0]
 	hasProjects := snapshot.Scope == tableaucache.ScopeProjects
 	var rows [][]any
-	if snapshot.Scope == tableaucache.ScopeProjects {
-		rows = snapshot.Rows
+	for _, dependency := range snapshot.Dependencies {
+		if dependency.Scope == tableaucache.ScopeProjects {
+			rows = dependency.Rows
+			hasProjects = true
+			break
+		}
 	}
-	{
-		for _, dependency := range snapshot.Dependencies {
-			if dependency.Scope == tableaucache.ScopeProjects {
-				rows = dependency.Rows
-				hasProjects = true
-				break
-			}
+	if snapshot.Scope == tableaucache.ScopeProjects {
+		// The selected identity and parent must also determine its path,
+		// even if the unfiltered hierarchy observed a move or rename.
+		if len(rows) == 0 {
+			rows = snapshot.Rows
+		} else {
+			rows = slices.Concat(rows, snapshot.Rows)
 		}
 	}
 	if !hasProjects && (snapshot.Scope == tableaucache.ScopeWorkbooks || snapshot.Scope == tableaucache.ScopeDatasources || snapshot.Scope == tableaucache.ScopeFlows) {
