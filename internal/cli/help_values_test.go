@@ -111,6 +111,21 @@ func TestRequiredHelpFactsMatchActionValidation(t *testing.T) {
 	}
 }
 
+func TestLabelHelpExplainsOptionalTargetPair(t *testing.T) {
+	root := helpValuesTree()
+	applyHelpValues(root)
+	installCategoryHelp(root)
+	for _, path := range []string{"catalog label", "catalog label inspect", "catalog label delete"} {
+		command, rest, err := root.Find(strings.Fields(path))
+		if err != nil || len(rest) != 0 {
+			t.Fatalf("%s: remaining=%v err=%v", path, rest, err)
+		}
+		if got := renderedHelp(t, command); !strings.Contains(got, "required together: --type, --target-id") {
+			t.Errorf("%s lacks the optional target rule:\n%s", path, got)
+		}
+	}
+}
+
 func TestHelpUpdateOmissionAndChangeRequirementsMatchValidation(t *testing.T) {
 	root := helpValuesTree()
 	applyHelpValues(root)
