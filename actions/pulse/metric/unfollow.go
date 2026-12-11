@@ -149,7 +149,11 @@ func UnfollowValidateInput(input UnfollowInput) error {
 			if err := pulsecontract.ValidateLUIDShape("user", input.UserLUID); err != nil {
 				return unfollowFail("pulse.metric.unfollow.usage", errs.KindUsage, input, "Pulse metric unfollow requires a well-formed exact user LUID.", err)
 			}
+		} else if err := pulsecontract.ValidateLUIDShape("group", group); err != nil {
+			return unfollowFail("pulse.metric.unfollow.usage", errs.KindUsage, input, "Pulse metric unfollow requires a well-formed exact group LUID.", err)
 		}
+	} else if err := pulsecontract.ValidateLUIDShape("subscription", subscription); err != nil {
+		return unfollowFail("pulse.metric.unfollow.usage", errs.KindUsage, input, "Pulse metric unfollow requires a well-formed exact subscription LUID.", err)
 	}
 	return nil
 }

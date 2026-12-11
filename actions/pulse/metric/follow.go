@@ -147,6 +147,8 @@ func FollowValidateInput(input FollowInput) error {
 		if err := pulsecontract.ValidateLUIDShape("user", input.UserLUID); err != nil {
 			return followFail("pulse.metric.follow.usage", errs.KindUsage, input, "Pulse metric follow requires a well-formed exact user LUID.", err)
 		}
+	} else if err := pulsecontract.ValidateLUIDShape("group", input.GroupLUID); err != nil {
+		return followFail("pulse.metric.follow.usage", errs.KindUsage, input, "Pulse metric follow requires a well-formed exact group LUID.", err)
 	}
 	return nil
 }

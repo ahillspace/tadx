@@ -266,7 +266,7 @@ func TestSubscriptionsUseCapturedShapesAndExactDelete(t *testing.T) {
 		t.Fatalf("subscriptions=%#v err=%v", subscriptions, err)
 	}
 	created, err := client.CreateSubscription(context.Background(), tableaupulse.CreateSubscriptionRequest{MetricLUID: "metric-1", FollowerType: "USER", FollowerLUID: "user-1"})
-	if err != nil || created.Status != "followed" {
+	if err != nil || created.Status != "followed" || created.SubscriptionLUID != "sub-new" {
 		t.Fatalf("created=%#v err=%v", created, err)
 	}
 	if err := client.DeleteSubscription(context.Background(), "sub-user"); err != nil {
@@ -378,6 +378,56 @@ func TestSubscriptionMetricIdentity(t *testing.T) {
 			check(items, err, tc.filtered)
 			page, err := client.ListUserSubscriptions(t.Context(), "u", tableaupulse.PageRequest{})
 			check(page.Subscriptions, err, tc.user)
+		})
+	}
+}
+
+func TestCreateSubscriptionReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       int
+		body         string
+		wantFollowed bool
+		wantID       string
+	}{
+		{"complete receipt", 201, `{"subscriptions":[{"id":"sub-1","metric_id":"metric-1","follower":{"group_id":"group-1"}}]}`, true, "sub-1"},
+		{"no subscription ID", 201, `{"subscriptions":[{"follower":{"group":{"id":"group-1"}}}]}`, true, ""},
+		{"unknown receipt", 200, `{"id":"other"}`, false, ""},
+		{"no records", 201, `{"subscriptions":[]}`, false, ""},
+		{"invalid record", 201, `{"subscriptions":[{}]}`, false, ""},
+		{"multiple records", 201, `{"subscriptions":[{"id":"a"},{"id":"b"}]}`, false, ""},
+		{"different follower", 201, `{"subscriptions":[{"id":"a","follower":{"group_id":"other"}}]}`, false, ""},
+		{"different metric", 201, `{"subscriptions":[{"id":"a","metric_id":"other"}]}`, false, ""},
+		{"pending", 202, `{"subscription_id":"a"}`, false, ""},
+		{"conflict", 409, `{"error":{"code":"CONFLICT","summary":"A pending request already exists"}}`, false, ""},
+		{"wrong code", 409, `{"error":{"code":"CONFLICT","summary":"Subscription already exists for this follower"}}`, false, ""},
+		{"unrelated duplicate", 409, `{"error":{"code":"ALREADY_EXISTS","summary":"A pending request already exists"}}`, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Tableau-Request-Id", "request")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			result, err := client.CreateSubscription(t.Context(), tableaupulse.CreateSubscriptionRequest{MetricLUID: "metric-1", FollowerType: "GROUP", FollowerLUID: "group-1"})
+			switch {
+			case tc.wantFollowed:
+				if err != nil || result.Status != "followed" || result.SubscriptionLUID != tc.wantID || result.TableauRequestID != "request" {
+					t.Fatalf("result=%#v err=%v", result, err)
+				}
+			case tc.status == 409:
+				var upstream *tableau.UpstreamError
+				if !errors.As(err, &upstream) || upstream.StatusCode != 409 || upstream.RequestID() != "request" {
+					t.Fatalf("result=%#v err=%v", result, err)
+				}
+			default:
+				var protocol *tableau.ProtocolError
+				if !errors.As(err, &protocol) || protocol.RequestID() != "request" || protocol.Retryable() {
+					t.Fatalf("result=%#v err=%v", result, err)
+				}
+			}
 		})
 	}
 }
