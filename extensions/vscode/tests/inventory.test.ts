@@ -65,6 +65,27 @@ test('list failures remain visible while independent inventory still loads', asy
   assert.equal(inventory.busy, false);
 });
 
+test('a failed environment list preserves the preferred site while workspace removal selects the default', async () => {
+  const review = { alias: 'review', default: false };
+  let failed = true;
+  const reads: string[] = [];
+  const inventory = new Inventory(client({
+    environments: async () => {
+      if (failed) throw new Error('Listing failed.');
+      return [environment, review];
+    },
+    siteInventory: async alias => { reads.push(alias); return { ...site(), environment: alias }; },
+  }), { site: 'review', workspace: 'removed' });
+  await inventory.refresh();
+  assert.deepEqual(reads, []);
+  assert.equal(inventory.selectedWorkspace, 'work');
+  assert.equal(inventory.locals.has('work'), true);
+  failed = false;
+  await inventory.refresh();
+  assert.deepEqual(reads, ['review']);
+  assert.equal(inventory.errors.size, 0);
+});
+
 test('a failed site read is not represented as an empty successful site', async () => {
   const inventory = new Inventory(client({ siteInventory: async () => { throw new Error('Cache generation cannot be read.'); } }));
   await inventory.refresh();

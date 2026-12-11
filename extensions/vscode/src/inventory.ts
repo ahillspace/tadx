@@ -66,20 +66,28 @@ export class Inventory {
     this.sites.clear();
     this.locals.clear();
     const [environments, workspaces] = results;
-    this.environments = environments.status === 'fulfilled' ? environments.value : [];
-    this.workspaces = workspaces.status === 'fulfilled' ? workspaces.value : [];
-    if (environments.status === 'rejected') this.errors.set('sites', message(environments.reason));
-    if (workspaces.status === 'rejected') this.errors.set('workspaces', message(workspaces.reason));
-    if (!this.environments.some(item => item.alias === this.selectedSite)) {
-      this.selectedSite = this.environments.find(item => item.default)?.alias ?? (this.environments.length === 1 ? this.environments[0]?.alias : undefined);
+    const reads: Promise<void>[] = [];
+    if (environments.status === 'rejected') {
+      this.environments = [];
+      this.errors.set('sites', message(environments.reason));
+    } else {
+      this.environments = environments.value;
+      if (!this.environments.some(item => item.alias === this.selectedSite)) {
+        this.selectedSite = this.environments.find(item => item.default)?.alias ?? (this.environments.length === 1 ? this.environments[0]?.alias : undefined);
+      }
+      if (this.selectedSite) reads.push(this.loadSite(this.selectedSite));
     }
-    if (!this.workspaces.some(item => item.name === this.selectedWorkspace)) {
-      this.selectedWorkspace = this.workspaces.find(item => item.default)?.name ?? this.workspaces.find(item => item.available && item.manifestValid)?.name;
+    if (workspaces.status === 'rejected') {
+      this.workspaces = [];
+      this.errors.set('workspaces', message(workspaces.reason));
+    } else {
+      this.workspaces = workspaces.value;
+      if (!this.workspaces.some(item => item.name === this.selectedWorkspace)) {
+        this.selectedWorkspace = this.workspaces.find(item => item.default)?.name ?? this.workspaces.find(item => item.available && item.manifestValid)?.name;
+      }
+      if (this.selectedWorkspace) reads.push(this.loadWorkspace(this.selectedWorkspace));
     }
-    await Promise.allSettled([
-      ...(this.selectedSite ? [this.loadSite(this.selectedSite)] : []),
-      ...(this.selectedWorkspace ? [this.loadWorkspace(this.selectedWorkspace)] : []),
-    ]);
+    await Promise.allSettled(reads);
     if (generation !== this.generation) return;
     this.busy = false;
     this.changed();

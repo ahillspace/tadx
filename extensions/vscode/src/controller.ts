@@ -217,8 +217,13 @@ export class Controller implements vscode.Disposable {
     const selected = await vscode.window.showQuickPick(choices, { title: 'Choose an exact artifact', matchOnDescription: true, matchOnDetail: true });
     return selected?.key ?? '';
   }
+  private requireDiscovery(kind: 'sites' | 'workspaces'): void {
+    const failure = this.inventory.errors.get(kind);
+    if (failure !== undefined) throw new Error(`${failure} Run Reload Inventory and try again.`);
+  }
   private async openBulkActions(kind: 'sites' | 'workspaces', source?: string): Promise<void> {
     await this.ready;
+    this.requireDiscovery(kind);
     source ??= kind === 'sites'
       ? this.inventory.selectedSite ?? this.inventory.environments[0]?.alias
       : this.inventory.selectedWorkspace ?? this.inventory.workspaces[0]?.name;
@@ -384,6 +389,7 @@ export class Controller implements vscode.Disposable {
     if (workspace) await this.inventory.selectWorkspace(workspace.name);
   }
   private async workspacePicker(title: string, exclude?: string): Promise<Workspace | undefined> {
+    this.requireDiscovery('workspaces');
     const choices = this.inventory.workspaces.filter(workspace => workspace.available && workspace.manifestValid && workspace.name !== exclude)
       .map(workspace => ({ label: workspace.name, description: workspace.default ? 'Default' : '', value: workspace }));
     if (!choices.length) { await vscode.window.showInformationMessage('No available TADX workspace is registered. Create or register one with the TADX CLI, then reload inventory.'); return; }
