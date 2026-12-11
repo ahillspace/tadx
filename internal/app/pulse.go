@@ -409,7 +409,7 @@ func (c *pulseCommands) ListPulseMetricFollowers(ctx context.Context, input puls
 		return output, err
 	}
 	output.Source = liveSource(c.runtime.now)
-	if err := c.writePulseFollowers(ctx, connection.environment, input.MetricLUID, reader.items); err != nil {
+	if err := c.writePulseFollowers(ctx, connection.environment, output.MetricLUID, output.Subscriptions); err != nil {
 		output.Warnings = append(output.Warnings, "The live follower snapshot could not be cached; the previous cached snapshot was preserved.")
 	}
 	return output, nil
@@ -823,7 +823,6 @@ type pulseFollowerAdapter struct {
 	*pulseMetricGetAdapter
 	checkCapability func(string) error
 	adminClient     *tableauadmin.Client
-	items           []tableaupulse.Subscription
 }
 
 func (a *pulseFollowerAdapter) ResolveMetric(ctx context.Context, luid string) (pulsemetric.FollowMetric, error) {
@@ -864,7 +863,6 @@ func (a *pulseFollowerAdapter) ListSubscriptions(ctx context.Context, metricLUID
 	if err != nil {
 		return nil, err
 	}
-	a.items = append([]tableaupulse.Subscription(nil), items...)
 	result := make([]pulsemetric.Subscription, len(items))
 	for index, item := range items {
 		result[index] = pulsemetric.Subscription{LUID: item.LUID, MetricLUID: item.MetricLUID, FollowerType: item.FollowerType, FollowerLUID: item.FollowerLUID, FollowerName: item.FollowerName, RequestID: item.TableauRequestID}
@@ -1069,12 +1067,9 @@ type pulseFollowerSnapshot struct {
 	Subscriptions []pulsemetric.Subscription `json:"subscriptions"`
 }
 
-func (c *pulseCommands) writePulseFollowers(ctx context.Context, environment config.Environment, metricLUID string, items []tableaupulse.Subscription) error {
+func (c *pulseCommands) writePulseFollowers(ctx context.Context, environment config.Environment, metricLUID string, items []pulsemetric.Subscription) error {
 	observedAt := c.runtime.now().UTC()
-	snapshot := pulseFollowerSnapshot{Version: 1, MetricLUID: metricLUID, Subscriptions: make([]pulsemetric.Subscription, 0, len(items))}
-	for _, item := range items {
-		snapshot.Subscriptions = append(snapshot.Subscriptions, pulsemetric.Subscription{LUID: item.LUID, MetricLUID: item.MetricLUID, FollowerType: item.FollowerType, FollowerLUID: item.FollowerLUID, FollowerName: item.FollowerName})
-	}
+	snapshot := pulseFollowerSnapshot{Version: 1, MetricLUID: metricLUID, Subscriptions: items}
 	entry, err := resourceEntry(environment.Alias, environment.SiteContentURL, pulseFollowerSnapshotKind, metricLUID, metricLUID, "", "", "detail", observedAt, snapshot)
 	if err != nil {
 		return err

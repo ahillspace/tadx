@@ -280,22 +280,12 @@ func (c *Client) ListUserSubscriptions(ctx context.Context, userLUID string, inp
 	}
 	items := make([]Subscription, len(envelope.Subscriptions))
 	for i, raw := range envelope.Subscriptions {
-		var record struct {
-			MetricLUID   string `json:"metric_id"`
-			Subscription struct {
-				MetricLUID string `json:"metric_id"`
-			} `json:"subscription"`
-		}
-		if err := json.Unmarshal(raw, &record); err != nil {
+		item, err := decodeSubscription(raw, "", response.TableauRequestID)
+		if err != nil {
 			return SubscriptionPage{}, protocol("pulse.subscription.list", response, err, true)
 		}
-		metricLUID := first(record.MetricLUID, record.Subscription.MetricLUID)
-		if metricLUID == "" {
-			return SubscriptionPage{}, protocol("pulse.subscription.list", response, errors.New("Pulse subscription omitted metric identity"), true)
-		}
-		item, err := decodeSubscription(raw, metricLUID, response.TableauRequestID)
-		if err != nil || item.LUID == "" {
-			return SubscriptionPage{}, protocol("pulse.subscription.list", response, errors.New("Pulse subscription omitted subscription or follower identity"), true)
+		if item.LUID == "" {
+			return SubscriptionPage{}, protocol("pulse.subscription.list", response, errors.New("Pulse subscription omitted subscription identity"), true)
 		}
 		items[i] = item
 	}
@@ -606,37 +596,29 @@ func subscriptionRecords(body []byte) ([]json.RawMessage, error) {
 			return nil, errors.New("Pulse subscriptions response is incomplete; continuation is not supported by the verified full-snapshot endpoint")
 		}
 	}
-	raw, ok := data["subscriptions"]
-	_, plural := data["subscriptions"]
-	if !ok {
-		raw, ok = data["subscription"]
+	raw, plural := data["subscriptions"]
+	if !plural {
+		raw = data["subscription"]
+	} else if bytes.HasPrefix(raw, []byte("{")) {
+		var nested struct {
+			Subscription json.RawMessage `json:"subscription"`
+		}
+		if err := json.Unmarshal(raw, &nested); err != nil {
+			return nil, err
+		}
+		raw = nested.Subscription
 	}
-	if !ok {
+	if raw == nil {
 		return nil, errors.New("Pulse subscriptions response omitted records")
 	}
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, errors.New("Pulse subscriptions response requires an explicit array")
+	if bytes.HasPrefix(raw, []byte("{")) {
+		return []json.RawMessage{raw}, nil
 	}
 	var records []json.RawMessage
-	if json.Unmarshal(raw, &records) == nil {
-		return records, nil
+	if json.Unmarshal(raw, &records) != nil || records == nil {
+		return nil, errors.New("Pulse subscriptions response requires an explicit array or record")
 	}
-	if !plural {
-		var record map[string]any
-		if json.Unmarshal(raw, &record) == nil {
-			return []json.RawMessage{raw}, nil
-		}
-	}
-	var nested map[string]json.RawMessage
-	if json.Unmarshal(raw, &nested) == nil {
-		if leaf, exists := nested["subscription"]; exists {
-			if json.Unmarshal(leaf, &records) == nil {
-				return records, nil
-			}
-			return []json.RawMessage{leaf}, nil
-		}
-	}
-	return nil, errors.New("unsupported Pulse subscriptions response shape")
+	return records, nil
 }
 
 func decodeSubscription(raw json.RawMessage, metricLUID, requestID string) (Subscription, error) {
@@ -644,8 +626,23 @@ func decodeSubscription(raw json.RawMessage, metricLUID, requestID string) (Subs
 	if json.Unmarshal(raw, &data) != nil {
 		return Subscription{}, errors.New("invalid Pulse subscription record")
 	}
-	follower := asMap(data["follower"])
 	nested := asMap(data["subscription"])
+	if data["subscription"] != nil && nested == nil {
+		return Subscription{}, errors.New("invalid nested Pulse subscription record")
+	}
+	for _, record := range []map[string]any{data, nested} {
+		if rawID, ok := record["metric_id"]; ok {
+			id := stringValue(rawID)
+			if id == "" || (metricLUID != "" && metricLUID != id) {
+				return Subscription{}, errors.New("invalid or conflicting Pulse subscription metric identity")
+			}
+			metricLUID = id
+		}
+	}
+	if metricLUID == "" {
+		return Subscription{}, errors.New("Pulse subscription omitted metric identity")
+	}
+	follower := asMap(data["follower"])
 	if follower == nil {
 		follower = asMap(nested["follower"])
 	}

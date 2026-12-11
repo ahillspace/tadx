@@ -339,3 +339,45 @@ func TestReconcileMetricVerifiesExactOwnershipAndSpecification(t *testing.T) {
 		t.Fatalf("result=%#v err=%v", result, err)
 	}
 }
+
+func TestSubscriptionMetricIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, row      string
+		filtered, user bool
+	}{
+		{"omitted", `{"id":"sub","follower":{"user_id":"u"}}`, true, false},
+		{"flat", `{"id":"sub","metric_id":"m","follower":{"user_id":"u"}}`, true, true},
+		{"nested", `{"subscription":{"id":"sub","metric_id":"m","follower":{"user_id":"u"}}}`, true, true},
+		{"matching", `{"id":"sub","metric_id":"m","subscription":{"metric_id":"m","follower":{"user_id":"u"}}}`, true, true},
+		{"conflicting", `{"id":"sub","metric_id":"m","subscription":{"metric_id":"other","follower":{"user_id":"u"}}}`, false, false},
+		{"nonstring", `{"id":"sub","metric_id":12,"follower":{"user_id":"u"}}`, false, false},
+		{"invalid nested", `{"id":"sub","metric_id":"m","subscription":{"metric_id":false,"follower":{"user_id":"u"}}}`, false, false},
+		{"null", `{"id":"sub","metric_id":null,"follower":{"user_id":"u"}}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Tableau-Request-Id", "request")
+				_, _ = io.WriteString(w, `{"subscriptions":[`+tc.row+`]}`)
+			}))
+			defer server.Close()
+			client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			check := func(items []tableaupulse.Subscription, err error, valid bool) {
+				t.Helper()
+				if !valid {
+					var protocol *tableau.ProtocolError
+					if !errors.As(err, &protocol) || protocol.RequestID() != "request" || len(items) != 0 {
+						t.Errorf("expected protocol failure, got %#v err=%v", items, err)
+					}
+					return
+				}
+				if err != nil || len(items) != 1 || items[0].MetricLUID != "m" || items[0].LUID != "sub" || items[0].FollowerLUID != "u" || items[0].TableauRequestID != "request" {
+					t.Errorf("subscriptions=%#v err=%v", items, err)
+				}
+			}
+			items, err := client.ListSubscriptions(t.Context(), "m")
+			check(items, err, tc.filtered)
+			page, err := client.ListUserSubscriptions(t.Context(), "u", tableaupulse.PageRequest{})
+			check(page.Subscriptions, err, tc.user)
+		})
+	}
+}

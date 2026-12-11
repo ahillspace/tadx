@@ -29,6 +29,7 @@ func TestPulseFollowerSnapshotReplacesAndSurvivesFailedReadThroughCLI(t *testing
 		case "/api/-/pulse/metrics/metric-1":
 			_, _ = io.WriteString(w, `{"id":"metric-1","definition_id":"definition-1","specification":{}}`)
 		case "/api/-/pulse/subscriptions":
+			w.Header().Set("X-Tableau-Request-Id", "follower-request")
 			_, _ = io.WriteString(w, response)
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
@@ -38,7 +39,7 @@ func TestPulseFollowerSnapshotReplacesAndSurvivesFailedReadThroughCLI(t *testing
 	defer server.Close()
 	options := pulseEfficiencyOptions(t, server)
 	run := func(cached bool) (int, string) {
-		args := []string{"pulse", "metric", "followers", "--id", "metric-1"}
+		args := []string{"pulse", "metric", "followers", "--id", "metric-1", "--full"}
 		if cached {
 			args = append(args, "--cache")
 		}
@@ -46,7 +47,7 @@ func TestPulseFollowerSnapshotReplacesAndSurvivesFailedReadThroughCLI(t *testing
 		code := app.Run(context.Background(), args, &output, options)
 		return code, output.String()
 	}
-	for _, next := range []string{response, `{"subscriptions":[{"id":"new-subscription","follower":{"user_id":"new-user"}}]}`, `{"subscriptions":[]}`} {
+	for _, next := range []string{response, `{"subscriptions":{"subscription":{"id":"new-subscription","follower":{"user_id":"new-user"}}}}`} {
 		response = next
 		code, live := run(false)
 		if code != 0 {
@@ -60,18 +61,34 @@ func TestPulseFollowerSnapshotReplacesAndSurvivesFailedReadThroughCLI(t *testing
 		if strings.Contains(next, "new-subscription") && (strings.Contains(cached, "old-subscription") || !strings.Contains(cached, "new-subscription")) {
 			t.Fatalf("snapshot not replaced: %s", cached)
 		}
-		if next == `{"subscriptions":[]}` && !strings.Contains(cached, "count: 0") {
-			t.Fatalf("empty snapshot lost: %s", cached)
+		if !strings.Contains(live, "follower-request") || strings.Contains(cached, "follower-request") {
+			t.Fatalf("request ID should appear only live: live=%s cached=%s", live, cached)
 		}
 	}
-	for _, invalid := range []string{`{"subscriptions":[],"next_page_token":"incomplete"}`, `{"subscriptions":null}`, `{"subscriptions":[{"id":"invalid"}]}`} {
+	for _, invalid := range []string{
+		`{"subscriptions":[],"next_page_token":"incomplete"}`,
+		`{"subscriptions":null}`,
+		`{"subscriptions":{"subscription":null}}`,
+		`{"subscriptions":[{"id":"wrong","metric_id":"other","follower":{"user_id":"u"}}]}`,
+		`{"subscriptions":[{"id":"invalid"}]}`,
+	} {
 		response = invalid
 		if code, output := run(false); code == 0 {
 			t.Fatalf("incomplete read succeeded: %s", output)
 		}
 		before := requests
-		if code, output := run(true); code != 0 || requests != before || !strings.Contains(output, "count: 0") {
+		if code, output := run(true); code != 0 || requests != before || !strings.Contains(output, "new-subscription") {
 			t.Fatalf("failed read damaged snapshot: code=%d output=%s", code, output)
+		}
+	}
+	for _, empty := range []string{`{"subscriptions":[]}`, `{"subscriptions":{"subscription":[]}}`} {
+		response = empty
+		if code, output := run(false); code != 0 {
+			t.Fatalf("empty read failed: %s", output)
+		}
+		before := requests
+		if code, output := run(true); code != 0 || requests != before || !strings.Contains(output, "count: 0") {
+			t.Fatalf("empty snapshot lost: %s", output)
 		}
 	}
 }
@@ -117,5 +134,32 @@ func TestPulseFollowerSnapshotCacheWriteFailureWarnsThroughCLI(t *testing.T) {
 	code := app.Run(context.Background(), []string{"pulse", "metric", "followers", "--id", "metric-1"}, &output, options)
 	if code != 0 || !strings.Contains(output.String(), "count: 0") || !strings.Contains(output.String(), "could not be cached") {
 		t.Fatalf("cache failure code=%d %s", code, output.String())
+	}
+}
+
+func TestPulseUnfollowRejectsMismatchedSubscriptionThroughCLI(t *testing.T) {
+	for _, row := range []string{
+		`{"id":"sub","metric_id":"other","follower":{"user_id":"u"}}`,
+		`{"id":"sub","subscription":{"metric_id":"other","follower":{"user_id":"u"}}}`,
+	} {
+		reads := 0
+		server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if diagnosticSignIn(w, r) {
+				return
+			}
+			if r.Method != http.MethodGet || r.URL.Path != "/api/-/pulse/subscriptions" {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			reads++
+			_, _ = io.WriteString(w, `{"subscriptions":[`+row+`]}`)
+		}))
+		var output bytes.Buffer
+		code := app.Run(t.Context(), []string{"pulse", "metric", "unfollow", "--id", "metric-1", "--user-id", "u"}, &output, pulseEfficiencyOptions(t, server))
+		server.Close()
+		if code == 0 || reads != 1 || !strings.Contains(output.String(), "pulse.metric.unfollow.resolve") {
+			t.Errorf("mismatch accepted: code=%d reads=%d output=%s", code, reads, output.String())
+		}
 	}
 }
