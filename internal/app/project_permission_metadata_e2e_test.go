@@ -1,12 +1,17 @@
 package app_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ahillspace/tadx/actions/project"
+	"github.com/ahillspace/tadx/internal/app"
+	"github.com/ahillspace/tadx/internal/errs"
 )
 
 func TestProjectPermissionMetadataRemainsVisibleLiveAndCache(t *testing.T) {
@@ -76,5 +81,46 @@ func TestProjectUpdateReceiptShowsReturnedPermissionMode(t *testing.T) {
 	resultIndex := strings.Index(output, "result:")
 	if resultIndex < 0 || !strings.Contains(output[resultIndex:], "content_permissions: LockedToProject") || !strings.Contains(output[resultIndex:], "controlling_permissions_project_luid: root") {
 		t.Fatalf("compact receipt omitted returned change: %s", output)
+	}
+}
+
+func TestProjectUpdateVerifiesUnchangedExplicitPermissions(t *testing.T) {
+	var writes atomic.Int32
+	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if diagnosticSignIn(w, r) {
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/projects"):
+			fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="1"/><projects><project id="root" name="Root" contentPermissions="ManagedByOwner"/></projects></tsResponse>`, r.URL.Query().Get("pageSize"))
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/projects/root"):
+			writes.Add(1)
+			body, err := io.ReadAll(r.Body)
+			if err != nil || !strings.Contains(string(body), `name="Renamed"`) || strings.Contains(string(body), "contentPermissions") {
+				t.Errorf("expected only a rename, got %s, err=%v", body, err)
+			}
+			w.Header().Set("X-Tableau-Request-Id", "update-receipt")
+			io.WriteString(w, `<tsResponse><project id="root" name="Renamed" contentPermissions="LockedToProject"/></tsResponse>`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer server.Close()
+	var output strings.Builder
+	code := app.Run(t.Context(), []string{"content", "project", "update", "--project-id", "root", "--new-name", "Renamed", "--content-permissions", "ManagedByOwner", "--environment", "test", "--json", "--full"}, &output, diagnosticOptions(t, server))
+	var envelope struct {
+		Output project.UpdateOutput
+		Error  errs.Payload
+	}
+	if err := json.Unmarshal([]byte(output.String()), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	receipt, failure := envelope.Output.Result, envelope.Error
+	if code == 0 || writes.Load() != 1 || receipt == nil || receipt.Status != "partial" || receipt.TableauRequestID != "update-receipt" || receipt.Project.ContentPermissions != "LockedToProject" {
+		t.Fatalf("code=%d writes=%d output=%s", code, writes.Load(), output.String())
+	}
+	if failure.Resource != "root" || failure.Phase != "verification" || failure.Outcome != "confirmed" || failure.Retryable == nil || *failure.Retryable {
+		t.Errorf("incorrect recovery guidance: %+v", failure)
 	}
 }
