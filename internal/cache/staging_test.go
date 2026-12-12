@@ -111,3 +111,46 @@ func TestRefreshStagingRejectsUnboundedRowsBeforeWriting(t *testing.T) {
 		t.Fatal("unbounded staged rows accepted")
 	}
 }
+
+func TestOlderStagedRefreshCannotReplaceNewerInventory(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	store := NewStore(t.TempDir(), func() time.Time { return now })
+	stage := func(id string, at time.Time) *GenerationWriter {
+		t.Helper()
+		writer, err := store.BeginRefreshGeneration(ctx, GenerationMetadata{ID: id, Environment: "dev", Site: "site", GeneratedAt: at, Source: "tableau-rest", RequestedScopes: []string{"projects"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { writer.Rollback() })
+		if err := writer.WriteBatch(ctx, Batch{Scope: "projects", Columns: batchColumns["projects"], Rows: [][]any{{id, id, "", "", "", `{}`}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.CompleteScopes(ctx, []string{"projects"}); err != nil {
+			t.Fatal(err)
+		}
+		return writer
+	}
+	older := stage("older", now.Add(-time.Nanosecond))
+	newer := stage("newer", now)
+	if _, err := newer.Publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := older.Publish(ctx); err == nil {
+		t.Error("superseded refresh reported success")
+	}
+	status, err := store.Status(ctx, Selection{Environment: "dev", Site: "site", SiteSelected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.GenerationID != "newer" || !status.GeneratedAt.Equal(now) {
+		t.Errorf("current generation regressed: %#v", status)
+	}
+	rows, err := store.ReadResources(ctx, ResourceQuery{Environment: "dev", Site: "site", Kind: "project", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows.Entries) != 1 || rows.Entries[0].LUID != "newer" || !rows.Entries[0].ObservedAt.Equal(now) {
+		t.Errorf("project inventory regressed: %#v", rows)
+	}
+}
