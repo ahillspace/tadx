@@ -145,11 +145,18 @@ func PublishPrepareBundle(input PublishInput, bundle PublishBundle) (PublishPlan
 	}
 	metrics := make([]PublishMetric, len(bundle.Metrics))
 	seen := map[string]bool{}
+	defaultSeen := false
 	for i, metric := range bundle.Metrics {
 		if metric.LUID == "" || seen[metric.LUID] {
 			return PublishPlan{}, publishFailure(input, "metric_identity", errs.KindUsage, "Metric identities must be nonempty and unique.", nil)
 		}
 		seen[metric.LUID] = true
+		if metric.IsDefault {
+			if defaultSeen {
+				return PublishPlan{}, publishFailure(input, "metrics", errs.KindUsage, "Pulse bundle may contain at most one default metric.", nil)
+			}
+			defaultSeen = true
+		}
 		var specification map[string]json.RawMessage
 		if json.Unmarshal(metric.Specification, &specification) != nil || specification == nil {
 			return PublishPlan{}, publishFailure(input, "metric_specification", errs.KindUsage, "Metric specification must be complete.", nil)

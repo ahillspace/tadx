@@ -97,11 +97,13 @@ func pullPulsePreflightFixture(t *testing.T, definition, comparison string) *pul
 func TestPulseBundleInvalidSavedSemanticsRejectBeforeAuthenticationThroughCLI(t *testing.T) {
 	cases := []struct {
 		name       string
+		variant    func(map[string]any)
 		metric     func(map[string]any)
 		definition func(map[string]any)
 		period     map[string]any
 		diagnostic string
 	}{
+		{name: "multiple_defaults", variant: func(metric map[string]any) { metric["is_default"] = true }, diagnostic: "at most one default metric"},
 		{name: "later_metric_categorical_values_string", metric: func(spec map[string]any) { spec["filters"].([]any)[0].(map[string]any)["categorical_values"] = "West" }},
 		{name: "later_metric_include_null_string", metric: func(spec map[string]any) { spec["filters"].([]any)[0].(map[string]any)["include_null"] = "true" }},
 		{name: "later_metric_period_range_array", metric: func(spec map[string]any) {
@@ -134,15 +136,19 @@ func TestPulseBundleInvalidSavedSemanticsRejectBeforeAuthenticationThroughCLI(t 
 			if err := json.Unmarshal(data, &bundle); err != nil {
 				t.Fatal(err)
 			}
+			variant := bundle["metrics"].([]any)[1].(map[string]any)
+			if test.variant != nil {
+				test.variant(variant)
+			}
 			if test.metric != nil {
-				test.metric(bundle["metrics"].([]any)[1].(map[string]any)["specification"].(map[string]any))
+				test.metric(variant["specification"].(map[string]any))
 			}
 			if test.period != nil {
 				period := map[string]any{"granularity": "GRANULARITY_BY_DAY", "range": "RANGE_BY_CONFIG"}
 				for key, value := range test.period {
 					period[key] = value
 				}
-				bundle["metrics"].([]any)[1].(map[string]any)["specification"].(map[string]any)["measurement_period"] = period
+				variant["specification"].(map[string]any)["measurement_period"] = period
 			}
 			if test.definition != nil {
 				definition := bundle["definition"].(map[string]any)
