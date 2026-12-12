@@ -45,6 +45,7 @@ func artifactSnapshotFingerprints(ctx context.Context, root, canonical string, m
 			return "", "", canonicalErr
 		}
 	}
+	copyBuffer := make([]byte, 32*1024)
 	err := walkArtifactTree(ctx, root, maxEntries, func(path string, entry os.DirEntry, name string) error {
 		if observe != nil {
 			observe(name, entry.IsDir())
@@ -80,7 +81,7 @@ func artifactSnapshotFingerprints(ctx context.Context, root, canonical string, m
 			canonicalFound = true
 			writer = io.MultiWriter(digest, canonicalDigest)
 		}
-		copied, copyErr := io.Copy(writer, &contextReader{ctx: ctx, reader: file})
+		copied, copyErr := io.CopyBuffer(writer, &contextReader{ctx: ctx, reader: file}, copyBuffer)
 		closeErr := file.Close()
 		if copyErr != nil {
 			return copyErr
