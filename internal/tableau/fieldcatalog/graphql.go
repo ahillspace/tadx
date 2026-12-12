@@ -158,7 +158,7 @@ func (c *Client) readMetadataGraphQL(ctx context.Context, luid, datasourceName s
 
 var (
 	tableCalcPattern = regexp.MustCompile(`(?i)\b(?:FIRST|INDEX|LAST|LOOKUP|MODEL_EXTENSION_BOOL|MODEL_EXTENSION_INT|MODEL_EXTENSION_REAL|MODEL_EXTENSION_STR|MODEL_PERCENTILE|MODEL_QUANTILE|PREVIOUS_VALUE|RANK|RANK_DENSE|RANK_MODIFIED|RANK_PERCENTILE|RANK_UNIQUE|RUNNING_AVG|RUNNING_COUNT|RUNNING_MAX|RUNNING_MIN|RUNNING_SUM|SCRIPT_BOOL|SCRIPT_INT|SCRIPT_REAL|SCRIPT_STR|SIZE|TOTAL|WINDOW_AVG|WINDOW_CORR|WINDOW_COUNT|WINDOW_COVAR|WINDOW_COVARP|WINDOW_MAX|WINDOW_MEDIAN|WINDOW_MIN|WINDOW_PERCENTILE|WINDOW_STDEV|WINDOW_STDEVP|WINDOW_SUM|WINDOW_VAR|WINDOW_VARP)\s*\(`)
-	userAggPattern   = regexp.MustCompile(`(?i)\b(?:SUM|AVG|MIN|MAX|COUNT|COUNTD|MEDIAN|ATTR|STDEV|STDEVP|VAR|VARP)\s*\(`)
+	aggTokenPattern  = regexp.MustCompile(`(?i)\b(?:SUM|AVG|MIN|MAX|COUNT|COUNTD|MEDIAN|ATTR|STDEV|STDEVP|VAR|VARP)\s*\(|[(){},]`)
 	calcIDPattern    = regexp.MustCompile(`(?i)^\[(Calculation_\d+)\]$`)
 	singleFQNPattern = regexp.MustCompile(`^\[([^\]]+)\]$`)
 )
@@ -193,7 +193,7 @@ func classifyFields(nodes []graphQLNode, sourceFields map[string]Field) []rawFie
 		name := canonicalFieldID(node)
 		prepared, references := prepareFormula(value(node.Formula))
 		aggregation := strings.ToUpper(strings.TrimSpace(value(node.Aggregation)))
-		entry := &analyzedField{node: node, name: name, references: references, directUserAgg: aggregation == "AGG" || aggregation == "USER" || userAggPattern.MatchString(stripCurlyBlocks(prepared))}
+		entry := &analyzedField{node: node, name: name, references: references, directUserAgg: aggregation == "AGG" || aggregation == "USER" || hasUserAggregation(prepared)}
 		fqn := strings.ToLower(strings.TrimSpace(node.FullyQualifiedName))
 		switch {
 		case strings.Contains(fqn, "__tableau_internal_object_id__") || strings.EqualFold(node.DataType, "TABLE") || strings.Contains(fqn, "[__"):
@@ -402,26 +402,48 @@ func prepareFormula(value string) (string, []string) {
 	return builder.String(), references
 }
 
-func stripCurlyBlocks(value string) string {
-	var builder strings.Builder
-	depth := 0
-	for _, character := range value {
-		switch character {
-		case '{':
-			depth++
-		case '}':
-			if depth > 0 {
-				depth--
+func hasUserAggregation(prepared string) bool {
+	// MIN and MAX aggregate only with one argument. Track each opening
+	// parenthesis so commas in nested calls affect only their own arguments.
+	var singleArgMinMax []bool
+	lodDepth := 0
+	for _, token := range aggTokenPattern.FindAllString(prepared, -1) {
+		switch token {
+		case "{":
+			lodDepth++
+			continue
+		case "}":
+			if lodDepth > 0 {
+				lodDepth--
+			}
+			continue
+		}
+		if lodDepth > 0 {
+			continue
+		}
+		switch token {
+		case "(":
+			singleArgMinMax = append(singleArgMinMax, false)
+		case ",":
+			if n := len(singleArgMinMax); n > 0 {
+				singleArgMinMax[n-1] = false
+			}
+		case ")":
+			if n := len(singleArgMinMax); n > 0 {
+				if singleArgMinMax[n-1] {
+					return true
+				}
+				singleArgMinMax = singleArgMinMax[:n-1]
 			}
 		default:
-			if depth == 0 {
-				builder.WriteRune(character)
-			} else {
-				builder.WriteRune(' ')
+			name := strings.TrimSpace(strings.TrimSuffix(token, "("))
+			if !strings.EqualFold(name, "MIN") && !strings.EqualFold(name, "MAX") {
+				return true
 			}
+			singleArgMinMax = append(singleArgMinMax, true)
 		}
 	}
-	return builder.String()
+	return false
 }
 
 func hasBlendedReference(value string) bool {
