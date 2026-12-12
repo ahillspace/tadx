@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	sessionoverview "github.com/ahillspace/tadx/actions/session/overview"
+	workspaceaction "github.com/ahillspace/tadx/actions/workspace"
 	coreauth "github.com/ahillspace/tadx/internal/auth"
 	"github.com/ahillspace/tadx/internal/config"
 	"github.com/ahillspace/tadx/internal/managedpolicy"
@@ -201,6 +202,15 @@ func TestBareOverviewWorkspaceResolutionReasons(t *testing.T) {
 		}
 		if result.ReadEnvironment != "dev" || result.ReadSelection != "only_environment" || result.WriteTarget != "only_environment" {
 			t.Fatalf("single environment inference=%#v", result)
+		}
+		var output bytes.Buffer
+		code = Run(t.Context(), []string{"workspace", "status", "--json"}, &output, options)
+		var status workspaceaction.StatusOutput
+		if err := json.Unmarshal(output.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		if code != 0 || status.Workspace.Name != name {
+			t.Fatalf("expected workspace status for %q, code=%d output=%s", name, code, output.String())
 		}
 	}
 	check("target", "environment_default")

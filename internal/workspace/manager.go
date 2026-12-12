@@ -766,7 +766,8 @@ func selectWorkspace(configuration config.Config, selector, environmentAlias str
 		reason = "containing_directory"
 		if selector == "" {
 			reason = "environment_default"
-			if environmentAlias != "" || configuration.DefaultEnvironment != "" {
+			soleEnvironment := len(configuration.Environments) == 1 && len(configuration.InvalidEnvironments) == 0
+			if environmentAlias != "" || configuration.DefaultEnvironment != "" || soleEnvironment {
 				environment, err := configuration.ResolveEnvironment(environmentAlias)
 				if err != nil {
 					return Record{}, err
