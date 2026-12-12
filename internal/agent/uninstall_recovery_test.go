@@ -213,3 +213,46 @@ func TestUninstallReportsRetainedPackagesAfterReceiptFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestUninstallRollbackAfterStageDisappears(t *testing.T) {
+	const destination = ".codex/skills/tadx"
+	for _, status := range []string{"absent", "unchanged"} {
+		t.Run(status, func(t *testing.T) {
+			home := t.TempDir()
+			in := Installer{Home: func() (string, error) { return home, nil }}
+			installed, err := in.Install(t.Context(), "codex", false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stage string
+			in.rename = func(root *os.Root, from, to string) error {
+				if from == destination {
+					stage = to
+				}
+				return root.Rename(from, to)
+			}
+			var wantDigest string
+			in.commitReceipt = func(root *os.Root, _, _ string) error {
+				if status == "unchanged" {
+					if err := root.Rename(stage, destination); err != nil {
+						t.Fatal(err)
+					}
+					wantDigest = installed.Skills[0].SHA256
+				} else if err := root.RemoveAll(stage); err != nil {
+					t.Fatal(err)
+				}
+				return errors.New("receipt unavailable")
+			}
+			result, err := in.Uninstall(t.Context(), "codex", false, false)
+			if err == nil || result.Status != "partial" || len(result.Skills) != 2 {
+				t.Fatalf("uninstall = %#v, %v", result, err)
+			}
+			if skill := result.Skills[0]; skill.Path != destination || skill.Status != status || skill.Backup != "" || skill.SHA256 != wantDigest {
+				t.Errorf("missing stage = %#v", skill)
+			}
+			if pulse := result.Skills[1]; pulse.Status != "unchanged" || pulse.Backup != "" || pulse.SHA256 != installed.Skills[1].SHA256 {
+				t.Errorf("restored pulse = %#v", pulse)
+			}
+		})
+	}
+}

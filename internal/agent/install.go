@@ -509,9 +509,7 @@ func rollbackStates(plans []*packagePlan) []Skill {
 	return skills
 }
 
-// uninstallRollbackStates reports where each visible package stands when an
-// uninstall rollback stops early: a package still staged for removal is out of
-// discovery and kept at its staging path; every other package is in place.
+// Report visible packages at their current locations after an incomplete rollback.
 func uninstallRollbackStates(root *os.Root, plans []*packagePlan) []Skill {
 	var skills []Skill
 	for _, plan := range plans {
@@ -519,17 +517,19 @@ func uninstallRollbackStates(root *os.Root, plans []*packagePlan) []Skill {
 			continue
 		}
 		skill := plan.skill
-		// Saves can arrive during receipt commit or restoration. Omit the
-		// digest if the retained package can no longer be inspected.
-		switch {
-		case plan.stage != "":
-			skill.Status, skill.Backup = "backed-up", plan.stage
-			skill.SHA256, _ = fingerprint(root, plan.stage)
-		case plan.before == "":
-			skill.Status, skill.Backup = "absent", ""
-		default:
-			skill.Status, skill.Backup = "unchanged", ""
-			skill.SHA256, _ = fingerprint(root, skill.Path)
+		if plan.stage != "" {
+			// Only confirmed absence rules out the recovery path. A failed
+			// inspection leaves the path useful but the digest unknown.
+			if digest, err := fingerprint(root, plan.stage); err != nil || digest != "" {
+				skill.Status, skill.Backup, skill.SHA256 = "backed-up", plan.stage, digest
+				skills = append(skills, skill)
+				continue
+			}
+		}
+		digest, err := fingerprint(root, skill.Path)
+		skill.Status, skill.SHA256 = "unchanged", digest
+		if err == nil && digest == "" {
+			skill.Status = "absent"
 		}
 		skills = append(skills, skill)
 	}
