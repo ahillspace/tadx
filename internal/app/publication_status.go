@@ -228,7 +228,8 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		item.Verification = receipt.Verification
 		workbook := receipt.Operation == "workbook.publish" && (item.Verification == "destination_mismatch" || item.Verification == "destination_unavailable")
 		datasource := receipt.Operation == "datasource.publish" && item.Verification == "destination_mismatch"
-		if (workbook || datasource) && item.JobID == "" && item.Status == "succeeded" && item.ResourceID != "" {
+		synchronous := item.JobID == "" && item.Status == "succeeded" && item.ResourceID != ""
+		if (workbook || datasource) && synchronous {
 			var saved map[string]any
 			if receipt.Returned == nil {
 				saved = savedResult(item.ReceiptPath)
@@ -259,6 +260,16 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		}
 		recheckMismatch := item.JobID != "" && item.ResourceID != "" && item.Verification == "destination_mismatch"
 		item, receipt, warnings = r.resolveReceiptItem(ctx, item, receipt, connections, warnings)
+		// A synchronous receipt has no job ID. An unavailable lookup cannot
+		// disprove an earlier confirmation of this exact workbook and target.
+		if workbook && synchronous && item.Verification == "destination_unavailable" {
+			saved := savedResult(item.ReceiptPath)
+			if saved["status"] == "succeeded" && saved["verification"] == "confirmed" && saved["tableau_job_id"] == nil &&
+				saved["workbook_luid"] == item.ResourceID && saved["workbook_name"] == receipt.Name && saved["project_luid"] == receipt.ProjectID {
+				fromOperation = true
+				item.Verification, item.Name, item.Project = "confirmed", receipt.Name, receipt.ProjectID
+			}
+		}
 		// A failed recheck cannot settle conflicting evidence. Keep the operation's
 		// confirmation and leave the mismatch on disk for the next inspection.
 		if recheckMismatch && item.Verification == "destination_unavailable" && restorePublicationJob(&receipt, savedResult(item.ReceiptPath)) {

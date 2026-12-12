@@ -180,11 +180,11 @@ func checkMixedWorkbookRecovery(t *testing.T, returned *jobmonitor.ReturnedDesti
 		t.Fatal(err)
 	}
 	receipts := jobmonitor.Store{Directory: runtime.jobDirectory}
-	save := func(id string, returned *jobmonitor.ReturnedDestination) string {
+	save := func(id, verification string, returned *jobmonitor.ReturnedDestination) string {
 		t.Helper()
 		receipt := jobmonitor.Receipt{Version: 1, ReceiptID: id, Operation: record.Operation, AcceptedAt: time.Now().UTC(),
 			Environment: "production", Site: "team-site", SiteID: "site-1", Server: fixture.server.URL, Name: "Sales", ProjectID: "project-1",
-			Verification: "destination_mismatch", Returned: returned}
+			Verification: verification, Returned: returned}
 		receipt.Observation.Status, receipt.Observation.ResourceID = "succeeded", id
 		path, err := receipts.Save(t.Context(), receipt)
 		if err != nil {
@@ -194,8 +194,8 @@ func checkMixedWorkbookRecovery(t *testing.T, returned *jobmonitor.ReturnedDesti
 	}
 	// The older receipt has no returned fields. Its matching snapshot still
 	// has them. The other workbook lacks a complete identity and needs a fresh read.
-	conflict := save("wb-other", nil)
-	incomplete := save("wb-new", returned)
+	conflict := save("wb-other", "destination_mismatch", nil)
+	incomplete := save("wb-new", "destination_mismatch", returned)
 	snapshot := json.RawMessage(fmt.Sprintf(`{"status":"partial_failure","items":[
  {"status":"failed","result":{"status":"succeeded","workbook_luid":"wb-other","workbook_name":"Other","project_luid":"project-other","verification":"destination_mismatch","receipt_path":%q}},
  {"status":"pending","result":{"status":"succeeded","workbook_luid":"wb-new","verification":"destination_mismatch","receipt_path":%q}}]}`, conflict, incomplete))
@@ -231,5 +231,34 @@ func checkMixedWorkbookRecovery(t *testing.T, returned *jobmonitor.ReturnedDesti
 	}
 	if fixture.destinationGets.Load() != 3 || fixture.publishes.Load() != 0 || fixture.jobGets.Load() != 0 {
 		t.Fatalf("destination reads=%d publishes=%d job reads=%d", fixture.destinationGets.Load(), fixture.publishes.Load(), fixture.jobGets.Load())
+	}
+	// The operation update survived confirmation, but the receipt write failed.
+	confirmed, err := store.Read(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.destinationUnavailable.Store(true)
+	for _, stale := range []string{"destination_mismatch", "destination_unavailable"} {
+		save("wb-new", stale, returned)
+		result, err := runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := result.Operation.Items[0]
+		if item.Verification != "confirmed" || item.ResourceID != "wb-new" || item.Name != "Sales" || item.Project != "project-1" {
+			t.Fatalf("stale %s receipt lost confirmed workbook: %+v", stale, item)
+		}
+		if current, err := store.Read(record.ID); err != nil || current.Version != confirmed.Version {
+			t.Fatalf("revision=%d, want %d, err=%v", current.Version, confirmed.Version, err)
+		}
+	}
+	fixture.destinationUnavailable.Store(false)
+	fixture.mismatchedDestination.Store(true)
+	result, err := runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item := result.Operation.Items[0]; item.Verification != "destination_mismatch" {
+		t.Fatalf("fresh conflict did not supersede earlier confirmation: %+v", item)
 	}
 }
