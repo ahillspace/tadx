@@ -263,6 +263,10 @@ func decodePage(response tableau.Response, request Request) (Page, error) {
 	}
 	nextStart := *envelope.StartIndex + len(items)
 	hasMore := nextStart < *envelope.Total && nextStart < maxSearchResults
+	// The next page starts at (page + 1) * limit, so a short page would skip hits.
+	if hasMore && len(items) < request.Limit {
+		return Page{}, tableau.NewProtocolError("content.search", response, errors.New("search response returned a short page before the end of the result window"), true)
+	}
 	if hasMore && strings.TrimSpace(envelope.Next) == "" {
 		return Page{}, tableau.NewProtocolError("content.search", response, errors.New("search response omitted continuation for remaining results"), true)
 	}
