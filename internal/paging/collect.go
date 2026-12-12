@@ -22,9 +22,9 @@ func Collect[T any](ctx context.Context, read func(context.Context, State) (Page
 	return CollectBounded(ctx, 100, 100, read, identity)
 }
 
-// CollectAdmin reads the entire bounded cache inventory from one snapshot.
+// CollectInventory reads the entire bounded cache inventory from one snapshot.
 // Live inventories retain the provider page size.
-func CollectAdmin[T any](ctx context.Context, cached bool, read func(context.Context, State) (Page[T], error), identity func(T) string) ([]T, error) {
+func CollectInventory[T any](ctx context.Context, cached bool, read func(context.Context, State) (Page[T], error), identity func(T) string) ([]T, error) {
 	if cached {
 		return CollectBounded(ctx, 10000, 1, read, identity)
 	}

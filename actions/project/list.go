@@ -86,7 +86,7 @@ func (a *ListAction) Execute(ctx context.Context, input ListInput) (ListOutput, 
 		return a.listByOwnerLUID(ctx, input, selected)
 	}
 	request := PageRequest{PageNumber: selected.pageNumber, PageSize: selected.pageSize, Name: input.Name, ParentLUID: input.ParentLUID, OwnerName: input.OwnerName, TopLevel: input.TopLevel, SnapshotCursor: selected.snapshot}
-	page, err := a.readWindow(ctx, request)
+	page, err := a.readWindow(ctx, request, input.Cache)
 	if err != nil {
 		return ListOutput{}, err
 	}
@@ -213,7 +213,7 @@ func (a *ListAction) collectAll(ctx context.Context, input ListInput) (ListOutpu
 		return ListOutput{}, errors.New("inventory reader is not configured")
 	}
 	requestID := ""
-	items, err := paging.Collect(ctx, func(ctx context.Context, state paging.State) (paging.Page[ListProject], error) {
+	items, err := paging.CollectInventory(ctx, input.Cache, func(ctx context.Context, state paging.State) (paging.Page[ListProject], error) {
 		page, err := a.reader.ListProjects(ctx, PageRequest{PageNumber: state.Number, PageSize: state.Size, SnapshotCursor: state.Token, Name: input.Name, ParentLUID: input.ParentLUID, OwnerName: input.OwnerName, TopLevel: input.TopLevel})
 		requestID = page.RequestID
 		return paging.Page[ListProject]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Projects, Token: page.SnapshotCursor}, err
@@ -231,12 +231,12 @@ func listHelp(environment string, items []ListProject) []string {
 	return []string{commandhint.Environment(environment, "content", "project", "inspect", "--project-id", items[0].LUID)}
 }
 
-func (a *ListAction) readWindow(ctx context.Context, request PageRequest) (Page, error) {
+func (a *ListAction) readWindow(ctx context.Context, request PageRequest, cached bool) (Page, error) {
 	if request.PageSize <= 1000 {
 		return a.reader.ListProjects(ctx, request)
 	}
 	requestID := ""
-	page, err := paging.Window(ctx, paging.State{Number: request.PageNumber, Size: request.PageSize, Token: request.SnapshotCursor}, 1000, func(ctx context.Context, state paging.State) (paging.Page[ListProject], error) {
+	page, err := paging.Window(ctx, paging.State{Number: request.PageNumber, Size: request.PageSize, Token: request.SnapshotCursor}, 1000, cached, func(ctx context.Context, state paging.State) (paging.Page[ListProject], error) {
 		input := request
 		input.PageNumber, input.PageSize, input.SnapshotCursor = state.Number, state.Size, state.Token
 		page, err := a.reader.ListProjects(ctx, input)

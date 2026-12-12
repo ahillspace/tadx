@@ -124,7 +124,7 @@ func List(ctx context.Context, reader ListReader, input ListInput) (ListOutput, 
 // collectAll follows private bounded pages and fails closed on incomplete inventories.
 func collectAll(ctx context.Context, reader ListReader, input ListInput) (ListOutput, error) {
 	requestID := ""
-	records, err := paging.CollectAdmin(ctx, input.Cache, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
+	records, err := paging.CollectInventory(ctx, input.Cache, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
 		page, err := reader.ListGroups(ctx, ListPageRequest{PageNumber: state.Number, PageSize: state.Size, SnapshotCursor: state.Token, Name: input.Name, Domain: input.Domain})
 		requestID = page.RequestID
 		return paging.Page[Record]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Groups, Token: page.SnapshotCursor}, err
@@ -195,7 +195,7 @@ func readListPage(ctx context.Context, reader ListReader, cached bool, input Lis
 		return reader.ListGroups(ctx, input)
 	}
 	requestID := ""
-	window, err := paging.AdminWindow(ctx, paging.State{Number: input.PageNumber, Size: input.PageSize, Token: input.SnapshotCursor}, cached, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
+	window, err := paging.Window(ctx, paging.State{Number: input.PageNumber, Size: input.PageSize, Token: input.SnapshotCursor}, paging.AdminPageSize, cached, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
 		page, err := reader.ListGroups(ctx, ListPageRequest{PageNumber: state.Number, PageSize: state.Size, SnapshotCursor: state.Token, Name: input.Name, Domain: input.Domain})
 		requestID = page.RequestID
 		return paging.Page[Record]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Groups, Token: page.SnapshotCursor}, err

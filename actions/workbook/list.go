@@ -38,7 +38,7 @@ func List(ctx context.Context, reader ListReader, input ListInput) (ListOutput, 
 	if reader == nil {
 		return ListOutput{}, &errs.Error{ID: "workbook.list.unconfigured", Kind: errs.KindRuntime, Operation: "workbook.list", Summary: "Workbook list is not configured.", Retryable: new(false), CorrectiveAction: "Configure workbook listing before retrying."}
 	}
-	page, err := listReadWindow(ctx, reader, ListPageRequest{PageNumber: selection.Page, PageSize: selection.Size, Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Tag: input.Tag, SnapshotCursor: selection.Snapshot})
+	page, err := listReadWindow(ctx, reader, ListPageRequest{PageNumber: selection.Page, PageSize: selection.Size, Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Tag: input.Tag, SnapshotCursor: selection.Snapshot}, input.Cache)
 	if err != nil {
 		return ListOutput{}, err
 	}
@@ -115,7 +115,7 @@ func listCollectAll(ctx context.Context, reader ListReader, input ListInput) (Li
 		return ListOutput{}, errors.New("inventory reader is not configured")
 	}
 	requestID := ""
-	items, err := paging.Collect(ctx, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
+	items, err := paging.CollectInventory(ctx, input.Cache, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
 		page, err := reader.ListWorkbooks(ctx, ListPageRequest{PageNumber: state.Number, PageSize: state.Size, SnapshotCursor: state.Token, Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Tag: input.Tag})
 		requestID = page.RequestID
 		return paging.Page[Record]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Workbooks, Token: page.SnapshotCursor}, err
@@ -133,12 +133,12 @@ func listHelp(environment string, items []Record) []string {
 	return []string{commandhint.Environment(environment, "content", "workbook", "inspect", "--id", items[0].LUID)}
 }
 
-func listReadWindow(ctx context.Context, reader ListReader, request ListPageRequest) (ListPage, error) {
+func listReadWindow(ctx context.Context, reader ListReader, request ListPageRequest, cached bool) (ListPage, error) {
 	if request.PageSize <= 1000 {
 		return reader.ListWorkbooks(ctx, request)
 	}
 	requestID := ""
-	page, err := paging.Window(ctx, paging.State{Number: request.PageNumber, Size: request.PageSize, Token: request.SnapshotCursor}, 1000, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
+	page, err := paging.Window(ctx, paging.State{Number: request.PageNumber, Size: request.PageSize, Token: request.SnapshotCursor}, 1000, cached, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
 		input := request
 		input.PageNumber, input.PageSize, input.SnapshotCursor = state.Number, state.Size, state.Token
 		page, err := reader.ListWorkbooks(ctx, input)
