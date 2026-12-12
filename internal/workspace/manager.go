@@ -290,14 +290,10 @@ func IsManagedControlEntry(entry os.DirEntry) (bool, error) {
 	if entry.IsDir() {
 		return slices.Contains(cleanClasses["all"], entry.Name()), nil
 	}
-	if entry.Name() != downloadLockName || !entry.Type().IsRegular() {
+	if entry.Name() != downloadLockName {
 		return false, nil
 	}
-	info, err := entry.Info()
-	if err != nil {
-		return false, err
-	}
-	return info.Mode().IsRegular() && info.Size() == 0, nil
+	return isEmptyLockFile(entry)
 }
 
 type stagedCleanupError struct {

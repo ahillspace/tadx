@@ -279,7 +279,7 @@ func workspaceHasUnmanagedEntries(ctx context.Context, root string, managedPaths
 			return nil
 		}
 		switch parts[0] {
-		case config.WorkspaceConfigName, ".tadx.lock":
+		case config.WorkspaceConfigName:
 			if len(parts) != 1 || !entry.Type().IsRegular() {
 				dirty = true
 			}
@@ -323,7 +323,7 @@ func workspaceHasUnmanagedEntries(ctx context.Context, root string, managedPaths
 			}
 		default:
 			if len(parts) == 1 {
-				control, err := workspacecore.IsLifecycleControlFile(entry)
+				control, err := workspacecore.IsManagedRootLock(entry)
 				if err != nil {
 					return err
 				}

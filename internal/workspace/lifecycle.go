@@ -210,12 +210,14 @@ func lifecycleLockPath(root string) string {
 	return filepath.Join(directory, fmt.Sprintf("%s%x.lock", lifecycleLockPrefix, key))
 }
 
-// IsLifecycleControlFile identifies empty coordination files left by nested
-// workspaces. Nonempty or linked lookalikes contain unowned data and do not
-// qualify as disposable workspace control state.
-func IsLifecycleControlFile(entry os.DirEntry) (bool, error) {
+// IsManagedRootLock recognizes the artifact lock and lifecycle locks left
+// by nested workspaces directly under the workspace root.
+func IsManagedRootLock(entry os.DirEntry) (bool, error) {
+	if entry.Name() == ArtifactLockName {
+		return isEmptyLockFile(entry)
+	}
 	key, ok := strings.CutPrefix(entry.Name(), lifecycleLockPrefix)
-	if !ok || !entry.Type().IsRegular() {
+	if !ok {
 		return false, nil
 	}
 	key, ok = strings.CutSuffix(key, ".lock")
@@ -223,6 +225,13 @@ func IsLifecycleControlFile(entry os.DirEntry) (bool, error) {
 		return false, nil
 	}
 	if _, err := hex.DecodeString(key); err != nil {
+		return false, nil
+	}
+	return isEmptyLockFile(entry)
+}
+
+func isEmptyLockFile(entry os.DirEntry) (bool, error) {
+	if !entry.Type().IsRegular() {
 		return false, nil
 	}
 	info, err := entry.Info()
