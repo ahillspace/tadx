@@ -249,9 +249,10 @@ export class Inventory {
         sites: this.environments.map(environment => {
           const inventory = this.sites.get(environment.alias);
           const key = `site:${environment.alias}`;
-          return { id: environment.alias, label: environment.alias + (environment.default ? ' (default)' : ''),
+          const selected = environment.alias === this.selectedSite;
+          return { id: environment.alias, selected, label: environment.alias + (environment.default ? ' (default)' : ''),
             description: environment.serverUrl, status: this.errors.has(key) ? 'Unavailable' : inventory ? cacheLabel(inventory) : 'Not loaded',
-            pending: !inventory && this.pending(key, environment.alias === this.selectedSite),
+            pending: !inventory && this.pending(key, selected),
             complete: inventory?.complete, warnings: inventory?.warnings };
         }),
         workspaces: this.workspaces.map(workspace => {
@@ -259,9 +260,10 @@ export class Inventory {
           const key = `workspace:${workspace.name}`;
           const unavailable = !workspace.available || !workspace.manifestValid || this.errors.has(key);
           const complete = inventory ? inventory.scanComplete && !inventory.moreAvailable : undefined;
-          return { id: workspace.name, label: workspace.name + (workspace.default ? ' (default)' : ''),
+          const selected = workspace.name === this.selectedWorkspace;
+          return { id: workspace.name, selected, label: workspace.name + (workspace.default ? ' (default)' : ''),
             status: unavailable ? 'Unavailable' : inventory ? complete ? 'Scanned' : 'Partial scan' : 'Not loaded',
-            pending: !inventory && this.pending(key, workspace.name === this.selectedWorkspace),
+            pending: !inventory && this.pending(key, selected),
             complete,
             warnings: inventory?.warnings ?? workspace.violations };
         }),

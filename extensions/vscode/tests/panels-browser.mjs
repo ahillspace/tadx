@@ -191,6 +191,22 @@ try {
     });
   }
 
+  await check('bulk refresh targets the recovered site and displays its rows', async () => {
+    const page = await open('inventory');
+    const inventorySource = { sourceKind: 'sites', sourceId: 'production' };
+    await sendState(page, { inventorySource });
+    await sendState(page, { inventorySource: { sourceKind: 'sites' }, snapshot: { sources: { sites: [], workspaces: [] }, artifacts: [] } });
+    const refresh = page.getByRole('button', { name: 'Refresh site cache' });
+    assert.equal(await refresh.isDisabled(), true);
+    const sources = { ...snapshot.sources, sites: [...snapshot.sources.sites].reverse() };
+    await sendState(page, { inventorySource, snapshot: { ...snapshot, sources } });
+    assert.equal(await page.locator('#source').inputValue(), 'production');
+    assert.equal(await page.getByRole('checkbox', { name: 'Select Revenue overview', exact: true }).count(), 1);
+    await refresh.click();
+    assert.deepEqual((await messages(page, 'refresh')).at(-1), { type: 'action', action: 'refresh', ...inventorySource });
+    await page.close();
+  });
+
   const inventory = await open('inventory');
   await check('mixed bulk actions, keyboard selection, filters, and pagination preserve intended keys', async () => {
     await sendState(inventory);

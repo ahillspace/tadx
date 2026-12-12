@@ -317,7 +317,7 @@
     operation = message.operation;
     state.artifactKey = message.artifactKey || '';
     const previousSource = `${state.sourceKind}:${state.sourceId}`;
-    if ((!initialized || message.reveal) && message.inventorySource) {
+    if (message.inventorySource && (!initialized || message.reveal || (message.inventorySource.sourceKind === state.sourceKind && !source()))) {
       state.sourceKind = message.inventorySource.sourceKind;
       state.sourceId = message.inventorySource.sourceId || '';
     }

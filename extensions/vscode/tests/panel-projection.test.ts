@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type * as VSCode from 'vscode';
+import { Inventory } from '../src/inventory.js';
 import { PanelManager, type PanelArtifact, type PanelSnapshot } from '../src/panels.js';
 
 function panelHarness() {
@@ -131,4 +132,33 @@ test('artifact tab and details follow the exact key through rename and removal',
   assert.equal(sent.at(-1)!.artifactKey, selected.key);
   assert.deepEqual((sent.at(-1)!.snapshot as PanelSnapshot).artifacts, []);
   manager.dispose();
+});
+
+test('Bulk Actions projects the loaded site after discovery recovers', async t => {
+  const { manager, messages, receivers } = panelHarness();
+  let unavailable = false;
+  const inventory = new Inventory({
+    environments: async () => {
+      if (unavailable) throw new Error('Discovery failed');
+      return [{ alias: 'first', default: true }, { alias: 'chosen', default: false }];
+    },
+    siteInventory: async environment => ({ environment, projects: [], complete: true, warnings: [],
+      artifacts: [{ id: 'book', kind: 'workbook', name: environment, projectId: 'project' }],
+      cache: { status: 'current', complete: true, stale: false, coverage: [], warnings: [] } }),
+    workspaces: async () => [],
+    workspaceInventory: async () => assert.fail('Unexpected workspace read'),
+  }, { site: 'chosen' });
+  t.after(() => { manager.dispose(); inventory.dispose(); });
+  inventory.onChange(() => manager.update(inventory.snapshot()));
+  await inventory.refresh();
+  manager.showInventory('sites', 'chosen');
+  await receivers.get('tadx.inventory')!({ type: 'ready' });
+  const latest = () => messages.get('tadx.inventory')!.filter(message => message.type === 'state').at(-1)!;
+  unavailable = true;
+  await inventory.refresh();
+  assert.deepEqual((latest().snapshot as PanelSnapshot).artifacts, []);
+  unavailable = false;
+  await inventory.refresh();
+  assert.deepEqual(latest().inventorySource, { sourceKind: 'sites', sourceId: 'chosen' });
+  assert.deepEqual((latest().snapshot as PanelSnapshot).artifacts.map(row => row.sourceId), ['chosen']);
 });

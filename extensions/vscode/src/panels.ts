@@ -9,6 +9,7 @@ export interface PanelSource {
   label: string;
   status?: string;
   description?: string;
+  selected?: boolean;
   pending?: boolean;
   complete?: boolean;
   warnings?: string[];
@@ -246,7 +247,9 @@ export class PanelManager implements VSCode.Disposable {
       if (!this.inventoryReady) return;
       Object.assign(sources, this.snapshot.sources);
       const sourceKind = this.inventorySource?.sourceKind ?? (sources.sites.length ? 'sites' : 'workspaces');
-      const sourceId = sources[sourceKind].find(source => source.id === this.inventorySource?.sourceId)?.id ?? sources[sourceKind][0]?.id;
+      const choices = sources[sourceKind];
+      const sourceId = choices.find(source => source.id === this.inventorySource?.sourceId)?.id
+        ?? choices.find(source => source.selected)?.id ?? choices[0]?.id;
       inventorySource = { sourceKind, sourceId };
       if (this.inventorySource) this.inventorySource = inventorySource;
       artifacts = this.bySource.get(`${sourceKind}:${sourceId}`) ?? [];
