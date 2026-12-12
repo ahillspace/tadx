@@ -608,6 +608,9 @@ func RegisteredCommands(root *cobra.Command) ([]RegisteredCommand, error) {
 func setFlagErrorHandlers(command *cobra.Command) {
 	originalArgs := command.Args
 	command.Args = func(current *cobra.Command, args []string) error {
+		if config := current.Flags().Lookup("config"); config != nil && config.Changed && config.Value.String() == "" {
+			return CommandUsageError(current, errors.New("--config requires a non-empty path"))
+		}
 		if limit := current.Flags().Lookup("limit"); limit != nil && limit.Changed && limit.Value.Type() == "int" {
 			value, err := current.Flags().GetInt("limit")
 			if err == nil && value == 0 {

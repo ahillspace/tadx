@@ -130,3 +130,35 @@ func TestConfigFlagPreservesDocumentsWithoutExitCode(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigFlagRejectsEmptyPathBeforeSettingsChange(t *testing.T) {
+	const original = `version: 1
+default_environment: first
+environments:
+  first:
+    url: https://first.example.test
+    auth: {type: pat}
+  second:
+    url: https://second.example.test
+    auth: {type: pat}
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for _, flags := range [][]string{
+		{"--config="},
+		{"--cfg", ""},
+		{"--config", path, "--cfg="},
+		{"--cfg=" + path, "--config", ""},
+	} {
+		if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"env", "default", "second"}, flags...)
+		var out strings.Builder
+		if code := app.Run(t.Context(), args, &out, app.Options{ConfigPath: path}); code != 2 {
+			t.Errorf("%q exit=%d: %s", args, code, out.String())
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != original {
+			t.Errorf("%q changed configuration: %q, %v", args, got, err)
+		}
+	}
+}
