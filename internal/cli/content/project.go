@@ -69,6 +69,11 @@ func newProjectCreate(deps Dependencies) *cobra.Command {
 			if hasID && hasPath {
 				return clierr.Usage("project.create", errors.New("use at most one of --parent-id or --parent"))
 			}
+			if batchinput.Active(command.Context()) {
+				if err := projectops.ValidateCreateInput(input); err != nil {
+					return err
+				}
+			}
 			input.SetParentSelector(parentLUID, parentPath)
 			if hasID || hasPath {
 				if err := input.ValidateParentSelector(); err != nil {
@@ -125,6 +130,11 @@ func newProjectUpdate(deps Dependencies) *cobra.Command {
 			}
 			if command.Flags().Changed("content-permissions") {
 				input.ContentPermissions = &contentPermissions
+			}
+			if batchinput.Active(command.Context()) {
+				if err := projectops.ValidateUpdateInput(input); err != nil {
+					return err
+				}
 			}
 			return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "project", &input.Selector)
 		},

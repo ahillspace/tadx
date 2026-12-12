@@ -64,6 +64,11 @@ func newWorkbookUpdate(deps Dependencies) *cobra.Command {
 		if command.Flags().Changed("owner-id") {
 			input.OwnerLUID = &ownerLUID
 		}
+		if batchinput.Active(command.Context()) {
+			if err := workbookops.ValidateUpdateInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "workbook", &input.Selector)
 	}, func(command *cobra.Command) error {
 		result, err := deps.WorkbookUpdater.UpdateWorkbook(command.Context(), input, preview)
@@ -128,6 +133,11 @@ func newDatasourceUpdate(deps Dependencies) *cobra.Command {
 		if command.Flags().Changed("owner-id") {
 			input.OwnerLUID = &ownerLUID
 		}
+		if batchinput.Active(command.Context()) {
+			if err := datasourceops.ValidateUpdateInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "datasource", &input.Selector)
 	}, func(command *cobra.Command) error {
 		result, err := deps.DatasourceUpdater.UpdateDatasource(command.Context(), input, preview)
@@ -157,6 +167,11 @@ func newFlowUpdate(deps Dependencies) *cobra.Command {
 			return clierr.Usage("flow.update", errors.New("--owner-id is required"))
 		}
 		input.OwnerLUID = &ownerLUID
+		if batchinput.Active(command.Context()) {
+			if err := flowops.ValidateUpdateInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "flow", &input.Selector)
 	}, func(command *cobra.Command) error {
 		result, err := deps.FlowUpdater.UpdateFlow(command.Context(), input, preview)
