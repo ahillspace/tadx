@@ -578,9 +578,15 @@ func (m *Manager) Clone(ctx context.Context, request CloneRequest) (Record, erro
 	manifest := Manifest{Version: manifestVersion, Workspace: ManifestWorkspace{ID: id, Name: newName}}
 	// Copy before taking the configuration lock, but expose the destination
 	// only after saving. Rollback must never recursively remove a public root.
-	if _, err := os.Lstat(resolvedRoot); err == nil {
-		return Record{}, fmt.Errorf("workspace root %q already exists", resolvedRoot)
-	} else if !errors.Is(err, os.ErrNotExist) {
+	checkDestination := func() error {
+		if _, err := os.Lstat(resolvedRoot); err == nil {
+			return fmt.Errorf("workspace root %q already exists", resolvedRoot)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := checkDestination(); err != nil {
 		return Record{}, err
 	}
 	parent := filepath.Dir(resolvedRoot)
@@ -591,13 +597,39 @@ func (m *Manager) Clone(ctx context.Context, request CloneRequest) (Record, erro
 	if err != nil {
 		return Record{}, err
 	}
-	if err := stageClone(ctx, sourceRecord.Root, stage); err != nil {
-		return Record{}, errors.Join(err, os.RemoveAll(stage))
+	identity, err := os.Lstat(stage)
+	if err != nil {
+		return Record{}, err
 	}
-	installStarted := false
+	ownsStage := func(path string) bool {
+		current, err := os.Lstat(path)
+		return err == nil && os.SameFile(identity, current)
+	}
+	// Once a manifest exists, dispose of the stage before releasing the
+	// registration lock so another process cannot adopt a failed clone.
+	finish := func(cause error) error {
+		path := stage
+		stage = ""
+		if cause == nil || path == "" || !ownsStage(path) {
+			return cause
+		}
+		if existing, err := ReadManifest(path); !errors.Is(err, os.ErrNotExist) && existing != manifest {
+			return errors.Join(cause, errors.New("clone stage contains an unexpected manifest"))
+		}
+		return errors.Join(cause, os.RemoveAll(path))
+	}
+	if err := stageClone(ctx, sourceRecord.Root, stage); err != nil {
+		return Record{}, finish(err)
+	}
 	updated, err := m.updateWithPostSave(m.configPath, true, func(configuration config.Config) (config.Config, func() error, error) {
 		if err := ctx.Err(); err != nil {
 			return config.Config{}, nil, err
+		}
+		if err := checkDestination(); err != nil {
+			return config.Config{}, nil, finish(err)
+		}
+		if !ownsStage(stage) {
+			return config.Config{}, nil, errors.New("clone stage removed or replaced before registration")
 		}
 		next, err := planRegistration(configuration, newName, id, storedRoot)
 		if err != nil {
@@ -605,21 +637,13 @@ func (m *Manager) Clone(ctx context.Context, request CloneRequest) (Record, erro
 		}
 		return next, func() error {
 			current, err := CanonicalRoot(storedRoot)
-			if err != nil || current != resolvedRoot {
-				return errors.New("clone destination changed before registration")
+			if err != nil || current != resolvedRoot || !ownsStage(stage) {
+				return finish(errors.New("clone destination or stage changed before registration"))
 			}
-			// Register rechecks the manifest under this lock. Once the stage
-			// has an identity, move or discard it before releasing the lock.
-			installStarted = true
-			if err := installClone(stage, resolvedRoot, manifest); err != nil {
-				return errors.Join(err, os.RemoveAll(stage))
-			}
-			return nil
+			return finish(installClone(stage, resolvedRoot, manifest))
 		}, nil
 	})
-	if !installStarted {
-		err = errors.Join(err, os.RemoveAll(stage))
-	}
+	err = finish(err)
 	installed, ok := errors.AsType[*config.InstalledError](err)
 	if err != nil && !ok {
 		return Record{}, err

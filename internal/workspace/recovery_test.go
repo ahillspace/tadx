@@ -21,12 +21,10 @@ func TestCreateRollbackPreservesOriginalRoot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			path := filepath.Join(directory, "config.yaml")
-			if err := os.WriteFile(path, []byte("version: [invalid\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := NewManager(path, nil).Create(context.Background(), "test", root); err == nil {
-				t.Fatal("malformed configuration accepted")
+			manager, _ := installedTestManager(t)
+			restoredUpdates(manager)
+			if _, err := manager.Create(t.Context(), "test", root); err == nil || !strings.Contains(err.Error(), "prior configuration was reinstalled") {
+				t.Fatalf("expected registration failure after creating root, got %v", err)
 			}
 			entries, err := os.ReadDir(root)
 			if existed && (err != nil || len(entries) != 0) {
