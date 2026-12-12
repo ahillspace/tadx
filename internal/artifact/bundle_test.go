@@ -407,7 +407,7 @@ func TestWorkbookBundlePreservesConcurrentSave(t *testing.T) {
 }
 
 func TestWorkbookBundleRejectsNewlyOccupiedDestination(t *testing.T) {
-	for _, phase := range []string{"admission", "journal"} {
+	for _, phase := range []string{"admission", "journal", "file at journal", "file at rename"} {
 		t.Run(phase, func(t *testing.T) {
 			workspace := createDatasourceWorkspace(t)
 			input := validWorkbookBundle(t, workspace, "v1")
@@ -419,16 +419,38 @@ func TestWorkbookBundleRejectsNewlyOccupiedDestination(t *testing.T) {
 			target := filepath.Join(workspace, filepath.FromSlash(plan.Path))
 			manager := NewWorkbookBundleManager(nil)
 			ctx := t.Context()
-			if phase == "admission" {
-				ctx = commitguard.WithAdmission(ctx, func(context.Context) error {
+			saved := filepath.Join(target, "payload")
+			if strings.HasPrefix(phase, "file") {
+				saved = target
+			}
+			occupy := func() {
+				if saved == target {
+					if err := os.WriteFile(target, []byte("saved"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
 					writeBundleFixture(t, target, "saved")
+				}
+			}
+			switch phase {
+			case "file at rename":
+				rename := manager.operations.rename
+				manager.operations.rename = func(from, to string) error {
+					if to == target {
+						occupy()
+					}
+					return rename(from, to)
+				}
+			case "admission":
+				ctx = commitguard.WithAdmission(ctx, func(context.Context) error {
+					occupy()
 					return nil
 				})
-			} else {
+			default:
 				link := manager.operations.link
 				manager.operations.link = func(from, to string) error {
 					if filepath.Base(to) == filepath.Base(bundleJournalPath(workspace)) {
-						writeBundleFixture(t, target, "saved")
+						occupy()
 					}
 					return link(from, to)
 				}
@@ -436,14 +458,14 @@ func TestWorkbookBundleRejectsNewlyOccupiedDestination(t *testing.T) {
 			if _, err := manager.Pull(ctx, input); err == nil {
 				t.Error("bundle took a path occupied after preparation")
 			}
-			assertFileContent(t, filepath.Join(target, "payload"), "saved")
+			assertFileContent(t, saved, "saved")
 			assertNoArtifactStaging(t, workspace)
 			if _, err := os.Stat(bundleJournalPath(workspace)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("journal remains: %v", err)
 			}
 			entries, err := os.ReadDir(filepath.Dir(target))
 			if err != nil || len(entries) != 1 {
-				t.Fatalf("expected only the occupying directory: %v %v", entries, err)
+				t.Fatalf("expected only the occupying entry: %v %v", entries, err)
 			}
 		})
 	}

@@ -494,7 +494,15 @@ func commitPreparedDirectories(workspace string, prepared []preparedDirectory, o
 			return nil, rollback(err, entry.Owner)
 		}
 		if err := operations.rename(entry.Staging, entry.Target); err != nil {
-			return nil, rollback(fmt.Errorf("install artifact %q: %w", entry.Target, err), "")
+			// A failed rename from an intact stage to a formerly vacant
+			// path leaves no displaced original to restore at this entry.
+			var firstUninstalled string
+			if !entry.HadTarget {
+				if _, statErr := os.Lstat(entry.Staging); statErr == nil {
+					firstUninstalled = entry.Owner
+				}
+			}
+			return nil, rollback(fmt.Errorf("install artifact %q: %w", entry.Target, err), firstUninstalled)
 		}
 	}
 	parents := make(map[string]struct{})
@@ -581,7 +589,7 @@ func writeBundleJournal(workspace string, journal bundleJournal, operations dire
 	if journal.State != bundleStatePrepared && journal.State != bundleStateCommitted {
 		return fmt.Errorf("invalid artifact transaction state %q", journal.State)
 	}
-	if err := validateBundleJournal(workspace, journal); err != nil {
+	if err := validateBundleJournal(workspace, journal, len(journal.Entries)); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(journal, "", "  ")
@@ -673,9 +681,6 @@ func finishBundleTransaction(workspace string, operations directoryOperations, f
 		}
 		return fmt.Errorf("decode artifact transaction journal: %w", err)
 	}
-	if err := validateBundleJournal(workspace, journal); err != nil {
-		return err
-	}
 	if committed && journal.State != bundleStateCommitted {
 		return errors.New("committed artifact transaction journal has invalid state")
 	}
@@ -688,6 +693,9 @@ func finishBundleTransaction(workspace string, operations directoryOperations, f
 		if committed || touched < 0 {
 			return errors.New("artifact transaction journal changed during installation")
 		}
+	}
+	if err := validateBundleJournal(workspace, journal, touched); err != nil {
+		return err
 	}
 	if !committed {
 		// Validate the complete rollback before deleting any path. An abandoned
@@ -838,7 +846,7 @@ func requireBundleFingerprint(path, expected string) error {
 	return nil
 }
 
-func validateBundleJournal(workspace string, journal bundleJournal) error {
+func validateBundleJournal(workspace string, journal bundleJournal, touched int) error {
 	if journal.State != bundleStatePrepared && journal.State != bundleStateCommitted {
 		return fmt.Errorf("artifact transaction journal has invalid state %q", journal.State)
 	}
@@ -854,8 +862,11 @@ func validateBundleJournal(workspace string, journal bundleJournal) error {
 			return err
 		}
 	}
-	for _, entry := range journal.Entries {
-		if err := validateBundleTransactionPath(artifactsRoot, entry.Target, false); err != nil {
+	for index, entry := range journal.Entries {
+		// Only an in-process rollback can prove that a competing file at
+		// a formerly vacant target is outside the set of installed entries.
+		allowFile := index >= touched && !entry.HadTarget
+		if err := validateBundleTransactionPath(artifactsRoot, entry.Target, false, allowFile); err != nil {
 			return err
 		}
 		if entry.HadTarget && entry.Backup == "" {
@@ -863,7 +874,7 @@ func validateBundleJournal(workspace string, journal bundleJournal) error {
 		}
 		for _, path := range []string{entry.Staging, entry.Backup} {
 			if path != "" {
-				if err := validateBundleTransactionPath(artifactsRoot, path, true); err != nil {
+				if err := validateBundleTransactionPath(artifactsRoot, path, true, false); err != nil {
 					return err
 				}
 			}
@@ -872,7 +883,7 @@ func validateBundleJournal(workspace string, journal bundleJournal) error {
 	return nil
 }
 
-func validateBundleTransactionPath(artifactsRoot, path string, hidden bool) error {
+func validateBundleTransactionPath(artifactsRoot, path string, hidden, allowFile bool) error {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return err
@@ -889,6 +900,9 @@ func validateBundleTransactionPath(artifactsRoot, path string, hidden bool) erro
 		return fmt.Errorf("artifact transaction internal path %q is invalid", path)
 	}
 	info, statErr := os.Lstat(absolute)
+	if statErr == nil && allowFile && info.Mode().IsRegular() {
+		return nil
+	}
 	if statErr == nil && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
 		return fmt.Errorf("artifact transaction path %q must be a real directory", path)
 	}
