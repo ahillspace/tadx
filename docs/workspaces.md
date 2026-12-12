@@ -88,6 +88,7 @@ Nonempty or linked files with similar names remain protected as unrecognized con
 
 `tadx workspace clean --workspace <name> --class <class>` removes disposable data under `.tadx/` while preserving managed artifacts.
 Classes are `temporary` (`tmp` and `staging`), `cache`, `logs`, and `all`.
+Cleanup leaves files and symbolic links at those directory paths untouched.
 Use `--preview` to inspect the selected cleanup.
 Cleaning temporary data fails while a download is using it.
 

@@ -92,3 +92,29 @@ func TestCleanRejectsUnknownClass(t *testing.T) {
 		t.Fatal("expected unknown class rejection")
 	}
 }
+
+func TestCleanPreservesFileAtDisposableDirectoryPath(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, ".tadx", "cache")
+	if err := os.MkdirAll(filepath.Dir(cache), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cache, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, run := range []func(context.Context, string, string) (workspacecore.CleanResult, error){
+		workspacecore.PreviewClean, workspacecore.Clean,
+	} {
+		result, err := run(t.Context(), root, "cache")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.EntriesRemoved != 0 || result.BytesRemoved != 0 || len(result.Removed) != 0 {
+			t.Errorf("unmanaged file counted as disposable: %#v", result)
+		}
+		if data, err := os.ReadFile(cache); err != nil || string(data) != "keep" {
+			t.Fatalf("cache file = %q, error = %v", data, err)
+		}
+	}
+}

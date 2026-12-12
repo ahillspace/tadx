@@ -96,11 +96,11 @@ func clean(ctx context.Context, root, class string, preview bool) (result CleanR
 			return result, err
 		}
 		target := filepath.Join(control, child)
-		entries, bytes, exists, err := measureDisposable(ctx, target)
+		entries, bytes, disposable, err := measureDisposable(ctx, target)
 		if err != nil {
 			return result, err
 		}
-		if !exists {
+		if !disposable {
 			continue
 		}
 		if !preview {
@@ -115,11 +115,13 @@ func clean(ctx context.Context, root, class string, preview bool) (result CleanR
 	return result, nil
 }
 
-func measureDisposable(ctx context.Context, target string) (entries int, bytes int64, exists bool, err error) {
-	if _, err := os.Lstat(target); os.IsNotExist(err) {
+func measureDisposable(ctx context.Context, target string) (entries int, bytes int64, disposable bool, err error) {
+	if info, err := os.Lstat(target); os.IsNotExist(err) {
 		return 0, 0, false, nil
 	} else if err != nil {
 		return 0, 0, false, fmt.Errorf("inspect disposable workspace state: %w", err)
+	} else if !info.IsDir() {
+		return 0, 0, false, nil
 	}
 	err = filepath.WalkDir(target, func(_ string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
