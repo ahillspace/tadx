@@ -242,7 +242,6 @@ func (c *pulseCommands) PreparePulseDefinitionPull(ctx context.Context, input pu
 	}
 	resolved.Workspace = workspace.Name
 	resolved.LUID = item.LUID
-	resolved.ExpectedWorkspaceID, resolved.ExpectedWorkspaceRoot = workspace.ID, workspace.Root
 	resolved.ExpectedArtifactPath = target.Path
 	return resolved, batchinput.Target{WorkspaceID: workspace.ID, WorkspaceRoot: workspace.Root, ResourceKind: "pulse-definition", ResourceID: target.Path}, nil
 }
@@ -256,6 +255,7 @@ func (c *pulseCommands) resolvePulseDefinitionPull(ctx context.Context, input pu
 		return input, workspace, pulseConnection{}, err
 	}
 	input.Workspace = workspace.Root
+	input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot = workspace.ID, workspace.Root
 	input.WorkspaceName = workspace.Name
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {

@@ -550,7 +550,6 @@ func (c *remoteContentCommands) PrepareLineagePull(ctx context.Context, input li
 	}
 	resolved.Preview = input.Preview
 	resolved.Workspace = workspace.Name
-	resolved.ExpectedWorkspaceID, resolved.ExpectedWorkspaceRoot = workspace.ID, workspace.Root
 	resolved.ExpectedArtifactPath = out.Preview.Target.Path
 	resolved.SetSelector(out.Resource.LUID, "", "")
 	return resolved, batchinput.Target{WorkspaceID: workspace.ID, WorkspaceRoot: workspace.Root, ResourceKind: "lineage", ResourceID: out.Preview.Target.Path}, nil
@@ -566,6 +565,7 @@ func (c *remoteContentCommands) resolveLineagePull(ctx context.Context, input li
 		return input, workspace, remoteConnection{}, err
 	}
 	input.Workspace = workspace.Root
+	input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot = workspace.ID, workspace.Root
 	input.WorkspaceName = workspace.Name
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {

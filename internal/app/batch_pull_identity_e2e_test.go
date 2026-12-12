@@ -382,3 +382,49 @@ func TestContentPullRejectsReplacedWorkspace(t *testing.T) {
 		}
 	}
 }
+
+type replaceWorkspaceTransport struct {
+	http.RoundTripper
+	path, root, replacement string
+}
+
+func (tr replaceWorkspaceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path == tr.path {
+		if err := os.Rename(tr.root, tr.root+".old"); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(tr.replacement, tr.root); err != nil {
+			return nil, err
+		}
+	}
+	return tr.RoundTripper.RoundTrip(req)
+}
+
+func TestSinglePullRejectsReplacedWorkspace(t *testing.T) {
+	for _, kind := range []string{"lineage/flow", "pulse-definition"} {
+		t.Run(kind, func(t *testing.T) {
+			var options app.Options
+			var path string
+			var args []string
+			if kind == "lineage/flow" {
+				server, _ := newGroupOneTableauServer(t)
+				defer server.Close()
+				options = diagnosticOptions(t, server)
+				path = "/api/3.29/sites/site-1/flows/flow-1"
+				args = []string{"catalog", "lineage", "pull", "--kind", "flow", "--id", "flow-1", "--environment", "test"}
+			} else {
+				options = newPulsePreflightFixture(t).options
+				path = "/api/-/pulse/definitions/source-definition"
+				args = []string{"pulse", "definition", "pull", "--id", "source-definition"}
+			}
+			root := createNamedWorkspace(t, options.ConfigPath, "work")
+			replacement := createNamedWorkspace(t, options.ConfigPath, "replacement")
+			options.HTTPClient.Transport = replaceWorkspaceTransport{options.HTTPClient.Transport, path, root, replacement}
+			code, doc := resultContractJSON(t, append(args, "--workspace", "work"), options)
+			if code != 1 || !strings.Contains(fmt.Sprint(doc), "workspace identity changed") {
+				t.Errorf("code=%d doc=%v", code, doc)
+			}
+			requirePullIdentityArtifacts(t, root, kind, 0)
+		})
+	}
+}
