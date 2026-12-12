@@ -1049,6 +1049,9 @@ func replaceDirectory(ctx context.Context, staging, target, original string, ope
 		if err := requireVacantPullDestination(target); err != nil {
 			return nil, err
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	} else {
 		// A competing generation may prevent rollback. A matching live
 		// identity alone cannot prove that this replacement committed.
