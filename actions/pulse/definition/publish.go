@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -213,8 +212,7 @@ func publishCreateDocument(configuration []byte, destination string, metricCount
 				return nil, "", fmt.Errorf("unsupported source definition observation %q; no field was silently discarded", section)
 			}
 		case "total_metrics":
-			var count string
-			if json.Unmarshal(raw, &count) != nil || count != strconv.Itoa(metricCount) {
+			if !metricTotalMatches(raw, metricCount) {
 				return nil, "", errors.New("source definition metric count differs from the retained bundle variants")
 			}
 		default:

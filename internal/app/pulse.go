@@ -545,6 +545,10 @@ func (r *pulseDefinitionPullReader) GetDefinition(ctx context.Context, luid stri
 		}
 		for _, summary := range page.Metrics {
 			metric := byID[summary.LUID]
+			if summary.DefaultKnown && metric.DefaultKnown && summary.IsDefault != metric.IsDefault {
+				// Leave the inventory incomplete when the two reads disagree.
+				return result, nil
+			}
 			specification, err := json.Marshal(metric.Specification)
 			if err != nil {
 				return result, err

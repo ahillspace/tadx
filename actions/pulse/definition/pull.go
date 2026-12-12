@@ -2,7 +2,9 @@ package definition
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/errs"
@@ -35,7 +37,7 @@ func Pull(ctx context.Context, reader PullReader, writer PullWriter, input PullI
 	if err := PullValidateDefinition(input, definition); err != nil {
 		return PullOutput{}, err
 	}
-	if !definition.MetricsComplete || len(definition.Metrics) == 0 || len(definition.Metrics) > 10000 {
+	if !completeMetricInventory(definition) {
 		return PullOutput{}, pullError("pulse.definition.pull.incomplete", errs.KindOperation, input, "A complete Pulse metric inventory is required for a portable bundle.", nil)
 	}
 	if input.Preview {
@@ -59,6 +61,37 @@ func Pull(ctx context.Context, reader PullReader, writer PullWriter, input PullI
 		return PullOutput{}, pullError("pulse.definition.pull.normalize", errs.KindOperation, input, "Pulse definition artifact path normalization failed.", err)
 	}
 	return PullOutput{Status: "pulled", Definition: definition, Artifact: artifact, Provenance: PullProvenance{Environment: input.Environment, Site: input.Site, ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID, Workspace: input.WorkspaceName, DatasourceLUID: definition.DatasourceLUID}, MetricCount: len(definition.Metrics), RequestID: definition.RequestID, Help: []string{"The bundle preserves saved definition and metric specifications. Publish creates new objects and requires explicit datasource mapping."}}, nil
+}
+
+func completeMetricInventory(definition PullDefinition) bool {
+	count := len(definition.Metrics)
+	if !definition.MetricsComplete || count == 0 || count > 10000 {
+		return false
+	}
+	var source struct {
+		Total json.RawMessage `json:"total_metrics"`
+	}
+	if json.Unmarshal(definition.Configuration, &source) != nil || !metricTotalMatches(source.Total, count) {
+		return false
+	}
+	defaultSeen := false
+	for _, metric := range definition.Metrics {
+		if metric.IsDefault {
+			if defaultSeen {
+				return false
+			}
+			defaultSeen = true
+		}
+	}
+	return true
+}
+
+func metricTotalMatches(raw json.RawMessage, count int) bool {
+	if raw == nil {
+		return true
+	}
+	var total string
+	return json.Unmarshal(raw, &total) == nil && total == strconv.Itoa(count)
 }
 
 func pullNormalizeArtifactPaths(result *PullArtifactResult) error {

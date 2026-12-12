@@ -170,3 +170,59 @@ func TestPulsePullBatchResponseAndBundleBoundsThroughCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestPulsePullRejectsContradictoryInventoryThroughCLI(t *testing.T) {
+	first, second := pulseEfficiencyMetric(1), pulseEfficiencyMetric(2)
+	for _, tc := range []struct {
+		name, total, details string
+	}{
+		{"missing variant", `"total_metrics":"3",`, first + "," + second},
+		{"extra variant", `"total_metrics":"1",`, first + "," + second},
+		{"default disagreement", "", strings.Replace(first, `"is_default":true`, `"is_default":false`, 1) + "," + second},
+		{"two defaults", "", first + "," + strings.Replace(second, `"is_default":false`, `"is_default":true`, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var changed atomic.Bool
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if diagnosticSignIn(w, r) {
+					return
+				}
+				total, details := "", strings.Replace(first, `"is_default":true,`, "", 1)+","+second
+				if changed.Load() {
+					total, details = tc.total, tc.details
+				}
+				switch r.URL.Path {
+				case "/api/-/pulse/definitions/definition-1":
+					fmt.Fprintf(w, `{%s"metadata":{"id":"definition-1","name":"Revenue"},"specification":{"datasource":{"id":"datasource-1"}}}`, total)
+				case "/api/-/pulse/definitions/definition-1/metrics":
+					fmt.Fprint(w, `{"metrics":[{"id":"metric-1","is_default":true},{"id":"metric-2"}]}`)
+				case "/api/-/pulse/metrics:batchGet":
+					fmt.Fprintf(w, `{"metrics":[%s]}`, details)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			options := pulseEfficiencyOptions(t, server)
+			workspace := createNamedWorkspace(t, options.ConfigPath, "portable")
+			args := []string{"pulse", "definition", "pull", "--id", "definition-1", "--workspace", "portable", "--json"}
+			runGroupOneCLI(t, options, args...)
+			path := filepath.Join(requirePullIdentityArtifacts(t, workspace, "pulse-definition", 1)[0], "bundle.json")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed.Store(true)
+			for _, flag := range []string{"--preview", "--overwrite"} {
+				var output bytes.Buffer
+				if code := app.Run(t.Context(), append(args, flag), &output, options); code == 0 || !strings.Contains(output.String(), "pulse.definition.pull.incomplete") {
+					t.Errorf("%s code=%d output=%s", flag, code, &output)
+				}
+				if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+					t.Fatalf("%s failed to preserve bundle: %v", flag, err)
+				}
+			}
+		})
+	}
+}
