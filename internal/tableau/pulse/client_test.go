@@ -408,6 +408,7 @@ func TestSubscriptionMetricIdentity(t *testing.T) {
 		{"flat", `{"id":"sub","metric_id":"m","follower":{"user_id":"u"}}`, true, true},
 		{"nested", `{"subscription":{"id":"sub","metric_id":"m","follower":{"user_id":"u"}}}`, true, true},
 		{"matching", `{"id":"sub","metric_id":"m","subscription":{"metric_id":"m","follower":{"user_id":"u"}}}`, true, true},
+		{"matching relationship", `{"subscription_id":"sub","metric_id":"m","follower":{"user_id":"u"},"subscription":{"id":"sub","follower":{"user":{"id":"u"}}}}`, true, true},
 		{"conflicting", `{"id":"sub","metric_id":"m","subscription":{"metric_id":"other","follower":{"user_id":"u"}}}`, false, false},
 		{"nonstring", `{"id":"sub","metric_id":12,"follower":{"user_id":"u"}}`, false, false},
 		{"invalid nested", `{"id":"sub","metric_id":"m","subscription":{"metric_id":false,"follower":{"user_id":"u"}}}`, false, false},

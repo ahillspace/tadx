@@ -637,30 +637,41 @@ func decodeSubscription(raw json.RawMessage, metricLUID, requestID string) (Subs
 	if data["subscription"] != nil && nested == nil {
 		return Subscription{}, errors.New("invalid nested Pulse subscription record")
 	}
+	sub := Subscription{
+		LUID:             first(stringValue(data["id"]), stringValue(data["subscription_id"]), stringValue(nested["id"])),
+		MetricLUID:       metricLUID,
+		TableauRequestID: requestID,
+	}
 	for _, record := range []map[string]any{data, nested} {
 		if rawID, ok := record["metric_id"]; ok {
 			id := stringValue(rawID)
-			if id == "" || (metricLUID != "" && metricLUID != id) {
+			if id == "" || (sub.MetricLUID != "" && sub.MetricLUID != id) {
 				return Subscription{}, errors.New("invalid or conflicting Pulse subscription metric identity")
 			}
-			metricLUID = id
+			sub.MetricLUID = id
+		}
+		for _, key := range []string{"id", "subscription_id"} {
+			if rawID, ok := record[key]; ok && (sub.LUID == "" || stringValue(rawID) != sub.LUID) {
+				return Subscription{}, errors.New("invalid or conflicting Pulse subscription identity")
+			}
+		}
+		if rawFollower, ok := record["follower"]; ok {
+			kind, luid, name := decodeFollower(asMap(rawFollower))
+			if luid == "" || (sub.FollowerLUID != "" && (sub.FollowerLUID != luid || sub.FollowerType != kind)) {
+				return Subscription{}, errors.New("invalid or conflicting Pulse subscription follower identity")
+			}
+			if sub.FollowerLUID == "" {
+				sub.FollowerType, sub.FollowerLUID, sub.FollowerName = kind, luid, name
+			}
 		}
 	}
-	if metricLUID == "" {
+	if sub.MetricLUID == "" {
 		return Subscription{}, errors.New("Pulse subscription omitted metric identity")
 	}
-	follower := asMap(data["follower"])
-	if follower == nil {
-		follower = asMap(nested["follower"])
-	}
-	if follower == nil {
+	if sub.FollowerLUID == "" {
 		return Subscription{}, errors.New("Pulse subscription omitted follower")
 	}
-	typeName, luid, name := decodeFollower(follower)
-	if luid == "" {
-		return Subscription{}, errors.New("Pulse subscription follower omitted identity")
-	}
-	return Subscription{LUID: first(stringValue(data["id"]), stringValue(data["subscription_id"]), stringValue(nested["id"])), MetricLUID: metricLUID, FollowerType: typeName, FollowerLUID: luid, FollowerName: name, TableauRequestID: requestID}, nil
+	return sub, nil
 }
 
 func decodeFollower(follower map[string]any) (string, string, string) {

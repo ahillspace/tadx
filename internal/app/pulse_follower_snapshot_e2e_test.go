@@ -141,6 +141,10 @@ func TestPulseUnfollowRejectsMismatchedSubscriptionThroughCLI(t *testing.T) {
 	for _, row := range []string{
 		`{"id":"sub","metric_id":"other","follower":{"user_id":"u"}}`,
 		`{"id":"sub","subscription":{"metric_id":"other","follower":{"user_id":"u"}}}`,
+		`{"id":"sub","subscription":{"id":"other","follower":{"user_id":"u"}}}`,
+		`{"id":"sub","subscription_id":"other","follower":{"user_id":"u"}}`,
+		`{"id":"sub","follower":{"user_id":"u"},"subscription":{"follower":{"user_id":"other"}}}`,
+		`{"id":"sub","follower":{"user_id":"u"},"subscription":{"follower":{"group_id":"u"}}}`,
 	} {
 		reads := 0
 		server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
