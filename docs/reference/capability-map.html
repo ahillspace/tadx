@@ -4515,7 +4515,7 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
   const safeID = value => String(value).replace(/[^a-zA-Z0-9_-]/g, "-");
-  const findRow = nodeID => [...refs.tree.querySelectorAll(".tree-row")].find(row => row.dataset.nodeId === nodeID) || null;
+  const findRow = nodeID => visibleRows().find(row => row.dataset.nodeId === nodeID) || null;
 
   const isFiltering = () => Boolean(
     refs.search.value.trim() || refs.state.value || refs.domain.value ||
@@ -4648,7 +4648,7 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
     row.setAttribute("role", "treeitem");
     row.setAttribute("aria-level", String(level));
     row.setAttribute("aria-selected", String(selectedNodeId === node.id));
-    row.tabIndex = focusedNodeId === node.id ? 0 : -1;
+    row.tabIndex = -1;
     if (hasChildren) row.setAttribute("aria-expanded", String(isOpen));
     if (node.cap) {
       const stateClass = stateMeta[node.cap.implementation_state].className;
@@ -4754,10 +4754,15 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
     return [...refs.tree.querySelectorAll(".tree-row")].filter(row => !row.closest("ul[hidden]"));
   }
 
-  function focusRow(row) {
-    visibleRows().forEach(item => item.tabIndex = -1);
+  function setTabStop(row) {
+    const previous = refs.tree.querySelector('.tree-row[tabindex="0"]');
+    if (previous) previous.tabIndex = -1;
     row.tabIndex = 0;
     focusedNodeId = row.dataset.nodeId;
+  }
+
+  function focusRow(row) {
+    setTabStop(row);
     row.focus();
   }
 
@@ -4958,8 +4963,8 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
     nodeIndex = new Map();
     indexNodes(tree);
     if (!nodeIndex.has(selectedNodeId)) selectedNodeId = "root";
-    if (!nodeIndex.has(focusedNodeId)) focusedNodeId = "root";
     refs.tree.replaceChildren(renderNode(tree, 1));
+    if (filtered.length) setTabStop(findRow(focusedNodeId) || findRow("root"));
     updateDetails();
     updateStatButtons();
   }
@@ -5011,7 +5016,7 @@ code { font-family: var(--mono); font-size: .93em; overflow-wrap: anywhere; }
     event.preventDefault();
     const row = findRow(selectedNodeId) || findRow("root");
     row?.scrollIntoView({ block: "center", behavior: "instant" });
-    row?.focus({ preventScroll: true });
+    if (row) focusRow(row);
   });
   render();
 })();
