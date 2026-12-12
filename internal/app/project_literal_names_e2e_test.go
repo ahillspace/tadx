@@ -79,3 +79,62 @@ func TestProjectLiteralNamesThroughCLI(t *testing.T) {
 		t.Errorf("identical rename: %s", update)
 	}
 }
+
+func TestNamedPullMatchesOnlyTheValidatedProject(t *testing.T) {
+	for _, kind := range []string{"flow", "datasource", "workbook"} {
+		t.Run(kind, func(t *testing.T) {
+			var reads atomic.Int32
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if diagnosticSignIn(w, r) {
+					return
+				}
+				w.Header().Set("Content-Type", "application/xml")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/projects"):
+					first, second := "Target", "Other"
+					if reads.Add(1) > 1 {
+						first, second = second, first
+					}
+					fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="2"/><projects><project id="a" name="%s"/><project id="b" name="%s"/></projects></tsResponse>`, first, second)
+				case strings.HasSuffix(r.URL.Path, "/"+kind+"s"):
+					fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="2"/><%[1]ss><%[1]s id="correct-id" name="Daily" fileType="tfl"><project id="a" name="Target"/></%[1]s><%[1]s id="wrong-id" name="Daily" fileType="tfl"><project id="b" name="Other"/></%[1]s></%[1]ss></tsResponse>`, kind)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			options := diagnosticOptions(t, server)
+			createNamedWorkspace(t, options.ConfigPath, "work")
+			var out strings.Builder
+			code := app.Run(t.Context(), []string{"content", kind, "pull", "--environment", "test", "--workspace", "work", "--name", "Daily", "--project", "Target", "--preview", "--json"}, &out, options)
+			if code != 0 || !strings.Contains(out.String(), `"luid":"correct-id"`) || reads.Load() != 1 {
+				t.Fatalf("code=%d reads=%d output=%s", code, reads.Load(), out.String())
+			}
+		})
+	}
+}
+
+func TestLineagePullRechecksProjectAmbiguityBetweenBatchItems(t *testing.T) {
+	base, _ := newGroupOneTableauServer(t)
+	defer base.Close()
+	var reads atomic.Int32
+	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/projects") && reads.Add(1) > 1 {
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprint(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="3"/><projects><project id="root" name="Department"/><project id="project-ops" name="Operations" parentProjectId="root"/><project id="other" name="Operations" parentProjectId="root"/></projects></tsResponse>`)
+			return
+		}
+		base.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	options := diagnosticOptions(t, server)
+	createNamedWorkspace(t, options.ConfigPath, "first")
+	createNamedWorkspace(t, options.ConfigPath, "second")
+	batch := writePullIdentityBatch(t, `[{"name":"Daily Prep","project":"Department/Operations","workspace":"first"},{"name":"Daily Prep","project":"Department/Operations","workspace":"second"}]`)
+	var out strings.Builder
+	code := app.Run(t.Context(), []string{"catalog", "lineage", "pull", "--kind", "flow", "--environment", "test", "--batch-file", batch, "--preview", "--json"}, &out, options)
+	if code == 0 || !strings.Contains(out.String(), "ambiguous") || reads.Load() != 2 {
+		t.Fatalf("code=%d reads=%d output=%s", code, reads.Load(), out.String())
+	}
+}

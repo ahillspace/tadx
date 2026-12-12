@@ -398,7 +398,7 @@ func (r *runtimeDependencies) resolveReceiptItem(ctx context.Context, item jobac
 
 func (r *runtimeDependencies) resolveReceiptDestination(ctx context.Context, receipt jobmonitor.Receipt, connection authenticatedTableau) (string, string, string, error) {
 	clients := r.clients(connection)
-	paths := r.discoveryPaths(connection)
+	paths := clients.projectDiscovery
 	switch receipt.Operation {
 	case "workbook.publish":
 		adapter := resourceworkbook.NewAdapterWithProjectResolver(clients.workbooks, paths)

@@ -93,10 +93,11 @@ func (c *remoteContentCommands) connect(ctx context.Context, alias string, expli
 	}
 	clients := c.runtime.clients(connection)
 	projectClient := clients.projects
-	projects := resourceproject.NewAdapter(projectClient)
-	var paths resourceworkbook.ProjectPathResolver = workbookProjectResolver{projects}
-	if !explicit {
-		paths = c.runtime.discoveryPaths(connection)
+	projects := clients.projectDiscovery.Adapter
+	var paths resourceworkbook.ProjectPathResolver = clients.projectDiscovery
+	if explicit {
+		projects = resourceproject.NewAdapter(projectClient)
+		paths = workbookProjectResolver{projects}
 	}
 	flowClient, datasourceClient := clients.flows, clients.datasources
 	return remoteConnection{
@@ -422,6 +423,7 @@ func (c *remoteContentCommands) PullFlow(ctx context.Context, input flowops.Pull
 	downloads := workspacecore.NewDownloads(input.Workspace)
 	defer downloads.Close()
 	reader := flowPullReader{Adapter: connection.flows, lineage: connection.lineage, downloads: downloads}
+	ctx = pullProjectResolution(ctx, connection.projects, input.Selector)
 	return flowops.Pull(ctx, reader, flowArtifactWriter{artifact.NewFlowManager(c.runtime.now)}, input)
 }
 
@@ -835,6 +837,7 @@ type lineageResolver struct {
 }
 
 func (r lineageResolver) ResolveLineageResource(ctx context.Context, kind string, selector identity.Selector) (lineagepull.Resource, error) {
+	ctx = pullProjectResolution(ctx, r.projects, selector)
 	switch kind {
 	case "workbook":
 		item, err := r.workbooks.ResolveWorkbook(ctx, selector)

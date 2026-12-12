@@ -8,6 +8,7 @@ import (
 	coreauth "github.com/ahillspace/tadx/internal/auth"
 	"github.com/ahillspace/tadx/internal/config"
 	"github.com/ahillspace/tadx/internal/errs"
+	"github.com/ahillspace/tadx/internal/identity"
 	resourceproject "github.com/ahillspace/tadx/internal/resources/project"
 	"github.com/ahillspace/tadx/internal/tableau"
 	tableauauth "github.com/ahillspace/tadx/internal/tableau/auth"
@@ -58,22 +59,13 @@ type workspaceResult struct {
 	err    error
 }
 
-// Pull and recovery commands share display paths but validate selectors against fresh state.
-type commandDiscoveryPaths struct {
-	*resourceproject.DiscoveryPaths
-	fresh *resourceproject.Adapter
-}
-
-func (p *commandDiscoveryPaths) ValidateProjectPath(ctx context.Context, path string) error {
-	return p.fresh.ValidateProjectPath(ctx, path)
-}
-func (p *commandDiscoveryPaths) ResolveProjectSelectorPath(ctx context.Context, path string) (string, error) {
-	return p.fresh.ResolveProjectSelectorPath(ctx, path)
-}
-
-func (r *runtimeDependencies) discoveryPaths(connection authenticatedTableau) *commandDiscoveryPaths {
-	clients := r.clients(connection)
-	return &commandDiscoveryPaths{DiscoveryPaths: clients.projectDiscovery, fresh: resourceproject.NewAdapter(clients.projects)}
+// Path selectors need one fresh hierarchy for validation and matching.
+// LUID-only pulls can share the command's display paths.
+func pullProjectResolution(ctx context.Context, projects *resourceproject.Adapter, selector identity.Selector) context.Context {
+	if selector.ProjectPath != "" {
+		return projects.BeginProjectResolution(ctx)
+	}
+	return ctx
 }
 
 func (r *runtimeDependencies) configuration() (config.Config, error) {

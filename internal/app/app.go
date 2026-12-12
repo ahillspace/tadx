@@ -540,7 +540,8 @@ func (s *pullService) Execute(ctx context.Context, input workbookops.PullInput) 
 	}
 	clients := s.runtime.clients(connection)
 	workbookClient, metadataClient, datasourceClient := clients.workbooks, clients.metadata, clients.datasources
-	projects := s.runtime.discoveryPaths(connection)
+	projects := clients.projectDiscovery
+	ctx = pullProjectResolution(ctx, projects.Adapter, input.Selector)
 	workbooks := resourceworkbook.NewAdapterWithProjectResolver(workbookClient, projects)
 	lineage := resourcelineage.NewAdapter(metadataClient)
 	datasources := resourcedatasource.NewAdapter(datasourceClient)
@@ -564,7 +565,7 @@ func (s *pullService) Execute(ctx context.Context, input workbookops.PullInput) 
 type pullReader struct {
 	workbooks   *resourceworkbook.Adapter
 	datasources *resourcedatasource.Adapter
-	projects    *commandDiscoveryPaths
+	projects    *resourceproject.DiscoveryPaths
 	lineage     *resourcelineage.Adapter
 	downloads   *workspacecore.Downloads
 }

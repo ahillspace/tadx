@@ -41,6 +41,7 @@ func (c *remoteContentCommands) PullDatasource(ctx context.Context, input dataso
 	downloads := workspacecore.NewDownloads(input.Workspace)
 	defer downloads.Close()
 	reader := datasourcePullReader{datasources: connection.datasources, lineage: connection.lineage, downloads: downloads}
+	ctx = pullProjectResolution(ctx, connection.projects, input.Selector)
 	return datasourceops.Pull(ctx, reader, datasourceArtifactWriter{artifact.NewDatasourceManager(c.runtime.now)}, input)
 }
 

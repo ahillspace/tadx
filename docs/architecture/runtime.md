@@ -89,7 +89,7 @@ It does not own a shared mutable snapshot of remote inventory or successful muta
 | Authenticated session | Actual PAT, normalized server, and exact site through `CommandSessions`. | Cross-process locks and sign-in epochs constrain reuse. |
 | Resource clients | Session and transport through `clients`. | Clients share setup without sharing mutation-validation results. |
 | Workspace resolution | Selector and environment alias through `resolveWorkspace`. | This cache holds read-only setup resolution. |
-| Project hierarchy | One lazy snapshot per session and transport through `clients` for live project, workbook, datasource, and flow inspection. | Inspection shares selector validation and display paths across batch items. Pulls and recovery share display paths but validate selectors against fresh state. Each mutation validation phase loads its own hierarchy. |
+| Project hierarchy | One lazy snapshot per session and transport through `clients` for live project, workbook, datasource, and flow inspection. | Inspection shares selector validation and display paths across batch items. Each pull by project path uses one fresh hierarchy for validation and matching. Pulls by ID and recovery share display paths. Each mutation validation phase loads its own hierarchy. |
 
 [`runtimeDependencies.environment`](../../internal/app/app.go) chooses read or write resolution according to the operation.
 An explicit `--config` selects the configuration file for the command.

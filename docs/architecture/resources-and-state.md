@@ -54,7 +54,7 @@ Name and project selectors use exact matching, and ambiguous matches fail.
 [`project.Adapter`](../../internal/resources/project/adapter.go) owns canonical project paths, hierarchy cycles, and conflicting project records.
 Its `BeginProjectResolution` creates a lazy hierarchy snapshot for one validation phase.
 A new phase obtains fresh state before consequential revalidation.
-Workbook and datasource dependency acquisition share the command's immutable display hierarchy through [`pullReader`](../../internal/app/app.go).
+Workbook and datasource dependency acquisition share the pull's immutable project hierarchy through [`pullReader`](../../internal/app/app.go).
 Each dependency resolves its authoritative project LUID against that hierarchy without another inventory traversal.
 Project moves validate ancestry through parent LUIDs; display paths cannot establish parent relationships when names contain literal slashes.
 
