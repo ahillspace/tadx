@@ -260,6 +260,11 @@ func synchronousMismatch(receipt jobmonitor.Receipt, saved map[string]any) (jobm
 			actual.Name, _ = saved[kind+"_name"].(string)
 			actual.ProjectID, _ = saved["project_luid"].(string)
 		}
+		// Earlier inspections could copy the requested pair into an ID-only
+		// workbook result. That pair cannot prove a conflict at publication.
+		if receipt.Operation == "workbook.publish" && actual.Name == receipt.Name && actual.ProjectID == receipt.ProjectID {
+			return actual, false
+		}
 	}
 	// Datasource mismatches require a complete response. A workbook response
 	// with only an ID also produces a mismatch and still needs a lookup.

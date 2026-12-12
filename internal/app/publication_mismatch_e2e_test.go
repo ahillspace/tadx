@@ -137,6 +137,12 @@ func TestPublicationWorkerMismatchSurvivesInspection(t *testing.T) {
 }
 
 func TestPublicationInspectionRecoversOnlyIncompleteWorkbookInMixedBatch(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { checkMixedWorkbookRecovery(t, nil) })
+	t.Run("current", func(t *testing.T) { checkMixedWorkbookRecovery(t, &jobmonitor.ReturnedDestination{}) })
+}
+
+func checkMixedWorkbookRecovery(t *testing.T, returned *jobmonitor.ReturnedDestination) {
+	t.Helper()
 	fixture := newPublicationStatusFixture(t, publicationStatusFixtureOptions{})
 	runtime, _ := datasourceLifecycleRuntime(t, fixture.server)
 	runtime.operationDirectory = t.TempDir()
@@ -161,7 +167,7 @@ func TestPublicationInspectionRecoversOnlyIncompleteWorkbookInMixedBatch(t *test
 	// The older receipt has no returned fields. Its matching snapshot still
 	// has them. The other workbook returned only an ID and needs a fresh read.
 	conflict := save("wb-other", nil)
-	incomplete := save("wb-new", &jobmonitor.ReturnedDestination{})
+	incomplete := save("wb-new", returned)
 	snapshot := json.RawMessage(fmt.Sprintf(`{"status":"partial_failure","items":[
  {"status":"failed","result":{"status":"succeeded","workbook_luid":"wb-other","workbook_name":"Other","project_luid":"project-other","verification":"destination_mismatch","receipt_path":%q}},
  {"status":"pending","result":{"status":"succeeded","workbook_luid":"wb-new","verification":"destination_mismatch","receipt_path":%q}}]}`, conflict, incomplete))
@@ -174,19 +180,20 @@ func TestPublicationInspectionRecoversOnlyIncompleteWorkbookInMixedBatch(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
+	for i, want := range []string{"destination_mismatch", "confirmed", "confirmed"} {
+		fixture.mismatchedDestination.Store(i == 0)
 		result, err := runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
 		items := result.Operation.Items
 		if result.Operation.Status != "partial_failure" || len(items) != 2 ||
-			items[0].Verification != "confirmed" || items[0].Name != "Sales" ||
+			items[0].Verification != want || (want == "confirmed" && items[0].Name != "Sales") ||
 			items[1].Verification != "destination_mismatch" || items[1].Name != "Other" || items[1].Project != "project-other" {
-			t.Fatalf("mixed operation=%+v", result.Operation)
+			t.Fatalf("inspection %d, want %s for ID-only response, got %+v", i, want, items)
 		}
 	}
-	if fixture.destinationGets.Load() != 1 || fixture.publishes.Load() != 0 || fixture.jobGets.Load() != 0 {
+	if fixture.destinationGets.Load() != 2 || fixture.publishes.Load() != 0 || fixture.jobGets.Load() != 0 {
 		t.Fatalf("destination reads=%d publishes=%d job reads=%d", fixture.destinationGets.Load(), fixture.publishes.Load(), fixture.jobGets.Load())
 	}
 }

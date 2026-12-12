@@ -185,7 +185,7 @@ type publicationStatusFixture struct {
 	batch                 bool
 	cancelled             bool
 	jobDestination        bool
-	mismatchedDestination bool
+	mismatchedDestination atomic.Bool
 	indexVisible          atomic.Bool
 	jobGets               atomic.Int32
 	destinationGets       atomic.Int32
@@ -195,11 +195,11 @@ type publicationStatusFixture struct {
 func newPublicationStatusFixture(t *testing.T, options publicationStatusFixtureOptions) *publicationStatusFixture {
 	t.Helper()
 	fixture := &publicationStatusFixture{
-		batch:                 options.batch,
-		cancelled:             options.cancelled,
-		jobDestination:        options.jobDestination,
-		mismatchedDestination: options.mismatchedDestination,
+		batch:          options.batch,
+		cancelled:      options.cancelled,
+		jobDestination: options.jobDestination,
 	}
+	fixture.mismatchedDestination.Store(options.mismatchedDestination)
 	fixture.server = tableauFixtureServer(t, http.HandlerFunc(fixture.handle))
 	t.Cleanup(fixture.server.Close)
 	return fixture
@@ -213,7 +213,7 @@ func (f *publicationStatusFixture) handle(w http.ResponseWriter, r *http.Request
 	if f.batch {
 		jobID, workbookID, workbookName = "job-batch", "wb-batch", "Second"
 	}
-	if f.mismatchedDestination {
+	if f.mismatchedDestination.Load() {
 		workbookName, projectID = "Actual Sales", "project-other"
 	}
 
