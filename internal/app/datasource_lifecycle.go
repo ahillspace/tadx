@@ -21,7 +21,7 @@ func (c *remoteContentCommands) PullDatasource(ctx context.Context, input dataso
 	if err := datasourceops.ValidatePullInput(input); err != nil {
 		return datasourceops.PullOutput{}, err
 	}
-	workspace, err := resolvePullWorkspace(ctx, c.runtime, "datasource.pull", input.Environment, input.Workspace, "", "")
+	workspace, err := resolvePullWorkspace(ctx, c.runtime, "datasource.pull", input.Environment, input.Workspace, input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot)
 	if err != nil {
 		return datasourceops.PullOutput{}, err
 	}

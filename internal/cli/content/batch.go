@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path"
 
+	"github.com/ahillspace/tadx/actions/batchinput"
 	"github.com/ahillspace/tadx/internal/cli/clierr"
 	"github.com/ahillspace/tadx/internal/cli/progress"
 	"github.com/ahillspace/tadx/internal/contentbatch"
@@ -78,31 +79,59 @@ func publishActivityLabel(kind, artifact string, preview bool) string {
 	return "Publishing " + kind + " " + name
 }
 
-func validatePullIDs(ids []string, name, projectPath string) error {
-	if err := contentbatch.Validate(ids); err != nil {
-		return err
-	}
-	if name != "" || projectPath != "" {
-		return errors.New("--id cannot be combined with --name or --project")
-	}
-	return nil
+type pullBatchPreparer interface {
+	PrepareBatchPull(ctx context.Context, environment, workspace, luid, name, projectPath string) (batchinput.Target, error)
 }
 
-func batchPullArgs(operation string, ids *[]string, name, projectPath *string, set func(string, string, string)) cobra.PositionalArgs {
-	return func(command *cobra.Command, args []string) error {
-		if err := noContentArgs(operation)(command, args); err != nil {
-			return err
-		}
-		if len(*ids) > 0 {
-			if err := validatePullIDs(*ids, *name, *projectPath); err != nil {
-				return clierr.Usage(operation, err)
-			}
-			set((*ids)[0], "", "")
-			return nil
-		}
-		luid := ""
-		return selectorArgs(operation, &luid, name, projectPath, set)(command, args)
+type pullSelection struct {
+	ids               []string
+	name, projectPath string
+	target            batchinput.Target
+	err               error
+}
+
+func (p *pullSelection) bind(command *cobra.Command, args []string, resolver batchinput.Resolver, kind, environment, workspace string) error {
+	operation := kind + ".pull"
+	if err := noContentArgs(operation)(command, args); err != nil {
+		return err
 	}
+	var luid string
+	if len(p.ids) > 0 {
+		if err := contentbatch.Validate(p.ids); err != nil {
+			return clierr.Usage(operation, err)
+		}
+		if p.name != "" || p.projectPath != "" {
+			return clierr.Usage(operation, errors.New("--id cannot be combined with --name or --project"))
+		}
+		luid = p.ids[0]
+	} else if kind == "workbook" {
+		if p.name == "" {
+			return clierr.Usage(operation, errors.New("one of --id or --name is required"))
+		}
+	} else if p.name == "" || p.projectPath == "" {
+		return clierr.Usage(operation, errors.New("use --id or both --name and --project"))
+	}
+	ctx := command.Context()
+	if !batchinput.Active(ctx) {
+		return nil
+	}
+	preparer, ok := resolver.(pullBatchPreparer)
+	if !ok {
+		return errors.New("authoritative content pull batch preparation is not configured")
+	}
+	p.target, p.err = preparer.PrepareBatchPull(ctx, environment, workspace, luid, p.name, p.projectPath)
+	// Failed lookups cannot write. Keep the failure on this row, without
+	// retrying the unresolved selector during parallel execution.
+	if p.err == nil {
+		batchinput.Record(ctx, p.target)
+		// Datasource pulls recheck the named list row against detail before
+		// downloading. They verify the prepared ID during that resolution.
+		if kind != "datasource" {
+			p.ids = []string{p.target.ResourceID}
+			p.name, p.projectPath = "", ""
+		}
+	}
+	return nil
 }
 
 func validateArtifactSelection(paths []string, kind, name string) error {

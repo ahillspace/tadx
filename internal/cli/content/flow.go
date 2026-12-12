@@ -90,21 +90,25 @@ func newFlowInspect(deps Dependencies) *cobra.Command {
 
 func newFlowPull(deps Dependencies) *cobra.Command {
 	var input flowops.PullInput
-	var ids []string
-	var name, projectPath string
-	command := &cobra.Command{Use: "pull", Short: "Pull unchanged native flow artifacts in parallel.", Annotations: map[string]string{"tadx.capability": "flow.pull"}, Args: batchPullArgs("flow.pull", &ids, &name, &projectPath, input.SetSelector), RunE: func(command *cobra.Command, _ []string) error {
-		return runContentSelection(command.Context(), "flow.pull", ids, deps.Renderer, func(ctx context.Context, id string) (flowops.PullOutput, error) {
-			item := input
-			if id != "" {
-				item.SetSelector(id, "", "")
+	var selection pullSelection
+	command := &cobra.Command{Use: "pull", Short: "Pull unchanged native flow artifacts in parallel.", Annotations: map[string]string{"tadx.capability": "flow.pull"}, Args: func(command *cobra.Command, args []string) error {
+		return selection.bind(command, args, deps.BatchTargets, "flow", input.Environment, input.Workspace)
+	},
+		RunE: func(command *cobra.Command, _ []string) error {
+			if selection.err != nil {
+				return selection.err
 			}
-			return deps.FlowPuller.PullFlow(ctx, item)
-		})
-	}}
+			input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot = selection.target.WorkspaceID, selection.target.WorkspaceRoot
+			return runContentSelection(command.Context(), "flow.pull", selection.ids, deps.Renderer, func(ctx context.Context, id string) (flowops.PullOutput, error) {
+				item := input
+				item.SetSelector(id, selection.name, selection.projectPath)
+				return deps.FlowPuller.PullFlow(ctx, item)
+			})
+		}}
 	command.Flags().StringVar(&input.Environment, "environment", "", "exact environment alias; defaults to the configured read environment")
-	command.Flags().StringArrayVar(&ids, "id", nil, "authoritative flow LUID; repeat for up to 100 items, processed in parallel")
-	command.Flags().StringVar(&name, "name", "", "exact flow name")
-	command.Flags().StringVar(&projectPath, "project", "", "exact slash-delimited project path")
+	command.Flags().StringArrayVar(&selection.ids, "id", nil, "authoritative flow LUID; repeat for up to 100 items, processed in parallel")
+	command.Flags().StringVar(&selection.name, "name", "", "exact flow name")
+	command.Flags().StringVar(&selection.projectPath, "project", "", "exact slash-delimited project path")
 	command.Flags().StringVar(&input.Workspace, "workspace", "", "logical workspace name; uses deterministic defaults when omitted")
 	command.Flags().BoolVar(&input.Overwrite, "overwrite", false, "replace a dirty local flow artifact")
 	command.Flags().BoolVar(&input.Preview, "preview", false, "resolve acquisition scope and local conflicts without writing artifacts")

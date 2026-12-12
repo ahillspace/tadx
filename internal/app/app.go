@@ -526,7 +526,7 @@ func (s *pullService) Execute(ctx context.Context, input workbookops.PullInput) 
 	if err := workbookops.ValidatePullInput(input); err != nil {
 		return workbookops.PullOutput{}, err
 	}
-	resolvedWorkspace, err := resolvePullWorkspace(ctx, s.runtime, "workbook.pull", input.Environment, input.Workspace, "", "")
+	resolvedWorkspace, err := resolvePullWorkspace(ctx, s.runtime, "workbook.pull", input.Environment, input.Workspace, input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot)
 	if err != nil {
 		return workbookops.PullOutput{}, err
 	}

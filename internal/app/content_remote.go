@@ -403,7 +403,7 @@ func (c *remoteContentCommands) PullFlow(ctx context.Context, input flowops.Pull
 	if err := flowops.ValidatePullInput(input); err != nil {
 		return flowops.PullOutput{}, err
 	}
-	workspace, err := resolvePullWorkspace(ctx, c.runtime, "flow.pull", input.Environment, input.Workspace, "", "")
+	workspace, err := resolvePullWorkspace(ctx, c.runtime, "flow.pull", input.Environment, input.Workspace, input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot)
 	if err != nil {
 		return flowops.PullOutput{}, err
 	}

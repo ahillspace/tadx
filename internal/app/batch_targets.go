@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
 	workspaceaction "github.com/ahillspace/tadx/actions/workspace"
@@ -78,6 +79,24 @@ func (r batchTargetResolver) ResolveBatchArtifact(ctx context.Context, input wor
 	return workspaceIdentity(workspace), target, nil
 }
 
+// PrepareBatchPull pins the destination workspace and the exact source ID.
+// Explicit LUIDs need no remote lookup until the action reads the source.
+func (r batchTargetResolver) PrepareBatchPull(ctx context.Context, environment, workspace, luid, name, projectPath string) (batchinput.Target, error) {
+	if err := batchinput.Authorize(ctx, r, environment); err != nil {
+		return batchinput.Target{}, err
+	}
+	destination, err := resolvePullWorkspace(ctx, r.runtime, batchinput.Operation(ctx), environment, workspace, "", "")
+	if err != nil {
+		return batchinput.Target{}, err
+	}
+	kind := strings.TrimSuffix(batchinput.Operation(ctx), ".pull")
+	selector := identity.Selector{LUID: identity.LUID(luid), Name: name, ProjectPath: projectPath}
+	if err := batchinput.Reference(ctx, r, environment, kind, &selector); err != nil {
+		return batchinput.Target{}, err
+	}
+	return batchinput.Target{WorkspaceID: destination.ID, WorkspaceRoot: destination.Root, ResourceKind: kind, ResourceID: string(selector.LUID)}, nil
+}
+
 func (r batchTargetResolver) ResolveBatchResource(ctx context.Context, environment, kind string, selector identity.Selector) (identity.LUID, error) {
 	if err := batchinput.Authorize(ctx, r, environment); err != nil {
 		return "", err
@@ -90,7 +109,9 @@ func (r batchTargetResolver) ResolveBatchResource(ctx context.Context, environme
 		user, err := connection.adapter.ResolveUser(ctx, resourceadmin.UserSelector{LUID: string(selector.LUID), Username: selector.Name})
 		return identity.LUID(user.LUID), batchPreparationError(ctx, environment, connection.environment.SiteContentURL, err)
 	}
-	connection, err := newRemoteContentCommands(r.runtime).connect(ctx, environment, true)
+	// Pulls honor the configured read environment. Mutations require an explicit alias.
+	explicit := batchinput.Operation(ctx) != kind+".pull"
+	connection, err := newRemoteContentCommands(r.runtime).connect(ctx, environment, explicit)
 	if err != nil {
 		return "", remoteSetupError(batchinput.Operation(ctx), environment, "", connection.environment, err)
 	}

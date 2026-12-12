@@ -217,3 +217,60 @@ func requirePullIdentityArtifacts(t *testing.T, root, kind string, count int) []
 	}
 	return paths
 }
+
+func TestContentPullBatchRejectsAliasedDestinations(t *testing.T) {
+	for _, tc := range []struct{ kind, items string }{
+		{"workbook", `[{"id":"wb-1","include-extract":true},{"name":"Shared Workbook","project":"Operations","include-extract":false}]`},
+		{"flow", `[{"name":"Shared Flow","project":"Operations"},{"id":"flow-1"}]`},
+		{"datasource", `[{"id":"ds-1"},{"name":"Shared Datasource","project":"Operations"}]`},
+		{"workbook", `[{"id":"wb-1","workspace":"work"},{"id":"wb-1","workspace":"WORK"}]`},
+		{"workbook", `[{"id":"wb-1","workspace":"work"},{"id":"wb-1"}]`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			fixture := projectSelectorFixture(t)
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/3.29/sites/site-1/workbooks/wb-1":
+					fmt.Fprint(w, `<tsResponse><workbook id="wb-1" name="Shared Workbook"><project id="project-1" name="Operations"/></workbook></tsResponse>`)
+				case "/api/3.29/sites/site-1/workbooks/wb-1/content":
+					w.Header().Set("Content-Disposition", `attachment; filename="Shared.twb"`)
+					fmt.Fprintf(w, `<workbook extract="%s"/>`, r.URL.Query().Get("includeExtract"))
+				default:
+					fixture(w, r)
+				}
+			}))
+			defer server.Close()
+			options := diagnosticOptions(t, server)
+			root := createNamedWorkspace(t, options.ConfigPath, "work")
+			runGroupOneCLI(t, options, "workspace", "set-default", "work")
+			var out bytes.Buffer
+			code := app.Run(t.Context(), []string{"content", tc.kind, "pull", "--environment", "test", "--batch-file", writePullIdentityBatch(t, tc.items), "--json"}, &out, options)
+			if code == 0 || !strings.Contains(out.String(), "batch item 2 duplicates batch item 1") {
+				t.Fatalf("code=%d output=%s", code, out.String())
+			}
+			requirePullIdentityArtifacts(t, root, tc.kind, 0)
+		})
+	}
+}
+
+func TestContentPullBatchKeepsIndependentRows(t *testing.T) {
+	server, _ := newGroupOneTableauServer(t)
+	defer server.Close()
+	options := diagnosticOptions(t, server)
+	first := createNamedWorkspace(t, options.ConfigPath, "first")
+	second := createNamedWorkspace(t, options.ConfigPath, "second")
+	items := `[{"name":"Daily Copy","project":"Department/Operations","workspace":"first"},{"id":"flow-1","workspace":"first"},{"name":"Daily Prep","project":"Department/Operations","workspace":"second"},{"id":"flow-1","workspace":"missing"}]`
+	code, doc := resultContractJSON(t, []string{"content", "flow", "pull", "--batch-file", writePullIdentityBatch(t, items)}, options)
+	rows, _ := doc["items"].([]any)
+	if code != 1 || len(rows) != 4 {
+		t.Fatalf("code=%d doc=%v", code, doc)
+	}
+	for i, want := range []string{"failed", "succeeded", "succeeded", "failed"} {
+		if contractObject(t, rows[i])["status"] != want {
+			t.Fatalf("row %d doc=%v", i+1, doc)
+		}
+	}
+	for _, root := range []string{first, second} {
+		requirePullIdentityArtifacts(t, root, "flow", 1)
+	}
+}

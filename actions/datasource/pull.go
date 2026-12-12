@@ -38,6 +38,9 @@ func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input P
 	if err != nil {
 		return PullOutput{}, pullOperationError("datasource.pull.resolve", "Datasource resolution failed.", "Review the exact datasource selector, then retry.", input, "", err)
 	}
+	if input.ExpectedLUID != "" && input.ExpectedLUID != item.LUID {
+		return PullOutput{}, pullOperationError("datasource.pull.target_changed", "The datasource changed after batch preparation.", "Review the current datasource and prepare a new batch.", input, input.ExpectedLUID, nil)
+	}
 	if input.Preview {
 		previewer, ok := writer.(interface {
 			PreviewDatasource(context.Context, PullInput, Record) (value.AcquisitionPlan, error)

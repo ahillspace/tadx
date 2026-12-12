@@ -14,7 +14,8 @@ const (
 
 // PullInput selects one remote workbook and explicit existing workspace.
 type PullInput struct {
-	Preview bool
+	ExpectedWorkspaceID, ExpectedWorkspaceRoot string
+	Preview                                    bool
 	// WorkspaceName is the resolved logical workspace alias used in follow-up commands.
 	WorkspaceName  string
 	Environment    string

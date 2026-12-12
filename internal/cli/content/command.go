@@ -167,40 +167,34 @@ func newPull(deps Dependencies) *cobra.Command {
 		short = "Pull workbook artifacts in parallel."
 	}
 	var input workbookops.PullInput
-	var ids []string
+	var selection pullSelection
 	var includeExtract bool
 	command := &cobra.Command{
 		Use: use, Short: short, Annotations: map[string]string{"tadx.capability": "workbook.pull"},
 		Args: func(command *cobra.Command, args []string) error {
-			if err := cobra.NoArgs(command, args); err != nil {
-				return clierr.Usage("workbook.pull", err)
-			}
-			if len(ids) > 0 {
-				if err := validatePullIDs(ids, input.Name, input.ProjectPath); err != nil {
-					return clierr.Usage("workbook.pull", err)
-				}
-			} else if input.Name == "" {
-				return clierr.Usage("workbook.pull", errors.New("one of --id or --name is required"))
+			return selection.bind(command, args, deps.BatchTargets, "workbook", input.Environment, input.Workspace)
+		},
+		RunE: func(command *cobra.Command, _ []string) error {
+			if selection.err != nil {
+				return selection.err
 			}
 			if command.Flags().Changed("include-extract") {
 				value := includeExtract
 				input.IncludeExtract = &value
 			}
-			return nil
-		},
-		RunE: func(command *cobra.Command, _ []string) error {
-			return runContentSelection(command.Context(), "workbook.pull", ids, deps.Renderer, func(ctx context.Context, id string) (workbookops.PullOutput, error) {
+			input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot = selection.target.WorkspaceID, selection.target.WorkspaceRoot
+			return runContentSelection(command.Context(), "workbook.pull", selection.ids, deps.Renderer, func(ctx context.Context, id string) (workbookops.PullOutput, error) {
 				item := input
-				item.LUID = id
+				item.LUID, item.Name, item.ProjectPath = id, selection.name, selection.projectPath
 				return deps.Puller.Execute(ctx, item)
 			})
 		},
 	}
 	command.Flags().StringVar(&input.Environment, "environment", "", "exact environment alias; defaults to configured read environment")
 	command.Flags().StringVar(&input.Workspace, "workspace", "", "logical workspace name; uses deterministic defaults when omitted")
-	command.Flags().StringArrayVar(&ids, "id", nil, "authoritative workbook LUID; repeat for up to 100 items, processed in parallel")
-	command.Flags().StringVar(&input.Name, "name", "", "exact workbook name")
-	command.Flags().StringVar(&input.ProjectPath, "project", "", "exact slash-delimited project path")
+	command.Flags().StringArrayVar(&selection.ids, "id", nil, "authoritative workbook LUID; repeat for up to 100 items, processed in parallel")
+	command.Flags().StringVar(&selection.name, "name", "", "exact workbook name")
+	command.Flags().StringVar(&selection.projectPath, "project", "", "exact slash-delimited project path")
 	command.Flags().BoolVar(&includeExtract, "include-extract", true, "include workbook extracts")
 	command.Flags().BoolVar(&input.IncludePDS, "include-pds", false, "acquire direct published datasource dependencies as sibling artifacts without recursion")
 	command.Flags().BoolVar(&input.Overwrite, "overwrite", false, "replace a dirty local artifact")
