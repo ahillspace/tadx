@@ -256,6 +256,20 @@ test('mixed CLI startup uncertainty keeps earlier receipts and never submits lat
   assert.match(h.operations.entries[0]?.summary ?? '', /outcome is unknown/);
 });
 
+test('upload inspection keeps the operation failure and the confirmed write receipt', async () => {
+  const document = { operation_id: 'op-1', operation: 'datasource.publish', status: 'failed',
+    error: { summary: 'Destination mismatch.', outcome: 'confirmed' },
+    output: { plan: { mode: 'create' }, result: { status: 'succeeded', verification: 'destination_mismatch' } } };
+  const client = new TadxClient('tadx', { runner: async () => ({ stdout: JSON.stringify(document), stderr: '', exitCode: 0 }) });
+  const h = harness({ inspectOperation: id => client.inspectOperation(id) });
+  await h.operations.upload(upload, 'Department/Ops');
+  const entry = h.operations.entries[0]!;
+  assert.equal(await h.operations.inspect(entry.key), 'failed');
+  assert.equal(entry.state, 'failed');
+  assert.equal(h.displayed.at(-1)?.state, 'failed');
+  assert.deepEqual(entry.result, document);
+});
+
 test('failed status inspection preserves the prior receipt, identity, and state', async () => {
   let inspected: string | undefined;
   const h = harness({ inspectOperation: async operationId => {

@@ -328,7 +328,7 @@ export function operationState(result: OperationResult): ActivityEntry['state'] 
 function operationStatus(result: OperationResult): string {
   const source = object(result.output) ? result.output : result;
   const nested = object(source.plan) && object(source.result) ? source.result : undefined;
-  return String(source.status ?? nested?.status ?? source.state ?? '').toLowerCase();
+  return String(result.status ?? source.status ?? nested?.status ?? source.state ?? '').toLowerCase();
 }
 /** Project the public batch items in their original order; keep the complete receipt alongside them. */
 export function operationItems(result: OperationResult): PanelOperation['items'] {
