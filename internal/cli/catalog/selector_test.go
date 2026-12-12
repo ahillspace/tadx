@@ -13,32 +13,36 @@ import (
 	"github.com/ahillspace/tadx/internal/errs"
 )
 
-type listRecorder struct {
+type selectorRecorder struct {
 	mu    sync.Mutex
 	calls []any
 }
 
-func (r *listRecorder) record(in any) {
+func (r *selectorRecorder) record(in any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, in)
 }
-func (*listRecorder) IsRemoteMutation(string) bool { return false }
-func (r *listRecorder) Render(any) error           { return nil }
-func (r *listRecorder) ListCatalogDatabases(_ context.Context, in read.DatabaseListInput) (read.DatabaseListOutput, error) {
+func (*selectorRecorder) IsRemoteMutation(string) bool { return false }
+func (r *selectorRecorder) Render(any) error           { return nil }
+func (r *selectorRecorder) ListCatalogDatabases(_ context.Context, in read.DatabaseListInput) (read.DatabaseListOutput, error) {
 	r.record(in)
 	return read.DatabaseListOutput{}, nil
 }
-func (r *listRecorder) ListCatalogTables(_ context.Context, in read.TableListInput) (read.TableListOutput, error) {
+func (r *selectorRecorder) ListCatalogTables(_ context.Context, in read.TableListInput) (read.TableListOutput, error) {
 	r.record(in)
 	return read.TableListOutput{}, nil
 }
-func (r *listRecorder) ListCatalogColumns(_ context.Context, in read.ColumnListInput) (read.ColumnListOutput, error) {
+func (r *selectorRecorder) ListCatalogColumns(_ context.Context, in read.ColumnListInput) (read.ColumnListOutput, error) {
 	r.record(in)
 	return read.ColumnListOutput{}, nil
 }
+func (r *selectorRecorder) InspectCatalogColumn(_ context.Context, in read.ColumnInspectInput) (read.ColumnInspectOutput, error) {
+	r.record(in)
+	return read.ColumnInspectOutput{}, nil
+}
 
-func TestCatalogListExactSelectors(t *testing.T) {
+func TestCatalogExactSelectors(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		want any
@@ -49,6 +53,10 @@ func TestCatalogListExactSelectors(t *testing.T) {
 		{[]string{"table", "list", "--database-id=db", "--name=Order History"}, read.TableListInput{DatabaseID: "db", Name: "Order History"}},
 		{[]string{"column", "list", "--table-id=t"}, read.ColumnListInput{TableID: "t"}},
 		{[]string{"column", "list", "--table-id=t", "--name=Order ID"}, read.ColumnListInput{TableID: "t", Name: "Order ID"}},
+		{[]string{"column", "inspect", "--metadata-id=m"}, read.ColumnInspectInput{MetadataID: "m"}},
+		{[]string{"column", "inspect", "--id=c", "--table-id=t"}, read.ColumnInspectInput{ID: "c", TableID: "t"}},
+		{[]string{"column", "inspect", "--metadata-id=m", "--table-id="}, nil},
+		{[]string{"column", "inspect", "--metadata-id=m", "--metadata-id=n", "--table-id="}, nil},
 		{[]string{"database", "list", "--name="}, nil},
 		{[]string{"database", "list", "--name= padded"}, nil},
 		{[]string{"table", "list", "--name="}, nil},
@@ -58,9 +66,9 @@ func TestCatalogListExactSelectors(t *testing.T) {
 		{[]string{"column", "list", "--table-id=t", "--name=padded "}, nil},
 		{[]string{"column", "list", "--table-id=a", "--table-id=b", "--name="}, nil},
 	} {
-		r := &listRecorder{}
+		r := &selectorRecorder{}
 		cmd := cli.NewRoot(cli.Dependencies{
-			Catalog:        &catalog.Dependencies{DatabaseLister: r, TableLister: r, ColumnLister: r},
+			Catalog:        &catalog.Dependencies{DatabaseLister: r, TableLister: r, ColumnLister: r, ColumnInspector: r},
 			Renderer:       r,
 			MutationPolicy: r,
 			BatchOptions:   capability.BatchOptions(),

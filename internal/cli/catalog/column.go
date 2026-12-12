@@ -35,7 +35,7 @@ func newColumnList(d Dependencies) *cobra.Command {
 }
 func newColumnInspect(d Dependencies) *cobra.Command {
 	var in catalogread.ColumnInspectInput
-	c := &cobra.Command{Use: "inspect", Short: "Inspect one exact upstream column; --full expands fetched metadata.", Annotations: map[string]string{"tadx.capability": "catalog.column.inspect"}, Args: noArgs("catalog.column.inspect", func() error { return catalogread.ValidateColumnInspectInput(in) }), RunE: func(c *cobra.Command, _ []string) error {
+	c := &cobra.Command{Use: "inspect", Short: "Inspect one exact upstream column; --full expands fetched metadata.", Annotations: map[string]string{"tadx.capability": "catalog.column.inspect"}, Args: noArgs("catalog.column.inspect", func() error { return catalogread.ValidateColumnInspectInput(in) }, "table-id"), RunE: func(c *cobra.Command, _ []string) error {
 		if d.ColumnInspector == nil {
 			return missing("catalog.column.inspect")
 		}
