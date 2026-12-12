@@ -148,6 +148,36 @@ func TestPublishRetainsConfirmedIdentitiesOnPartialFailure(t *testing.T) {
 	}
 }
 
+func TestPublishRejectsContradictoryFiltersBeforeDestinationAccess(t *testing.T) {
+	const filters = `"filters":[{"field":"Region","operator":"OPERATOR_EQUAL","categorical_values":[{"string_value":"West"}],"values":["East"]}]`
+	for _, target := range []string{"definition", "basic_specification", "threshold_basic_specification", "later metric"} {
+		t.Run(target, func(t *testing.T) {
+			d := &publishDependencies{bundle: publishBundleFixture()}
+			switch target {
+			case "definition":
+				d.bundle.Configuration = json.RawMessage(strings.Replace(string(d.bundle.Configuration), `"filters":[]`, filters, 1))
+			case "basic_specification", "threshold_basic_specification":
+				goals := `,"datasource_goals":[{"` + target + `":{` + filters + `}}]}`
+				d.bundle.Configuration = json.RawMessage(strings.TrimSuffix(string(d.bundle.Configuration), "}") + goals)
+			case "later metric":
+				metric := d.bundle.Metrics[0]
+				metric.LUID = "metric-2"
+				metric.Specification = json.RawMessage(strings.Replace(string(metric.Specification), `"filters":[]`, filters, 1))
+				d.bundle.Metrics = append(d.bundle.Metrics, metric)
+			}
+			input := publishInputFixture()
+			for _, preview := range []bool{true, false} {
+				input.Preview = preview
+				_, err := publish(context.Background(), d, input)
+				failure, ok := errors.AsType[*errs.Error](err)
+				if !ok || failure.Phase != errs.PhaseValidation || failure.Outcome != errs.OutcomeNotAttempted || len(d.events) != 0 {
+					t.Fatalf("preview=%t err=%v events=%v", input.Preview, err, d.events)
+				}
+			}
+		})
+	}
+}
+
 func TestPublishRevalidatesBeforeWriting(t *testing.T) {
 	d := &publishDependencies{bundle: publishBundleFixture()}
 	input := publishInputFixture()
