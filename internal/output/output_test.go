@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"reflect"
 	"strings"
@@ -308,5 +309,20 @@ func TestRenderJSONEscapesDisplayControls(t *testing.T) {
 	}
 	if !reflect.DeepEqual(decoded, value) {
 		t.Fatalf("decoded = %q, want %q", decoded, value)
+	}
+}
+
+func BenchmarkRenderFullJSONInventory(b *testing.B) {
+	rows := make([]map[string]string, 1000)
+	for i := range rows {
+		rows[i] = map[string]string{
+			"id": "123", "name": "Sales", "project": "Finance", "owner": "Analyst", "type": "workbook",
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := output.RenderWithOptions(io.Discard, rows, output.Options{JSON: true, Full: true}); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

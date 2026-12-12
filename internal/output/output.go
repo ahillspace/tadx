@@ -118,8 +118,9 @@ func RenderWithOptions(writer io.Writer, value any, options Options) error {
 		}
 		normalized = mergeMetadata(normalized, metadata.(map[string]any))
 	}
-	redactor := newRedactor(options.Secrets)
-	normalized = transform(normalized, redactor, limit, options.Full)
+	if !options.Full || len(options.Secrets) > 0 {
+		normalized = transform(normalized, newRedactor(options.Secrets), limit, options.Full)
+	}
 	var encoded []byte
 	if options.JSON {
 		encoded, err = json.Marshal(normalized)
