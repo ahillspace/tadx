@@ -194,7 +194,7 @@ func TestWorkbookCancellationStopsPublishedEnrichment(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	requests := 0
-	err := c.workbookPublishedDescriptions(ctx, &out, &requests, true)
+	err := c.workbookPublishedDetails(ctx, &out, &requests, workbookInspection)
 	if !errors.Is(err, context.Canceled) || requests != 1 || len(out.Datasources) != 3 || len(out.Datasources[2].Warnings) != 0 {
 		t.Fatalf("requests=%d, datasources=%+v, err=%v", requests, out.Datasources, err)
 	}
@@ -592,5 +592,26 @@ func TestWorkbookInspectCountsFieldIdentitiesAndReadsDatasourceRelationships(t *
 	local, published := got.Datasources[0], got.Datasources[1]
 	if len(local.Flows) != 1 || len(local.Sheets) != 1 || published.Description == nil || *published.Description != "Meaning" || !published.TagsObserved || len(published.Tags) != 1 || published.Tags[0] != "Tag" {
 		t.Fatalf("missing datasource details: %+v", got.Datasources)
+	}
+}
+
+func TestWorkbookTagsPreservesCompletedParentsAtRequestLimit(t *testing.T) {
+	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, variables := workbookGraphRequest(t, r)
+		if variables["parent"] != "ds-1" {
+			t.Errorf("request beyond remaining budget: %v", variables)
+		}
+		fmt.Fprint(w, `{"data":{"parents":{"nodes":[{"id":"parent-1","luid":"ds-1","name":"First","tagsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}]}}}`)
+	})
+	out := value.MetadataWorkbookDatasources{Datasources: []value.MetadataWorkbookDatasource{
+		{Parents: []value.MetadataIdentity{
+			{MetadataID: "parent-1", LUID: "ds-1", Name: "First"},
+			{MetadataID: "parent-2", LUID: "ds-2", Name: "Second"},
+		}},
+	}}
+	requests := 399
+	err := c.workbookPublishedDetails(t.Context(), &out, &requests, workbookTags)
+	if _, ok := errors.AsType[*ConstraintError](err); !ok || requests != 400 || out.Complete || len(out.Datasources) != 3 || !out.Datasources[1].Complete || out.Datasources[2].TagsObserved {
+		t.Fatalf("requests=%d, datasources=%+v, err=%v", requests, out.Datasources, err)
 	}
 }

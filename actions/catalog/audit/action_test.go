@@ -21,6 +21,10 @@ type workbookReader struct {
 	err    error
 }
 
+func (r *workbookReader) WorkbookTags(context.Context, string) (value.MetadataWorkbookDatasources, error) {
+	return r.result, r.err
+}
+
 func (r *workbookReader) WorkbookFieldDescriptions(context.Context, string) (value.MetadataWorkbookDatasources, error) {
 	return r.result, r.err
 }

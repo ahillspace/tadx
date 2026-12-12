@@ -187,7 +187,9 @@ func Execute(ctx context.Context, reader Reader, in Input) (Output, error) {
 	var err error
 	switch in.Type {
 	case "workbook":
+		descriptions := slices.Contains(checks, "descriptions")
 		workbooks, ok := reader.(interface {
+			WorkbookTags(context.Context, string) (value.MetadataWorkbookDatasources, error)
 			WorkbookFieldDescriptions(context.Context, string) (value.MetadataWorkbookDatasources, error)
 		})
 		if !ok {
@@ -195,7 +197,11 @@ func Execute(ctx context.Context, reader Reader, in Input) (Output, error) {
 			return out, failure(in, errors.New("workbook metadata reader is not configured"))
 		}
 		var v value.MetadataWorkbookDatasources
-		v, err = workbooks.WorkbookFieldDescriptions(ctx, in.ID)
+		if descriptions {
+			v, err = workbooks.WorkbookFieldDescriptions(ctx, in.ID)
+		} else {
+			v, err = workbooks.WorkbookTags(ctx, in.ID)
+		}
 		if v.Identity.LUID != in.ID || v.Identity.MetadataID == "" {
 			if err == nil {
 				err = errors.New("audited workbook identity mismatch")
@@ -244,7 +250,7 @@ func Execute(ctx context.Context, reader Reader, in Input) (Output, error) {
 				id.Type = "datasource"
 				record(id, "", ds.Description, ds.Tags, ds.TagsObserved, nil, false, false)
 			}
-			if slices.Contains(checks, "descriptions") {
+			if descriptions {
 				for _, field := range ds.Fields {
 					needed++
 					if field.MetadataID == "" {
