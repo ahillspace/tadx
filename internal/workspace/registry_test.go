@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -223,5 +224,64 @@ func TestLegacyUpgradeRefusesToOverwriteChangedManifest(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, changed) {
 		t.Fatalf("changed manifest = %q, %v", got, err)
+	}
+}
+
+func TestRegistryCancellationDuringLockWait(t *testing.T) {
+	for _, operation := range []string{"register", "set-default", "unregister", "clone"} {
+		t.Run(operation, func(t *testing.T) {
+			m, path := installedTestManager(t)
+			if _, err := m.Create(t.Context(), "first", t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			second, err := m.Create(t.Context(), "second", t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if operation == "register" {
+				if _, err := m.Unregister(t.Context(), "second", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// Deliver cancellation as the locked transaction hands off to the manager.
+			m.update = func(path string, create bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
+				return config.Update(path, create, func(cfg config.Config) (config.Config, error) {
+					cancel()
+					return mutate(cfg)
+				})
+			}
+			m.updateWithPostSave = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+				return config.UpdateWithPostSave(path, create, func(cfg config.Config) (config.Config, func() error, error) {
+					cancel()
+					return mutate(cfg)
+				})
+			}
+			switch operation {
+			case "register":
+				_, err = m.Register(ctx, "second", second.Root)
+			case "set-default":
+				_, err = m.SetDefault(ctx, "second")
+			case "unregister":
+				_, err = m.Unregister(ctx, "second", nil)
+			case "clone":
+				parent := t.TempDir()
+				_, err = m.Clone(ctx, CloneRequest{Source: "first", Name: "copy", Root: filepath.Join(parent, "copy"), Reconcile: fixtureInternalReconcile})
+				if entries, readErr := os.ReadDir(parent); readErr != nil || len(entries) != 0 {
+					t.Errorf("clone left files %v, %v", entries, readErr)
+				}
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("expected cancellation, got %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before) {
+				t.Errorf("configuration changed after cancellation, read error %v", err)
+			}
+		})
 	}
 }
