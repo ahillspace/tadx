@@ -169,7 +169,8 @@ func (s Store) save(ctx context.Context, r *Receipt) (string, error) {
 	}
 	defer guard.Release()
 	if previous, readErr := readReceipt(path); readErr == nil {
-		terminalConflict := previous.Observation.Terminal() && r.Observation.Terminal() && previous.Observation.Status != r.Observation.Status
+		previousTerminal, incomingTerminal := previous.Observation.Terminal(), r.Observation.Terminal()
+		terminalConflict := previousTerminal && incomingTerminal && previous.Observation.Status != r.Observation.Status
 		// The path identifies the remote job across aliases. Replacing its owner
 		// would also leave the original pool pointing at a different credential.
 		if r.Observation.ID != "" && (previous.Environment != r.Environment || previous.CoordinationKey != r.CoordinationKey) {
@@ -182,7 +183,12 @@ func (s Store) save(ctx context.Context, r *Receipt) (string, error) {
 		if terminalConflict {
 			return path, ErrTerminalConflict
 		}
-		if (previous.Observation.Terminal() && !r.Observation.Terminal()) || previous.Observation.CheckedAt.After(r.Observation.CheckedAt) {
+		// A local clock correction cannot undo a terminal observation.
+		keepPrevious := previousTerminal
+		if previousTerminal == incomingTerminal {
+			keepPrevious = previous.Observation.CheckedAt.After(r.Observation.CheckedAt)
+		}
+		if keepPrevious {
 			r.Observation = previous.Observation
 			r.NextCheck, r.ReadFailures, r.LastReadError = previous.NextCheck, previous.ReadFailures, previous.LastReadError
 		} else {

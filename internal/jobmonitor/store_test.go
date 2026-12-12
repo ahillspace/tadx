@@ -31,6 +31,9 @@ func TestCancellationAfterObservationRetainsConfirmedResult(t *testing.T) {
 	now := time.Now().UTC()
 	store := Store{Directory: t.TempDir()}
 	accepted := receipt("observed-job", now)
+	// The local clock moved back after the running observation.
+	accepted.Observation.Status = "running"
+	accepted.Observation.CheckedAt = now.Add(10 * time.Second)
 	if _, err := store.Register(t.Context(), accepted); err != nil {
 		t.Fatal(err)
 	}
@@ -41,19 +44,20 @@ func TestCancellationAfterObservationRetainsConfirmedResult(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	confirmed := value.JobStatus{ID: accepted.Observation.ID, Type: accepted.Observation.Type, Status: "succeeded", CheckedAt: now, RequestID: "req-terminal"}
 	monitor := Monitor{Store: store, Observe: func(context.Context, []Receipt) []CheckResult {
 		cancel()
 		return []CheckResult{
-			{Status: value.JobStatus{ID: accepted.Observation.ID, Type: accepted.Observation.Type, Status: "succeeded", CheckedAt: now}},
+			{Status: confirmed},
 			{Err: errors.Join(ctx.Err())},
 		}
 	}}
 	got, err := monitor.Wait(ctx, accepted)
-	if err != nil || got.Observation.Status != "succeeded" {
+	if err != nil || got.Observation != confirmed {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
 	saved, err := store.Read(accepted)
-	if err != nil || saved.Observation.Status != "succeeded" {
+	if err != nil || saved.Observation != confirmed {
 		t.Fatalf("saved=%+v err=%v", saved, err)
 	}
 	if unread, err := store.Read(peer); err != nil || unread != peer {
