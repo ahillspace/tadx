@@ -495,7 +495,13 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 	if len(items) == 0 || len(items) != len(record.ReceiptPaths) {
 		return nil, nil
 	}
-	failed := record.Phase == operationrun.PhaseFailed || publicationHasFailure(record.FullResult) || publicationHasFailure(record.CompactResult)
+	// When neither final projection fit, the last progress update is the
+	// only evidence of batch items without a receipt.
+	compactSource := record.CompactResult
+	if len(compactSource) == 0 && len(record.FullResult) == 0 {
+		compactSource = record.LiveResults
+	}
+	failed := record.Phase == operationrun.PhaseFailed || publicationHasFailure(record.FullResult) || publicationHasFailure(compactSource)
 	pending := false
 	for _, item := range items {
 		switch item.Status {
@@ -511,15 +517,16 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 		phase, status = operationrun.PhaseFailed, "failed"
 	}
 	full := mergePublicationResult(record.FullResult, items, status, record.Operation)
-	if pending || publicationHasPending(full) {
+	compact := mergePublicationResult(compactSource, items, status, record.Operation)
+	if pending || publicationHasPending(full) || publicationHasPending(compact) {
 		pending = true
 		phase, status = record.Phase, "pending"
 		if failed {
 			status = "partial_failure"
 		}
 		full = mergePublicationResult(record.FullResult, items, status, record.Operation)
+		compact = mergePublicationResult(compactSource, items, status, record.Operation)
 	}
-	compact := mergePublicationResult(record.CompactResult, items, status, record.Operation)
 	if phase == record.Phase && (pending || (!record.FinishedAt.IsZero() && record.ExitCode != nil)) &&
 		bytes.Equal(compact, record.CompactResult) && bytes.Equal(full, record.FullResult) {
 		return nil, nil

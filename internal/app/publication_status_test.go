@@ -344,3 +344,47 @@ func TestResolveReceiptItemRequiresExactSynchronousFlowSuccess(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectPublicationOperationKeepsUnresolvedBatchAfterSnapshotFailure(t *testing.T) {
+	store := operationrun.Store{Directory: t.TempDir()}
+	record, err := store.Create(operationrun.Request{Operation: "workbook.publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := jobmonitor.Store{Directory: t.TempDir()}
+	path, err := receipts.Save(t.Context(), jobmonitor.Receipt{
+		Version: 1, ReceiptID: "accepted", Operation: record.Operation, Environment: "dev", AcceptedAt: time.Now().UTC(),
+		Observation: value.JobStatus{Status: "succeeded", ResourceID: "published"}, Verification: "confirmed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Update(record.ID, func(current *operationrun.Record) error {
+		current.Phase = operationrun.PhaseRemotePending
+		current.ExitCode = new(1)
+		current.FinishedAt = time.Now().UTC()
+		current.ReceiptPaths = []string{path}
+		current.LiveResults = json.RawMessage(`{"status":"partial_failure","failed":1,"pending":2,"items":[{"status":"failed"},{"status":"running"},{"status":"pending","receipt_path":"` + filepath.ToSlash(path) + `"}]}`)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := runtimeDependencies{operationDirectory: store.Directory, jobDirectory: receipts.Directory}
+	for range 2 {
+		result, err := runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := result.Operation
+		if view.Phase != string(operationrun.PhaseRemotePending) || view.CheckStatus == "" || view.ExitCode == nil || *view.ExitCode != 1 {
+			t.Fatalf("lost unresolved work: %+v", view)
+		}
+		for _, snapshot := range []any{view.Snapshot, view.FullSnapshot} {
+			batch := snapshot.(map[string]any)
+			if batch["status"] != "partial_failure" || batch["succeeded"] != float64(1) || batch["pending"] != float64(1) || batch["failed"] != float64(1) {
+				t.Fatalf("incorrect reconciled batch: %+v", batch)
+			}
+		}
+	}
+}
