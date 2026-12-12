@@ -185,3 +185,31 @@ func TestJobInspectRejectsConflictingSelectorsBeforeSetup(t *testing.T) {
 		t.Fatalf("code=%d output=%s", code, output.String())
 	}
 }
+
+func TestJobWaitTerminalIDChecksSelectedEnvironment(t *testing.T) {
+	store := jobmonitor.Store{Directory: t.TempDir()}
+	path, err := store.Save(t.Context(), jobmonitor.Receipt{
+		Version: 1, Operation: "workbook.publish", Environment: "production",
+		Server: "https://original.example.test/", Site: "team-site", SiteID: "site-1",
+		CoordinationKey: "fixture-coordination", AcceptedAt: time.Now().UTC(),
+		Observation: value.JobStatus{ID: "job-1", Type: "PublishWorkbook", Status: "succeeded"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := app.Options{JobDirectory: store.Directory, ConfigPath: writePhaseOneConfigWithSite(t, "https://original.example.test", "team-site")}
+	args := []string{"job", "wait", "--environment", "production", "--site", "team-site", "--id", "job-1"}
+	var matched strings.Builder
+	if code := app.Run(t.Context(), args, &matched, options); code != 0 || !strings.Contains(matched.String(), "status: succeeded") {
+		t.Fatalf("matching server code=%d output=%s", code, matched.String())
+	}
+	options.ConfigPath = writePhaseOneConfigWithSite(t, "https://other.example.test", "team-site")
+	var mismatch strings.Builder
+	if code := app.Run(t.Context(), args, &mismatch, options); code == 0 || !strings.Contains(mismatch.String(), "job.wait.target") || strings.Contains(mismatch.String(), "succeeded") || strings.Contains(mismatch.String(), "job inspect") {
+		t.Fatalf("changed server code=%d output=%s", code, mismatch.String())
+	}
+	var exact strings.Builder
+	if code := app.Run(t.Context(), []string{"job", "wait", "--receipt", path}, &exact, options); code != 0 || !strings.Contains(exact.String(), "status: succeeded") {
+		t.Fatalf("exact receipt code=%d output=%s", code, exact.String())
+	}
+}

@@ -76,6 +76,15 @@ func (c *jobCommands) Wait(ctx context.Context, input jobactions.WaitInput) (job
 		return result, c.receiptTargetError(receipt, path, receipt.Environment, input.Site, "The requested site does not match the durable job target.", nil)
 	}
 	if receipt.Observation.Terminal() {
+		if input.ID != "" && input.Environment != "" {
+			_, environment, err := c.runtime.environment(input.Environment, false)
+			if err != nil {
+				return jobactions.WaitResult{}, err
+			}
+			if err := verifyReceiptEnvironment(environment, receipt); err != nil {
+				return jobactions.WaitResult{}, c.receiptTargetError(receipt, path, input.Environment, environment.SiteContentURL, "The saved job receipt does not match the selected environment and site.", err)
+			}
+		}
 		return result, nil
 	}
 	connection, err := c.runtime.tableauConnection(ctx, receipt.Environment, false)
@@ -376,11 +385,21 @@ func (c *jobCommands) receiptRecoveryHint(receipt jobmonitor.Receipt, path strin
 	return "Recover the accepted job with its saved target: " + commandhint.Command(args...)
 }
 
-func verifyReceiptTarget(connection authenticatedTableau, receipt jobmonitor.Receipt) error {
-	server, serverErr := config.CanonicalMutationServer(connection.environment.URL)
+func verifyReceiptEnvironment(environment config.Environment, receipt jobmonitor.Receipt) error {
+	server, serverErr := config.CanonicalMutationServer(environment.URL)
 	saved, savedErr := config.CanonicalMutationServer(receipt.Server)
-	if serverErr != nil || savedErr != nil || server != saved || connection.environment.SiteContentURL != receipt.Site || connection.session.SiteLUID() != receipt.SiteID {
-		return &errs.Error{ID: "job.wait.target", Kind: errs.KindOperation, Operation: "job.wait", Resource: receipt.Observation.ID, Environment: receipt.Environment, Site: receipt.Site, TableauJobID: receipt.Observation.ID, Summary: "The saved job receipt does not match the authenticated environment and site.", Cause: errors.Join(serverErr, savedErr), Retryable: errs.Bool(false), CorrectiveAction: "Use the original environment configuration and durable receipt; do not redirect recovery to another site.", Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted}
+	if err := errors.Join(serverErr, savedErr); err != nil {
+		return err
+	}
+	if server != saved || environment.SiteContentURL != receipt.Site {
+		return errors.New("job receipt server or site differs from the configured target")
+	}
+	return nil
+}
+
+func verifyReceiptTarget(connection authenticatedTableau, receipt jobmonitor.Receipt) error {
+	if err := verifyReceiptEnvironment(connection.environment, receipt); err != nil || connection.session.SiteLUID() != receipt.SiteID {
+		return &errs.Error{ID: "job.wait.target", Kind: errs.KindOperation, Operation: "job.wait", Resource: receipt.Observation.ID, Environment: receipt.Environment, Site: receipt.Site, TableauJobID: receipt.Observation.ID, Summary: "The saved job receipt does not match the authenticated environment and site.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: "Use the original environment configuration and durable receipt; do not redirect recovery to another site.", Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted}
 	}
 	return nil
 }
