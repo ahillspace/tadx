@@ -198,41 +198,34 @@ func (a *Publisher) Apply(ctx context.Context, plan PublishPlan) (PublishResult,
 	}
 	result, err := prepared.Commit(ctx)
 	if err != nil {
-		if denied, ok := errors.AsType[interface {
-			error
-			NotAttempted() bool
-		}](err); ok && denied.NotAttempted() {
-			return result, &errs.Error{ID: "workbook.publish.not_attempted", Kind: errs.KindOperation, Operation: "workbook.publish", Environment: plan.Target.Environment, Site: plan.Target.Site, Summary: "Publication was not submitted.", Cause: err, Retryable: new(false), Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted}
-		}
-		requestID := result.TableauRequestID
-		if requestID == "" {
-			requestID = errs.TableauRequestID(err)
-		}
-		// Only a definitive Tableau rejection of the publish request itself
-		// proves nothing was applied; transport failures stay unknown.
-		outcome := errs.OutcomeUnknown
+		failure := errs.MutationFailure(errs.Error{
+			ID: "workbook.publish.failed", Kind: errs.KindOperation, Operation: "workbook.publish",
+			Resource: plan.Target.ExistingLUID, Environment: plan.Target.Environment, Site: plan.Target.Site,
+			Summary: "Workbook publish failed.", Cause: err, TableauRequestID: result.TableauRequestID,
+			CorrectiveAction: "Review the upstream error before publishing again.",
+		}, result.Status)
 		lookupNote := ""
-		var status interface{ HTTPStatus() int }
-		if result.Status == "" && errors.As(err, &status) && status.HTTPStatus() >= 400 && status.HTTPStatus() < 500 {
-			outcome = errs.OutcomeNotApplied
+		switch failure.Outcome {
+		case errs.OutcomeNotAttempted:
+			failure.ID = "workbook.publish.not_attempted"
+			failure.Summary = "Publication was not submitted."
+			failure.CorrectiveAction = ""
+			return result, failure
+		case errs.OutcomeNotApplied:
 			var rejection error
 			if lookupNote, rejection = a.unmappedDatasourceRejection(ctx, plan, err); rejection != nil {
 				return result, rejection
 			}
-		}
-		errorID := "workbook.publish.failed"
-		summary := "Workbook publish failed."
-		correctiveAction := "Review the upstream error before publishing again."
-		if result.Status == "unknown" {
-			errorID = "workbook.publish.outcome_unknown"
-			summary = "The workbook publish outcome could not be determined."
-			correctiveAction = "Inspect the target site and Tableau request before attempting another publish."
+		case errs.OutcomeUnknown:
+			failure.ID = "workbook.publish.outcome_unknown"
+			failure.Summary = "The workbook publish outcome could not be determined."
+			failure.CorrectiveAction = "Inspect the target site and Tableau request before attempting another publish."
 		}
 		if hint := publishInspectionHint(plan, result); hint != "" {
-			correctiveAction += " Run " + hint + "."
+			failure.CorrectiveAction += " Run " + hint + "."
 		}
-		correctiveAction += lookupNote
-		return result, &errs.Error{ID: errorID, Kind: errs.KindOperation, Operation: "workbook.publish", Resource: plan.Target.ExistingLUID, Environment: plan.Target.Environment, Site: plan.Target.Site, Summary: summary, Cause: err, Retryable: new(false), CorrectiveAction: correctiveAction, TableauRequestID: requestID, Phase: errs.PhaseSubmission, Outcome: outcome}
+		failure.CorrectiveAction += lookupNote
+		return result, failure
 	}
 	return result, nil
 }

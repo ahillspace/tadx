@@ -329,6 +329,23 @@ func TestPublishApplyReportsCandidateSearchFailureInRejection(t *testing.T) {
 	}
 }
 
+type incompletePublishResponse struct{ publishUpstreamError }
+
+func (incompletePublishResponse) IncompleteResponse() {}
+func (incompletePublishResponse) RequestID() string   { return "request-403" }
+
+func TestPublishApplyReportsIncompleteRejectionAsUnknown(t *testing.T) {
+	response := incompletePublishResponse{publishUpstreamError{status: 403}}
+	action := publishBindingAction(&publishPublisher{err: fmt.Errorf("publish: %w", response)}, publishBindingResolver())
+	_, err := action.Execute(t.Context(), publishBindingInput(), false)
+	var failure *errs.Error
+	if !errors.As(err, &failure) || failure.Outcome != errs.OutcomeUnknown || failure.Phase != errs.PhaseSubmission ||
+		failure.Retryable == nil || *failure.Retryable || failure.TableauRequestID != "request-403" ||
+		!strings.Contains(failure.CorrectiveAction, "Inspect") {
+		t.Fatalf("publish failure = %#v", err)
+	}
+}
+
 func TestPublishApplyReportsDefinitiveRejectionAsNotApplied(t *testing.T) {
 	for _, test := range []struct {
 		name        string
