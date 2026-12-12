@@ -7,7 +7,6 @@ import (
 	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/paging"
 	"github.com/ahillspace/tadx/internal/value"
-	"reflect"
 	"slices"
 	"strings"
 )
@@ -168,11 +167,8 @@ func Execute(ctx context.Context, reader Reader, in Input) (Output, error) {
 			out.Complete = false
 			return nil
 		}
-		complete, e := walk(ctx, limit-out.Scanned, value.MetadataQuery{ParentLUID: tableID}, reader.DiscoverColumns, func(v value.MetadataColumn) string {
-			if v.MetadataID != "" {
-				return v.MetadataID
-			}
-			return v.LUID
+		complete, e := walk(ctx, limit-out.Scanned, value.MetadataQuery{ParentLUID: tableID}, reader.DiscoverColumns, func(v value.MetadataColumn) value.MetadataIdentity {
+			return v.MetadataIdentity
 		}, func(v value.MetadataColumn) error {
 			if v.Table.LUID != "" && v.Table.LUID != tableID {
 				return fmt.Errorf("column parent differs from audited table")
@@ -284,11 +280,8 @@ func Execute(ctx context.Context, reader Reader, in Input) (Output, error) {
 		}
 		record(v.MetadataIdentity, "", v.Description, v.Tags, v.TagsObserved, nil, false, false)
 		var complete bool
-		complete, err = walk(ctx, limit-out.Scanned, value.MetadataQuery{ParentLUID: in.ID}, reader.DiscoverTables, func(v value.MetadataTable) string {
-			if v.MetadataID != "" {
-				return v.MetadataID
-			}
-			return v.LUID
+		complete, err = walk(ctx, limit-out.Scanned, value.MetadataQuery{ParentLUID: in.ID}, reader.DiscoverTables, func(v value.MetadataTable) value.MetadataIdentity {
+			return v.MetadataIdentity
 		}, func(v value.MetadataTable) error {
 			if out.Scanned >= limit {
 				return errAssessmentBound
@@ -372,16 +365,15 @@ func (o *Output) add(id value.MetadataIdentity, parentTableLUID, check, state, s
 		o.Summary.Unknown++
 	}
 }
-func walk[T any](ctx context.Context, limit int, q value.MetadataQuery, read func(context.Context, value.MetadataQuery) (value.MetadataPage[T], error), identity func(T) string, visit func(T) error, observed func(string, string)) (bool, error) {
+func walk[T any](ctx context.Context, limit int, q value.MetadataQuery, read func(context.Context, value.MetadataQuery) (value.MetadataPage[T], error), identity func(T) value.MetadataIdentity, visit func(T) error, observed func(string, string)) (bool, error) {
 	if limit <= 0 {
 		return false, nil
 	}
 	seen := map[string]bool{}
-	items := map[string]T{}
-	count := 0
+	var rows paging.MetadataRows[T]
 	var coverage paging.MetadataCoverage
 	for n := 0; n < 1000; n++ {
-		q.Limit = min(100, limit-count)
+		q.Limit = min(100, limit-rows.Len())
 		page, e := read(ctx, q)
 		if e != nil {
 			return false, e
@@ -391,18 +383,13 @@ func walk[T any](ctx context.Context, limit int, q value.MetadataQuery, read fun
 		}
 		observed(page.ObservedAt, page.TableauRequestID)
 		for _, v := range page.Items {
-			key := identity(v)
-			if key == "" {
-				return false, fmt.Errorf("audit row lacks authoritative identity")
+			added, err := rows.Add(identity(v), v)
+			if err != nil {
+				return false, err
 			}
-			if prior, ok := items[key]; ok {
-				if !reflect.DeepEqual(prior, v) {
-					return false, fmt.Errorf("conflicting audit identity")
-				}
+			if !added {
 				continue
 			}
-			items[key] = v
-			count++
 			if e := visit(v); e != nil {
 				if errors.Is(e, errAssessmentBound) {
 					return false, nil
@@ -410,7 +397,7 @@ func walk[T any](ctx context.Context, limit int, q value.MetadataQuery, read fun
 				return false, e
 			}
 		}
-		if e := coverage.Page(page.Total, len(items), page.NextCursor == ""); e != nil {
+		if e := coverage.Page(page.Total, rows.Len(), page.NextCursor == ""); e != nil {
 			return false, e
 		}
 		if page.NextCursor == "" {
@@ -420,7 +407,7 @@ func walk[T any](ctx context.Context, limit int, q value.MetadataQuery, read fun
 			return false, fmt.Errorf("repeated audit continuation")
 		}
 		seen[page.NextCursor] = true
-		if count >= limit {
+		if rows.Len() >= limit {
 			return false, nil
 		}
 		q.Cursor = page.NextCursor

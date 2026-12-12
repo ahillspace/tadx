@@ -250,3 +250,33 @@ func TestTraversalRetainsPartialEvidence(t *testing.T) {
 		})
 	}
 }
+
+type columnPages struct {
+	reader
+	secondLUID string
+}
+
+func (r *columnPages) DiscoverColumns(_ context.Context, q value.MetadataQuery) (value.MetadataPage[value.MetadataColumn], error) {
+	id := value.MetadataIdentity{LUID: "column", MetadataID: "first"}
+	next := "next"
+	if q.Cursor == next {
+		id = value.MetadataIdentity{LUID: r.secondLUID, MetadataID: "second"}
+		next = ""
+	}
+	return value.MetadataPage[value.MetadataColumn]{
+		Items:      []value.MetadataColumn{{MetadataIdentity: id, Description: new("")}},
+		NextCursor: next, Total: 2, Complete: next == "",
+	}, nil
+}
+
+func TestAuditColumnIdentityAcrossPages(t *testing.T) {
+	in := Input{Type: "table", ID: "table", Checks: []string{"descriptions"}}
+	out, err := Execute(t.Context(), &columnPages{secondLUID: "column"}, in)
+	if err == nil || out.Status != "partial" || out.Complete || out.Scanned != 2 || out.Summary.Missing != 2 || len(out.Findings) != 2 || out.Findings[1].MetadataID != "first" {
+		t.Errorf("conflicting column LUID: %+v, err=%v", out, err)
+	}
+	out, err = Execute(t.Context(), &columnPages{secondLUID: "other"}, in)
+	if err != nil || !out.Complete || out.Scanned != 3 || out.Summary.Missing != 3 {
+		t.Errorf("distinct columns: %+v, err=%v", out, err)
+	}
+}
