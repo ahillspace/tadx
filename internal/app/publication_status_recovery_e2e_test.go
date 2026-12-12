@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -62,6 +63,56 @@ func TestPublicationStatusKeepsNewerOperationThroughCLI(t *testing.T) {
 				t.Fatalf("job reads=%d, publishes=%d", fixture.jobGets.Load(), fixture.publishes.Load())
 			}
 		})
+	}
+}
+
+func TestPublicationStatusRechecksConflictingReceiptThroughCLI(t *testing.T) {
+	fixture := newPublicationStatusFixture(t, publicationStatusFixtureOptions{jobDestination: true, mismatchedDestination: true})
+	id, options := loadLegacyPublication(t, fixture, "single")
+	assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "destination_mismatch", "wb-new")
+	store := operationrun.Store{Directory: options.OperationDirectory}
+	record, err := store.Read(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := record.ReceiptPaths[0]
+	mismatch, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fixture.mismatchedDestination.Store(false)
+	assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "confirmed", "wb-new")
+	confirmed, err := store.Read(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the operation update survived the successful readback.
+	if err := os.WriteFile(path, mismatch, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.destinationUnavailable.Store(true)
+	for _, flags := range [][]string{nil, {"--full"}} {
+		result := inspectPublicationOperationThroughCLI(t, id, options, flags...)
+		assertPublicationItem(t, result, "succeeded", "confirmed", "wb-new")
+		if !strings.Contains(fmt.Sprint(result["warnings"]), "could not be rechecked") {
+			t.Fatalf("missing destination recheck warning: %v", result["warnings"])
+		}
+	}
+	if current, err := store.Read(id); err != nil || current.Version != confirmed.Version {
+		t.Fatalf("revision=%d, want %d, err=%v", current.Version, confirmed.Version, err)
+	}
+	if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, mismatch) {
+		t.Fatalf("inconclusive recheck changed the conflicting receipt, err=%v", err)
+	}
+
+	fixture.destinationUnavailable.Store(false)
+	fixture.mismatchedDestination.Store(true)
+	assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "destination_mismatch", "wb-new")
+	fixture.mismatchedDestination.Store(false)
+	assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "confirmed", "wb-new")
+	if fixture.jobGets.Load() != 1 || fixture.destinationGets.Load() != 6 || fixture.publishes.Load() != 0 {
+		t.Fatalf("job reads=%d, destination reads=%d, publishes=%d", fixture.jobGets.Load(), fixture.destinationGets.Load(), fixture.publishes.Load())
 	}
 }
 

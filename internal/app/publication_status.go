@@ -253,7 +253,15 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 			receipt = latest
 			item.Status, item.ResourceID = receipt.Observation.Status, receipt.Observation.ResourceID
 		}
+		recheckMismatch := item.JobID != "" && item.ResourceID != "" && item.Verification == "destination_mismatch"
 		item, receipt, warnings = r.resolveReceiptItem(ctx, item, receipt, connections, warnings)
+		// A failed recheck cannot settle conflicting evidence. Keep the operation's
+		// confirmation and leave the mismatch on disk for the next inspection.
+		if recheckMismatch && item.Verification == "destination_unavailable" && restorePublicationJob(&receipt, savedResult(item.ReceiptPath)) {
+			fromOperation = true
+			item.Verification = receipt.Verification
+			warnings = append(warnings, fmt.Sprintf("destination mismatch for receipt %q could not be rechecked. Keeping the earlier operation confirmation.", item.ReceiptPath))
+		}
 		// A saved result can support destination checks, but cannot rebuild
 		// the job's complete observation for the separate receipt store.
 		if !fromOperation {
