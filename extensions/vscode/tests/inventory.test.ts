@@ -34,6 +34,36 @@ test('busy and selection updates reuse projected rows while a new inventory repl
   inventory.dispose();
 });
 
+test('panel sources distinguish a pending replacement from a completed empty or failed read', async () => {
+  const original = deferred<SiteInventory>();
+  const replacement = deferred<SiteInventory>();
+  const scan = deferred<WorkspaceInventory>();
+  const started = deferred<void>();
+  let reads = 0;
+  const inventory = new Inventory(client({
+    siteInventory: () => ++reads === 1 ? original.promise : replacement.promise,
+    workspaceInventory: () => { started.resolve(); return scan.promise; },
+  }));
+  const refresh = inventory.refresh();
+  await started.promise;
+  const reload = inventory.loadSite('dev', true);
+  original.resolve(site());
+  assert.equal(inventory.snapshot().sources.workspaces[0]?.pending, true);
+  scan.resolve({ ...local(), artifacts: [] });
+  await refresh;
+  const waiting = inventory.snapshot();
+  assert.equal(waiting.busy, false);
+  assert.equal(waiting.sources.sites[0]?.pending, true);
+  assert.equal(waiting.sources.workspaces[0]?.pending, false);
+  const restarted = inventory.refresh();
+  assert.equal(inventory.snapshot().sources.sites[0]?.pending, true);
+  replacement.reject(new Error('Cache read failed.'));
+  assert.equal(await reload, false);
+  await restarted;
+  assert.equal(inventory.snapshot().sources.sites[0]?.status, 'Unavailable');
+  assert.equal(inventory.snapshot(true).sources.sites[0]?.pending, false);
+});
+
 test('a previous refresh cannot overwrite the current generation after resolving late', async () => {
   const oldRead = deferred<SiteInventory>();
   const firstStarted = deferred<void>();

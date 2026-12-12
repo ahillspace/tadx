@@ -237,22 +237,31 @@ export class Inventory {
     return artifacts;
   }
 
+  private pending(key: string, selected: boolean): boolean {
+    // A new refresh clears in-flight reads before it rediscovers the selected sources.
+    return this.loading.has(key) || (this.busy && selected && !this.errors.has(key));
+  }
+
   snapshot(operationBusy = false): PanelSnapshot {
     const artifacts = this.projectArtifacts();
     return {
       sources: {
         sites: this.environments.map(environment => {
           const inventory = this.sites.get(environment.alias);
+          const key = `site:${environment.alias}`;
           return { id: environment.alias, label: environment.alias + (environment.default ? ' (default)' : ''),
-            description: environment.serverUrl, status: this.errors.has(`site:${environment.alias}`) ? 'Unavailable' : inventory ? cacheLabel(inventory) : 'Not loaded',
+            description: environment.serverUrl, status: this.errors.has(key) ? 'Unavailable' : inventory ? cacheLabel(inventory) : 'Not loaded',
+            pending: !inventory && this.pending(key, environment.alias === this.selectedSite),
             complete: inventory?.complete, warnings: inventory?.warnings };
         }),
         workspaces: this.workspaces.map(workspace => {
           const inventory = this.locals.get(workspace.name);
-          const unavailable = !workspace.available || !workspace.manifestValid || this.errors.has(`workspace:${workspace.name}`);
+          const key = `workspace:${workspace.name}`;
+          const unavailable = !workspace.available || !workspace.manifestValid || this.errors.has(key);
           const complete = inventory ? inventory.scanComplete && !inventory.moreAvailable : undefined;
           return { id: workspace.name, label: workspace.name + (workspace.default ? ' (default)' : ''),
             status: unavailable ? 'Unavailable' : inventory ? complete ? 'Scanned' : 'Partial scan' : 'Not loaded',
+            pending: !inventory && this.pending(key, workspace.name === this.selectedWorkspace),
             complete,
             warnings: inventory?.warnings ?? workspace.violations };
         }),

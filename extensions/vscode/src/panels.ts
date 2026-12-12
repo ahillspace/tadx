@@ -9,6 +9,7 @@ export interface PanelSource {
   label: string;
   status?: string;
   description?: string;
+  pending?: boolean;
   complete?: boolean;
   warnings?: string[];
 }

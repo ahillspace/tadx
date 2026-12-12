@@ -163,7 +163,8 @@ try {
       const row = page.getByRole('checkbox', { name: 'Select Revenue overview', exact: true });
       await kind.selectOption('workbook');
       await row.check();
-      const pending = { ...snapshot, artifacts: [], busy: true };
+      const sources = { ...snapshot.sources, [sourceKind]: [{ id: sourceId, label: sourceId, pending: true }] };
+      const pending = { sources, artifacts: [], busy: true };
       await sendState(page, { snapshot: pending });
       await sendState(page, { snapshot: { ...snapshot, busy: true } });
       assert.equal(await kind.inputValue(), 'workbook');
@@ -173,11 +174,17 @@ try {
       assert.equal(await row.isChecked(), true);
       assert.equal(await row.isEnabled(), true);
 
-      // An empty inventory becomes authoritative even if only the busy flag changes.
+      // A forced replacement can outlast the refresh that started the original read.
       await sendState(page, { snapshot: pending });
       await page.evaluate(() => window.postMessage({ type: 'status', busy: false, errors: [] }, '*'));
       await page.locator('.notice').filter({ hasText: 'An operation is in progress' }).waitFor({ state: 'detached' });
       await sendState(page);
+      assert.equal(await kind.inputValue(), 'workbook');
+      assert.equal(await row.isChecked(), true);
+
+      // A completed empty read clears choices before the other source finishes.
+      await sendState(page, { snapshot: { ...snapshot, artifacts: [], busy: true } });
+      await sendState(page, { snapshot: { ...snapshot, busy: true } });
       assert.equal(await kind.inputValue(), '');
       assert.equal(await row.isChecked(), false);
       await page.close();
