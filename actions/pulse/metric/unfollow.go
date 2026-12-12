@@ -88,6 +88,11 @@ func unfollowResolve(ctx context.Context, reader UnfollowReader, input UnfollowI
 	if matches[0].LUID == "" {
 		return Subscription{}, unfollowFail("pulse.metric.unfollow.invalid_response", errs.KindOperation, input, "Tableau returned a subscription without an exact LUID.", nil)
 	}
+	for _, item := range items {
+		if item.LUID == matches[0].LUID && (item.FollowerType != typeName || item.FollowerLUID != luid) {
+			return Subscription{}, unfollowFail("pulse.metric.unfollow.invalid_response", errs.KindOperation, input, "Tableau returned the same subscription LUID for different followers.", nil)
+		}
+	}
 	return matches[0], nil
 }
 func unfollowFail(id string, kind errs.Kind, input UnfollowInput, summary string, cause error) error {
