@@ -90,6 +90,9 @@ func helpPathTokens(args []string) []string {
 // ValidateHelpArgs validates a help-bearing invocation before Cobra dispatches
 // a grouping command's built-in help short circuit.
 func ValidateHelpArgs(root *cobra.Command, args []string) error {
+	if end := slices.Index(args, "--"); end >= 0 {
+		args = args[:end]
+	}
 	if root == nil || !slices.ContainsFunc(args, isHelpArgument) {
 		return nil
 	}
@@ -98,9 +101,6 @@ func ValidateHelpArgs(root *cobra.Command, args []string) error {
 	explicit, invalid := false, false
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
-		if arg == "--" {
-			break
-		}
 		if strings.HasPrefix(arg, "-") {
 			if isHelpArgument(arg) {
 				continue
@@ -144,7 +144,8 @@ func ValidateHelpArgs(root *cobra.Command, args []string) error {
 }
 
 func isHelpArgument(arg string) bool {
-	return arg == "-h" || arg == "--help" || strings.HasPrefix(arg, "--help=")
+	name, _, _ := strings.Cut(arg, "=")
+	return name == "-h" || name == "--help"
 }
 
 func visibleHelpChildren(command *cobra.Command) []*cobra.Command {

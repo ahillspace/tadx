@@ -71,3 +71,19 @@ func TestCategoryHelpDoesNotRenderSuppliedValuesOrChangeWithFull(t *testing.T) {
 		t.Fatal("presentation flags altered syntax help")
 	}
 }
+
+func TestCategoryHelpRejectsUnknownRoutesWithAttachedShortFlag(t *testing.T) {
+	for _, invocation := range []string{
+		"admin group missing -h=true",
+		"admin group --json missing -h=1",
+		"help admin group missing -h=true",
+	} {
+		t.Run(invocation, func(t *testing.T) {
+			root := t.TempDir()
+			code, output := runOverview(t, root, strings.Fields(invocation), overviewOptions(t, root))
+			if code != 2 || !strings.Contains(output, "unknown help path") || !strings.Contains(output, "admin group missing") {
+				t.Fatalf("expected unknown help path with exit 2, got %d: %s", code, output)
+			}
+		})
+	}
+}

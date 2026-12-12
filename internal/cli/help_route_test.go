@@ -83,3 +83,12 @@ func TestDirectHelpConfigFallbackRequiresSingleWord(t *testing.T) {
 		t.Fatal("config fallback accepted an extra path component")
 	}
 }
+
+func TestHelpFlagsAfterDelimiterAreInputs(t *testing.T) {
+	root, _, _ := helpTestTree()
+	for _, flag := range []string{"-h=true", "--help=true"} {
+		if err := ValidateHelpArgs(root, []string{"admin", "group", "missing", "--", flag}); err != nil {
+			t.Errorf("%s after -- triggered help validation: %v", flag, err)
+		}
+	}
+}
