@@ -608,6 +608,8 @@ type pulseDefinitionMutationAdapter struct{ client *tableaupulse.Client }
 
 func (a *pulseDefinitionMutationAdapter) FindDefinitions(ctx context.Context, datasourceLUID string) ([]pulsedefinition.CreateCandidate, error) {
 	result := []pulsedefinition.CreateCandidate{}
+	seenIDs := map[string]bool{}
+	seenTokens := map[string]bool{}
 	token := ""
 	for pageNumber := 0; pageNumber < 100; pageNumber++ {
 		page, err := a.client.ListDefinitions(ctx, tableaupulse.PageRequest{PageSize: 100, PageToken: token})
@@ -615,6 +617,10 @@ func (a *pulseDefinitionMutationAdapter) FindDefinitions(ctx context.Context, da
 			return nil, err
 		}
 		for _, item := range page.Definitions {
+			if seenIDs[item.LUID] {
+				return nil, errors.New("Pulse definition collision scan returned a duplicate definition identity")
+			}
+			seenIDs[item.LUID] = true
 			if item.DatasourceLUID == datasourceLUID {
 				result = append(result, pulsedefinition.CreateCandidate{LUID: item.LUID, Name: item.Name, MeasureField: item.MeasureField, Aggregation: item.Aggregation, TimeDimension: item.TimeDimension, Temporality: item.Temporality, RunningTotal: item.RunningTotal, FixedFilters: item.FixedFilters, FixedFiltersKnown: item.FixedFiltersKnown})
 			}
@@ -622,6 +628,10 @@ func (a *pulseDefinitionMutationAdapter) FindDefinitions(ctx context.Context, da
 		if page.NextPageToken == "" {
 			return result, nil
 		}
+		if seenTokens[page.NextPageToken] || strings.TrimSpace(page.NextPageToken) == "" {
+			return nil, errors.New("Pulse definition collision scan returned an invalid or repeated continuation token")
+		}
+		seenTokens[page.NextPageToken] = true
 		token = page.NextPageToken
 	}
 	return nil, errors.New("Pulse definition collision scan exceeded 100 pages")
