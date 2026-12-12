@@ -73,20 +73,24 @@ func TestAdapterResolvesExactFlowByProjectLUID(t *testing.T) {
 	if item.LUID != "f-1" || item.ProjectLUID != "p-1" || item.ProjectPath != "Department/Ops" {
 		t.Fatalf("flow = %#v", item)
 	}
-	if len(client.listInputs) != 1 || client.listInputs[0].ProjectLUID != "p-1" {
+	if len(client.listInputs) != 1 || client.listInputs[0].Name != "Daily" || client.listInputs[0].ProjectLUID != "p-1" {
 		t.Fatalf("list requests = %#v", client.listInputs)
 	}
 }
 
 func TestAdapterRejectsAmbiguousFlowNameWithinProjectLUID(t *testing.T) {
-	client := &flowClient{pages: map[int]tableauflow.Page{1: {Number: 1, Size: 1000, Total: 2, Items: []tableauflow.Flow{
-		{LUID: "f-1", Name: "Daily", ProjectLUID: "p-1"},
-		{LUID: "f-2", Name: "Daily", ProjectLUID: "p-1"},
-	}}}}
-	_, err := resourceflow.NewAdapter(client, paths{"p-1": "Department/Ops"}).ResolveFlow(context.Background(), identity.Selector{Name: "Daily", ProjectLUID: "p-1"})
-	var resolution *identity.ResolutionError
-	if !errors.As(err, &resolution) || resolution.Kind != identity.ResolutionAmbiguous {
-		t.Fatalf("error = %v, want ambiguous selector", err)
+	for _, name := range []string{"Daily", "Sales, Ops", "Sales & Ops"} {
+		t.Run(name, func(t *testing.T) {
+			client := &flowClient{pages: map[int]tableauflow.Page{
+				1: {Number: 1, Size: 1, Total: 2, Items: []tableauflow.Flow{{LUID: "f-1", Name: name, ProjectLUID: "p-1"}}},
+				2: {Number: 2, Size: 1, Total: 2, Items: []tableauflow.Flow{{LUID: "f-2", Name: name, ProjectLUID: "p-1"}}},
+			}}
+			_, err := resourceflow.NewAdapter(client, paths{"p-1": "Department/Ops"}).ResolveFlow(context.Background(), identity.Selector{Name: name, ProjectLUID: "p-1"})
+			var resolution *identity.ResolutionError
+			if !errors.As(err, &resolution) || resolution.Kind != identity.ResolutionAmbiguous {
+				t.Fatalf("error = %v, want ambiguous selector", err)
+			}
+		})
 	}
 }
 
@@ -132,5 +136,26 @@ func TestAdapterRejectsChangingFlowPagination(t *testing.T) {
 	_, err := resourceflow.NewAdapter(client, paths{"p-1": "One", "p-2": "Two"}).ResolveFlow(context.Background(), identity.Selector{Name: "Daily", ProjectPath: "One"})
 	if err == nil || !strings.Contains(err.Error(), "pagination total changed") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestFlowLookupsRequireCompletePages(t *testing.T) {
+	for _, name := range []string{"Sales, Ops", "Sales & Ops"} {
+		t.Run(name, func(t *testing.T) {
+			match := tableauflow.Flow{LUID: "match", Name: name, ProjectLUID: "p-1"}
+			other := tableauflow.Flow{LUID: "other", Name: "Other", ProjectLUID: "p-1"}
+			for _, pages := range []map[int]tableauflow.Page{
+				{1: {Number: 1, Size: 2, Total: 3, Items: []tableauflow.Flow{match}}, 2: {Number: 2, Size: 2, Total: 3, Items: []tableauflow.Flow{other}}},
+				{1: {Number: 1, Size: 2, Total: 2, Items: []tableauflow.Flow{other}}},
+			} {
+				adapter := resourceflow.NewAdapter(&flowClient{pages: pages}, paths{"p-1": "Operations"})
+				if item, err := adapter.ResolveFlow(t.Context(), identity.Selector{Name: name, ProjectLUID: "p-1"}); err == nil || !strings.Contains(err.Error(), "pagination") {
+					t.Errorf("incomplete resolution = %v, %v", item, err)
+				}
+				if items, err := adapter.FindFlows(t.Context(), name, "p-1"); err == nil || !strings.Contains(err.Error(), "pagination") {
+					t.Errorf("incomplete collision scan = %v, %v", items, err)
+				}
+			}
+		})
 	}
 }
