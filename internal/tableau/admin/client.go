@@ -79,10 +79,7 @@ func (c *Client) CreateUser(ctx context.Context, input CreateUserRequest) (User,
 	payload := userWriteXML{Name: optional(input.Name), SiteRole: optional(input.SiteRole), AuthSetting: optional(input.AuthSetting), IdentityPoolName: optional(input.IdentityPoolName), IdPConfigurationID: optional(input.IdPConfigurationID), Email: optional(input.Email), Language: optional(input.Language), Locale: optional(input.Locale)}
 	response, err := c.write(ctx, http.MethodPost, "admin.user.create", []string{"users"}, payload)
 	if err != nil {
-		if tableau.SubmissionAttempted(err) {
-			return User{Name: input.Name, MutationStatus: "unknown", RequestID: tableau.RequestID(err)}, err
-		}
-		return User{}, err
+		return User{Name: input.Name, MutationStatus: tableau.MutationFailureStatus(err), RequestID: tableau.RequestID(err)}, err
 	}
 	unknown := User{MutationStatus: "unknown", RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.user.create", response, http.StatusCreated); err != nil {
@@ -106,10 +103,7 @@ func (c *Client) UpdateUser(ctx context.Context, luid string, input UpdateUserRe
 	}
 	response, err := c.write(ctx, http.MethodPut, "admin.user.update", []string{"users", luid}, payload)
 	if err != nil {
-		if tableau.SubmissionAttempted(err) {
-			return User{LUID: luid, MutationStatus: "unknown", RequestID: tableau.RequestID(err)}, err
-		}
-		return User{}, err
+		return User{LUID: luid, MutationStatus: tableau.MutationFailureStatus(err), RequestID: tableau.RequestID(err)}, err
 	}
 	unknown := User{LUID: luid, MutationStatus: "unknown", RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.user.update", response, http.StatusOK); err != nil {

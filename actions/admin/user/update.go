@@ -145,16 +145,26 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 	updated := updateUser(updatedRecord)
 	updated.RequestID, updated.MutationStatus = updatedRecord.RequestID, updatedRecord.MutationStatus
 	if err != nil {
-		if updated.MutationStatus == "unknown" {
-			luid := updated.LUID
-			if luid == "" {
-				luid = user.LUID
-			}
-			out.Result = &UpdateResult{Status: "unknown", UserLUID: luid, TableauRequestID: updated.RequestID}
-			out.Help = []string{commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", luid)}
-			return out, updateOutcomeUnknown(in, luid, updated.RequestID, err)
+		if updated.MutationStatus == "" {
+			return UpdateOutput{}, err
 		}
-		return UpdateOutput{}, err
+		luid := updated.LUID
+		if luid == "" {
+			luid = user.LUID
+		}
+		out.Help = []string{commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", luid)}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "admin.user.update.failed", Kind: errs.KindOperation, Operation: plan.Operation,
+			Resource: luid, Environment: in.Environment, Site: in.Site,
+			Summary: "User update failed.", Cause: err, TableauRequestID: updated.RequestID,
+			CorrectiveAction: "Inspect the exact user and Tableau request before retrying: " + out.Help[0],
+		}, updated.MutationStatus)
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.ID = "admin.user.update.outcome_unknown"
+			failure.Summary = "The user update outcome could not be determined safely."
+		}
+		out.Result = &UpdateResult{Status: string(failure.Outcome), UserLUID: luid, TableauRequestID: failure.TableauRequestID}
+		return out, failure
 	}
 	fieldResults, confirmed, failed, unknown := verifyUserUpdate(updatedRecord, req, changes)
 	status := "updated"
@@ -278,15 +288,6 @@ func updateTargetChanged(in UpdateInput) error {
 
 func updateUsage(field, message string) error {
 	return &errs.Error{ID: "admin.user.update.usage", Kind: errs.KindUsage, Operation: "admin.user.update", Summary: message, Retryable: errs.Bool(false), CorrectiveAction: "Correct the user update input and review a new preview.", Validation: []errs.ValidationDetail{{Field: field, Code: "invalid", Message: message}}}
-}
-func updateOutcomeUnknown(in UpdateInput, luid, requestID string, cause error) error {
-	return &errs.Error{
-		ID: "admin.user.update.outcome_unknown", Kind: errs.KindOperation, Operation: "admin.user.update",
-		Resource: luid, Environment: in.Environment, Site: in.Site,
-		Summary: "The user update outcome could not be determined safely.", Cause: cause,
-		Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact user and Tableau request before retrying: " + commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", luid),
-		TableauRequestID: requestID, Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown,
-	}
 }
 func userChanges(u UpdateUser, present map[string]bool, r UpdateRequest) []UpdateChange {
 	v := []UpdateChange{}

@@ -112,14 +112,28 @@ func Create(ctx context.Context, finder CreateFinder, creator CreateWriter, in C
 	record, err := creator.CreateUser(ctx, CreateRequest{Name: in.Name, SiteRole: in.SiteRole, AuthSetting: in.AuthSetting, IdentityPoolName: in.IdentityPoolName, IdPConfigurationID: in.IdPConfigurationID, Email: in.Email, Language: in.Language, Locale: in.Locale})
 	user := createUser(record)
 	if err != nil {
-		if user.MutationStatus == "unknown" {
-			out.Help = []string{createRecoveryHint(in, user.LUID)}
-			if user.LUID != "" {
-				out.Result = &CreateResult{Status: "unknown", User: user, TableauRequestID: user.RequestID}
-			}
-			return out, createOutcomeUnknown(in, user.LUID, user.RequestID, err)
+		if user.MutationStatus == "" {
+			return CreateOutput{}, err
 		}
-		return CreateOutput{}, err
+		resource := in.Name
+		if user.LUID != "" {
+			resource = user.LUID
+		}
+		out.Help = []string{createRecoveryHint(in, user.LUID)}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "admin.user.create.failed", Kind: errs.KindOperation, Operation: out.Plan.Operation,
+			Resource: resource, Environment: in.Environment, Site: in.Site,
+			Summary: "User creation failed.", Cause: err, TableauRequestID: user.RequestID,
+			CorrectiveAction: "Inspect the exact user and Tableau request before retrying: " + out.Help[0],
+		}, user.MutationStatus)
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.ID = "admin.user.create.outcome_unknown"
+			failure.Summary = "The user create outcome could not be determined safely."
+			if user.LUID != "" {
+				out.Result = &CreateResult{Status: "unknown", User: user, TableauRequestID: failure.TableauRequestID}
+			}
+		}
+		return out, failure
 	}
 	out.Result = &CreateResult{Status: "created", User: user, TableauRequestID: user.RequestID}
 	for _, field := range []struct{ name, requested, observed string }{
@@ -137,14 +151,6 @@ func Create(ctx context.Context, finder CreateFinder, creator CreateWriter, in C
 func createUsage(field, message string) error {
 	return &errs.Error{ID: "admin.user.create.usage", Kind: errs.KindUsage, Operation: "admin.user.create", Summary: message, Retryable: errs.Bool(false), CorrectiveAction: "Correct the user create input and review a new preview.", Validation: []errs.ValidationDetail{{Field: field, Code: "invalid", Message: message}}}
 }
-func createOutcomeUnknown(in CreateInput, luid, requestID string, cause error) error {
-	resource := luid
-	if resource == "" {
-		resource = in.Name
-	}
-	return &errs.Error{ID: "admin.user.create.outcome_unknown", Kind: errs.KindOperation, Operation: "admin.user.create", Resource: resource, Environment: in.Environment, Site: in.Site, Summary: "The user create outcome could not be determined safely.", Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact user and Tableau request before retrying: " + createRecoveryHint(in, luid), TableauRequestID: requestID, Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
-}
-
 func createRecoveryHint(input CreateInput, id string) string {
 	if id != "" {
 		return commandhint.Environment(input.Environment, "admin", "user", "inspect", "--id", id)
