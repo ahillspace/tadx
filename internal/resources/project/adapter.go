@@ -401,6 +401,9 @@ func (i *pathIndex) path(luid string, visiting map[string]bool) (string, error) 
 	}
 	item, exists := i.byID[luid]
 	if !exists {
+		if err := i.requireComplete(); err != nil {
+			return "", err
+		}
 		return "", fmt.Errorf("project %q references a missing parent", luid)
 	}
 	if visiting[luid] {
