@@ -128,6 +128,9 @@ func operationSnapshot(snapshot any, operation OperationView, full bool) any {
 	result := map[string]any{}
 	if value, ok := snapshot.(map[string]any); ok {
 		for key, item := range value {
+			if !full && (key == "full_result" || key == "diagnostics") {
+				continue
+			}
 			result[key] = item
 		}
 	} else if snapshot != nil {
@@ -154,9 +157,6 @@ func operationSnapshot(snapshot any, operation OperationView, full bool) any {
 		if _, hasResult := result["result"]; !hasResult {
 			result["items"] = renderOperationItems(operation.Items, operation.Operation, full)
 		}
-	}
-	if !full {
-		return compactSnapshot(result)
 	}
 	return result
 }
@@ -214,23 +214,6 @@ func renderOperationItems(items []OperationItem, operation string, full bool) []
 		projected[index] = value
 	}
 	return projected
-}
-
-func compactSnapshot(snapshot any) any {
-	if snapshot == nil {
-		return nil
-	}
-	if value, ok := snapshot.(map[string]any); ok {
-		projected := make(map[string]any, len(value))
-		for key, item := range value {
-			if key == "full_result" || key == "diagnostics" {
-				continue
-			}
-			projected[key] = item
-		}
-		return projected
-	}
-	return snapshot
 }
 
 func jobError(id string, kind errs.Kind, input InspectInput, summary string, cause error) error {
