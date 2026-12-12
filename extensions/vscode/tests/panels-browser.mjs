@@ -210,6 +210,10 @@ try {
       // A projection sent before the mode switch reached the host can arrive first.
       await sendState(page, { inventorySource: other, snapshot: { sources, artifacts: [] } });
       assert.equal(await refresh.isDisabled(), true);
+      const before = await page.evaluate(() => window.tadxMessages.length);
+      await (remote ? download : upload).click();
+      assert.equal(await page.evaluate(() => window.tadxMessages.length), before);
+      assert.equal(await refresh.isDisabled(), true);
       const artifacts = snapshot.artifacts.filter(row => row.sourceKind === sourceKind);
       await sendState(page, { inventorySource, snapshot: { sources, artifacts } });
       await refresh.click();

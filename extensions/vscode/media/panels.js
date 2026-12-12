@@ -124,10 +124,9 @@
     if (secondaryActions.length) add(app, add(element('details', undefined, 'secondary-actions'), element('summary', 'Local file actions'), add(element('div', undefined, 'action-bar'), ...secondaryActions.map(action => actionFor(row, action)))));
   }
   function changeSource(sourceKind, sourceId) {
-    const nextSourceId = sourceId || (sourceKind === state.sourceKind ? state.sourceId : '') || snapshot.sources[sourceKind][0]?.id || '';
-    if (sourceKind === state.sourceKind && nextSourceId === state.sourceId) return;
+    if (sourceKind === state.sourceKind && (!sourceId || sourceId === state.sourceId)) return;
     state.sourceKind = sourceKind;
-    state.sourceId = nextSourceId;
+    state.sourceId = sourceId || snapshot.sources[sourceKind][0]?.id || '';
     state.selected.clear();
     state.kind = '';
     state.page = 0;
