@@ -420,6 +420,7 @@ func (c *remoteContentCommands) PullFlow(ctx context.Context, input flowops.Pull
 		return flowops.PullOutput{}, remoteSetupError("flow.pull", input.Environment, input.Site, connection.environment, err)
 	}
 
+	ctx = workspacecore.WithPullDestination(ctx, workspace)
 	downloads := workspacecore.NewDownloads(input.Workspace)
 	defer downloads.Close()
 	reader := flowPullReader{Adapter: connection.flows, lineage: connection.lineage, downloads: downloads}

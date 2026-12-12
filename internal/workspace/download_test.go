@@ -273,3 +273,20 @@ func TestDownloadDirRejectsSymlinkedControlState(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadsRejectDependencyAfterWorkspaceChange(t *testing.T) {
+	root := t.TempDir()
+	writeWorkspaceDir(t, root, "first", "work")
+	downloads := workspacecore.NewDownloads(root)
+	defer downloads.Close()
+	if _, err := downloads.File(t.Context(), writeContent("workbook")); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspaceDir(t, root, "second", "work")
+	if _, err := downloads.File(t.Context(), func(io.Writer) error {
+		t.Fatal("started a dependency download in a different workspace")
+		return nil
+	}); err == nil {
+		t.Fatal("expected workspace change to stop dependency staging")
+	}
+}

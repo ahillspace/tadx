@@ -104,6 +104,14 @@ func (m *Mutation) releaseArtifact() error {
 	return err
 }
 
+type pullDestinationKey struct{}
+
+// WithPullDestination pins the selected workspace across remote reads. Both
+// download staging and artifact installation acquire their own lifecycle lease.
+func WithPullDestination(ctx context.Context, destination Record) context.Context {
+	return context.WithValue(ctx, pullDestinationKey{}, destination)
+}
+
 func beginWorkspaceUse(ctx context.Context, root string, exclusive bool) (*workspaceUse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -116,7 +124,11 @@ func beginWorkspaceUse(ctx context.Context, root string, exclusive bool) (*works
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("workspace root must be an available real directory")
 	}
-	manifest, hasManifest, err := workspaceManifestIdentity(canonical)
+	destination, pinned := ctx.Value(pullDestinationKey{}).(Record)
+	if pinned && canonical != destination.Root {
+		return nil, errors.New("workspace root changed after selection")
+	}
+	manifest, hasManifest, err := workspaceManifestIdentity(canonical, destination.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -149,20 +161,29 @@ func (u *workspaceUse) validate() error {
 	if err != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(current, u.identity) {
 		return errors.New("workspace root was removed or replaced while the operation waited")
 	}
-	manifest, exists, err := workspaceManifestIdentity(u.root)
+	manifest, exists, err := workspaceManifestIdentity(u.root, "")
 	if err != nil || exists != u.hasManifest || manifest != u.manifest {
 		return errors.New("workspace manifest identity changed while the operation waited")
 	}
 	return nil
 }
 
-func workspaceManifestIdentity(root string) ([sha256.Size]byte, bool, error) {
-	data, _, err := readBoundedManifest(filepath.Join(root, "tadx.yaml"))
-	if errors.Is(err, os.ErrNotExist) {
+func workspaceManifestIdentity(root, expectedID string) ([sha256.Size]byte, bool, error) {
+	data, mode, err := readBoundedManifest(filepath.Join(root, "tadx.yaml"))
+	if expectedID == "" && errors.Is(err, os.ErrNotExist) {
 		return [sha256.Size]byte{}, false, nil
 	}
 	if err != nil {
 		return [sha256.Size]byte{}, false, err
+	}
+	if expectedID != "" {
+		manifest, err := decodeManifest(data, mode, false)
+		if err != nil {
+			return [sha256.Size]byte{}, false, err
+		}
+		if manifest.Workspace.ID != expectedID {
+			return [sha256.Size]byte{}, false, errors.New("workspace identity changed after selection")
+		}
 	}
 	return sha256.Sum256(data), true, nil
 }

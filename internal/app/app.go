@@ -559,6 +559,7 @@ func (s *pullService) Execute(ctx context.Context, input workbookops.PullInput) 
 	if input.Preview {
 		downloads = workspacecore.NewTemporaryDownloads()
 	} else {
+		ctx = workspacecore.WithPullDestination(ctx, resolvedWorkspace)
 		downloads = workspacecore.NewDownloads(input.Workspace)
 	}
 	defer downloads.Close()

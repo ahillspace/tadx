@@ -1029,6 +1029,10 @@ func readManifest(root string, allowLegacy bool) (manifestFile, error) {
 	if err != nil {
 		return manifestFile{}, err
 	}
+	return decodeManifest(data, mode, allowLegacy)
+}
+
+func decodeManifest(data []byte, mode os.FileMode, allowLegacy bool) (manifestFile, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	var parsed struct {

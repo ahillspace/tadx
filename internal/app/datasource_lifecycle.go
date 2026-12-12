@@ -38,6 +38,7 @@ func (c *remoteContentCommands) PullDatasource(ctx context.Context, input dataso
 		return datasourceops.PullOutput{}, remoteSetupError("datasource.pull", input.Environment, input.Site, connection.environment, err)
 	}
 
+	ctx = workspacecore.WithPullDestination(ctx, workspace)
 	downloads := workspacecore.NewDownloads(input.Workspace)
 	defer downloads.Close()
 	reader := datasourcePullReader{datasources: connection.datasources, lineage: connection.lineage, downloads: downloads}

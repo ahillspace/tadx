@@ -62,6 +62,10 @@ func (d *Downloads) File(ctx context.Context, download func(io.Writer) error) (_
 		if err := d.open(ctx); err != nil {
 			return "", err
 		}
+	} else if d.use != nil {
+		if err := d.use.validate(); err != nil {
+			return "", err
+		}
 	}
 	file, err := os.CreateTemp(d.directory, "payload-")
 	if err != nil {

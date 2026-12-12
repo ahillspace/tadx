@@ -321,3 +321,64 @@ func TestContentPullBatchKeepsNestedIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestContentPullRejectsReplacedWorkspace(t *testing.T) {
+	for _, kind := range []string{"workbook", "datasource", "flow"} {
+		for _, phase := range []string{"lookup", "download"} {
+			t.Run(kind+"/"+phase, func(t *testing.T) {
+				var root, replacement string
+				fixture := projectSelectorFixture(t)
+				detail := "/api/3.29/sites/site-1/" + kind + "s/found"
+				server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case detail:
+						if phase == "lookup" {
+							if err := os.Rename(root, root+".old"); err != nil {
+								t.Error(err)
+							}
+							if err := os.Rename(replacement, root); err != nil {
+								t.Error(err)
+							}
+						}
+						fmt.Fprintf(w, `<tsResponse><%[1]s id="found" name="Found"><project id="project-1" name="Operations"/></%[1]s></tsResponse>`, kind)
+					case detail + "/content":
+						if phase == "download" {
+							// Leave the staged payload available, but change its workspace identity.
+							manifest, err := os.ReadFile(filepath.Join(replacement, "tadx.yaml"))
+							if err != nil {
+								t.Error(err)
+							}
+							if err := os.WriteFile(filepath.Join(root, "tadx.yaml"), manifest, 0o600); err != nil {
+								t.Error(err)
+							}
+						}
+						ext := map[string]string{"workbook": "twb", "datasource": "tds", "flow": "tfl"}[kind]
+						w.Header().Set("Content-Disposition", `attachment; filename="Found.`+ext+`"`)
+						if kind == "flow" {
+							fmt.Fprint(w, `{"nodes":{}}`)
+						} else {
+							fmt.Fprintf(w, "<%s/>", kind)
+						}
+					default:
+						fixture(w, r)
+					}
+				}))
+				defer server.Close()
+				options := diagnosticOptions(t, server)
+				root = createNamedWorkspace(t, options.ConfigPath, "work")
+				replacement = createNamedWorkspace(t, options.ConfigPath, "replacement")
+				args := []string{"content", kind, "pull", "--workspace", "work", "--batch-file", writePullIdentityBatch(t, `[{"id":"found"}]`)}
+				code, doc := resultContractJSON(t, args, options)
+				if code != 1 || !strings.Contains(fmt.Sprint(doc), "workspace identity changed") {
+					t.Errorf("code=%d doc=%v", code, doc)
+				}
+				requirePullIdentityArtifacts(t, root, kind, 0)
+				if phase == "lookup" {
+					if _, err := os.Stat(filepath.Join(root, ".tadx", "tmp")); !os.IsNotExist(err) {
+						t.Errorf("staging created in replacement workspace: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
