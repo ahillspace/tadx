@@ -3,12 +3,11 @@ package workspace
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/errs"
 )
-
-var cleanAdmittedClasses = map[string]bool{"temporary": true, "cache": true, "logs": true, "all": true}
 
 // CleanInput selects one workspace and one admitted disposable-state class.
 type CleanInput struct {
@@ -81,18 +80,22 @@ type CleanStore interface {
 	Clean(context.Context, CleanInput) (CleanResult, error)
 }
 
-// ValidateCleanInput checks the class before any batch row runs.
-func ValidateCleanInput(input CleanInput) error {
-	if !cleanAdmittedClasses[input.Class] {
-		message := "workspace cleanup requires --workspace and --class temporary, cache, logs, or all"
-		return &errs.Error{ID: "workspace.clean.usage", Kind: errs.KindUsage, Operation: "workspace.clean", Summary: message, Cause: errors.New(message), Retryable: errs.Bool(false), CorrectiveAction: "Select one exact workspace and disposable cleanup class."}
+// Classes validates the selection and expands all into disjoint cleanup targets.
+func (input CleanInput) Classes() ([]string, error) {
+	classes := []string{"temporary", "cache", "logs"}
+	if input.Class == "all" {
+		return classes, nil
 	}
-	return nil
+	if !slices.Contains(classes, input.Class) {
+		message := "workspace cleanup requires --workspace and --class temporary, cache, logs, or all"
+		return nil, &errs.Error{ID: "workspace.clean.usage", Kind: errs.KindUsage, Operation: "workspace.clean", Summary: message, Cause: errors.New(message), Retryable: errs.Bool(false), CorrectiveAction: "Select one exact workspace and disposable cleanup class."}
+	}
+	return []string{input.Class}, nil
 }
 
 // Clean validates and applies one local cleanup operation.
 func (a *Service) Clean(ctx context.Context, input CleanInput) (CleanOutput, error) {
-	if err := ValidateCleanInput(input); err != nil {
+	if _, err := input.Classes(); err != nil {
 		return CleanOutput{}, err
 	}
 	result, err := a.Cleaner.Clean(ctx, input)

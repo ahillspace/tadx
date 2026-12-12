@@ -98,7 +98,22 @@ func prepareUnregister(ctx context.Context, deps Dependencies, input *workspacea
 	}
 	target := deps.BatchUnregister(ctx, input.Name)
 	input.Prepared = &target
-	recordWorkspaceRemoval(ctx, input.Name, target.Name)
+	recordWorkspaceRemoval(ctx, input.Name, target.Name, "")
+	return nil
+}
+
+func prepareWorkspaceClean(ctx context.Context, deps Dependencies, input workspaceaction.CleanInput) error {
+	classes, err := input.Classes()
+	if err != nil || !batchinput.Active(ctx) {
+		return err
+	}
+	workspace, err := batchRegistration(ctx, deps, input.Workspace)
+	if err != nil {
+		return err
+	}
+	for _, class := range classes {
+		recordWorkspaceRemoval(ctx, input.Workspace, workspace.Name, class)
+	}
 	return nil
 }
 
@@ -110,15 +125,15 @@ func prepareWorkspaceDelete(ctx context.Context, deps Dependencies, selector str
 	if err != nil {
 		return err
 	}
-	recordWorkspaceRemoval(ctx, selector, workspace.Name)
+	recordWorkspaceRemoval(ctx, selector, workspace.Name, "")
 	return nil
 }
 
-func recordWorkspaceRemoval(ctx context.Context, selector, name string) {
+func recordWorkspaceRemoval(ctx context.Context, selector, name, class string) {
 	// Retain the positional duplicate check for unresolved rows and file
 	// selectors with surrounding whitespace. A protected default still has a key.
-	batchinput.Record(ctx, batchinput.Target{ResourceKind: "workspace.selector", ResourceID: strings.TrimSpace(selector)})
+	batchinput.Record(ctx, batchinput.Target{ResourceKind: "workspace.selector", ResourceID: strings.TrimSpace(selector), Collection: class})
 	if name != "" {
-		batchinput.Record(ctx, batchinput.Target{ResourceKind: "workspace.registration", ResourceID: name})
+		batchinput.Record(ctx, batchinput.Target{ResourceKind: "workspace.registration", ResourceID: name, Collection: class})
 	}
 }
