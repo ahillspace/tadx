@@ -147,6 +147,11 @@ func TestFlowLookupsRequireCompletePages(t *testing.T) {
 			for _, pages := range []map[int]tableauflow.Page{
 				{1: {Number: 1, Size: 2, Total: 3, Items: []tableauflow.Flow{match}}, 2: {Number: 2, Size: 2, Total: 3, Items: []tableauflow.Flow{other}}},
 				{1: {Number: 1, Size: 2, Total: 2, Items: []tableauflow.Flow{other}}},
+				{1: {Number: 1, Size: 2, Total: 2, Items: []tableauflow.Flow{other, other}}},
+				{
+					1: {Number: 1, Size: 1, Total: 2, Items: []tableauflow.Flow{match}},
+					2: {Number: 2, Size: 1, Total: 2, Items: []tableauflow.Flow{match}},
+				},
 			} {
 				adapter := resourceflow.NewAdapter(&flowClient{pages: pages}, paths{"p-1": "Operations"})
 				if item, err := adapter.ResolveFlow(t.Context(), identity.Selector{Name: name, ProjectLUID: "p-1"}); err == nil || !strings.Contains(err.Error(), "pagination") {
