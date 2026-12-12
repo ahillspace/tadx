@@ -66,12 +66,13 @@ func clean(ctx context.Context, selected Record, class string, preview bool) (re
 	if !ok {
 		return CleanResult{}, fmt.Errorf("unsupported workspace cleanup class %q", class)
 	}
+	var use *workspaceUse
 	if preview {
 		if _, _, err := workspaceManifestIdentity(root, selected.ID); err != nil {
 			return CleanResult{}, err
 		}
 	} else {
-		use, err := beginWorkspaceUse(ctx, selected, false)
+		use, err = beginWorkspaceUse(ctx, selected, false)
 		if err != nil {
 			return CleanResult{}, err
 		}
@@ -109,6 +110,9 @@ func clean(ctx context.Context, selected Record, class string, preview bool) (re
 			continue
 		}
 		if !preview {
+			if err := use.validate(); err != nil {
+				return result, err
+			}
 			if err := os.RemoveAll(target); err != nil {
 				return result, fmt.Errorf("remove disposable workspace state %q: %w", child, err)
 			}
