@@ -909,28 +909,31 @@ func canonicalWorkbookPath(directory, payload string) (string, error) {
 	if extension != ".twb" && extension != ".twbx" {
 		return "", fmt.Errorf("unsupported workbook canonical payload %q", payload)
 	}
+	return inspectCanonicalPayload("workbook", directory, payload)
+}
+
+func inspectCanonicalPayload(kind, directory, payload string) (string, error) {
 	canonical := filepath.Join(directory, payload)
 	info, err := os.Lstat(canonical)
 	if err != nil {
-		return "", fmt.Errorf("inspect canonical workbook: %w", err)
+		return "", fmt.Errorf("inspect canonical %s: %w", kind, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("workbook canonical payload %q must not be a symbolic link", payload)
+		return "", fmt.Errorf("%s canonical payload %q must not be a symbolic link", kind, payload)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("workbook canonical payload %q must be a regular file", payload)
+		return "", fmt.Errorf("%s canonical payload %q must be a regular file", kind, payload)
 	}
 	resolvedDirectory, err := filepath.EvalSymlinks(directory)
 	if err != nil {
-		return "", fmt.Errorf("resolve workbook artifact directory: %w", err)
+		return "", fmt.Errorf("resolve %s artifact directory: %w", kind, err)
 	}
 	resolvedCanonical, err := filepath.EvalSymlinks(canonical)
 	if err != nil {
-		return "", fmt.Errorf("resolve canonical workbook: %w", err)
+		return "", fmt.Errorf("resolve canonical %s: %w", kind, err)
 	}
-	relative, err := filepath.Rel(resolvedDirectory, resolvedCanonical)
-	if err != nil || filepath.IsAbs(relative) || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("workbook canonical payload %q escapes its artifact directory", payload)
+	if !pathContained(resolvedDirectory, resolvedCanonical) {
+		return "", fmt.Errorf("%s canonical payload %q escapes its artifact directory", kind, payload)
 	}
 	return canonical, nil
 }

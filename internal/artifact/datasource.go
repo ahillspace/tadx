@@ -605,29 +605,7 @@ func canonicalDatasourcePath(directory, payload string) (string, error) {
 	if extension != ".tds" && extension != ".tdsx" {
 		return "", fmt.Errorf("unsupported datasource canonical payload %q", payload)
 	}
-	canonical := filepath.Join(directory, payload)
-	info, err := os.Lstat(canonical)
-	if err != nil {
-		return "", fmt.Errorf("inspect canonical datasource: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("datasource canonical payload %q must not be a symbolic link", payload)
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("datasource canonical payload %q must be a regular file", payload)
-	}
-	resolvedDirectory, err := filepath.EvalSymlinks(directory)
-	if err != nil {
-		return "", fmt.Errorf("resolve datasource artifact directory: %w", err)
-	}
-	resolvedCanonical, err := filepath.EvalSymlinks(canonical)
-	if err != nil {
-		return "", fmt.Errorf("resolve canonical datasource: %w", err)
-	}
-	if !pathContained(resolvedDirectory, resolvedCanonical) {
-		return "", fmt.Errorf("datasource canonical payload %q escapes its artifact directory", payload)
-	}
-	return canonical, nil
+	return inspectCanonicalPayload("datasource", directory, payload)
 }
 
 func validateDatasourceView(directory string) error {
