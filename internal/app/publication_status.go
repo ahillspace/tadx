@@ -792,28 +792,25 @@ func countPublicationItems(object map[string]any) {
 	}
 }
 
-func publicationHasFailure(data []byte) bool {
-	if len(data) == 0 {
-		return false
-	}
+func publicationContains(data []byte, matches func(map[string]any) bool) bool {
 	var value any
-	if json.Unmarshal(data, &value) != nil {
+	if len(data) == 0 || json.Unmarshal(data, &value) != nil {
 		return false
 	}
 	var visit func(any) bool
 	visit = func(value any) bool {
-		switch typed := value.(type) {
+		switch v := value.(type) {
 		case map[string]any:
-			if status, _ := typed["status"].(string); status == "failed" || status == "cancelled" || status == "partial_failure" || status == "skipped" {
+			if matches(v) {
 				return true
 			}
-			for _, child := range typed {
+			for _, child := range v {
 				if visit(child) {
 					return true
 				}
 			}
 		case []any:
-			for _, child := range typed {
+			for _, child := range v {
 				if visit(child) {
 					return true
 				}
@@ -824,36 +821,18 @@ func publicationHasFailure(data []byte) bool {
 	return visit(value)
 }
 
+func publicationHasFailure(data []byte) bool {
+	return publicationContains(data, func(object map[string]any) bool {
+		status, _ := object["status"].(string)
+		return status == "failed" || status == "cancelled" || status == "partial_failure" || status == "skipped"
+	})
+}
+
 func publicationHasPending(data []byte) bool {
-	if len(data) == 0 {
-		return false
-	}
-	var value any
-	if json.Unmarshal(data, &value) != nil {
-		return false
-	}
-	var visit func(any) bool
-	visit = func(value any) bool {
-		switch typed := value.(type) {
-		case map[string]any:
-			if status, _ := typed["status"].(string); status == "pending" || status == "running" || status == "queued" || status == "unknown" || status == "destination_pending" {
-				return true
-			}
-			for _, child := range typed {
-				if visit(child) {
-					return true
-				}
-			}
-		case []any:
-			for _, child := range typed {
-				if visit(child) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return visit(value)
+	return publicationContains(data, func(object map[string]any) bool {
+		status, _ := object["status"].(string)
+		return status == "pending" || status == "running" || status == "queued" || status == "unknown" || status == "destination_pending"
+	})
 }
 
 func publicationSnapshotStatus(record operationrun.Record) string {
@@ -880,75 +859,24 @@ func publicationDestinationUnresolved(record operationrun.Record) bool {
 }
 
 func publicationNeedsDestination(data []byte) bool {
-	var value any
-	if json.Unmarshal(data, &value) != nil {
-		return false
-	}
-	var visit func(any) bool
-	visit = func(value any) bool {
-		switch object := value.(type) {
-		case map[string]any:
-			if verification, _ := object["verification"].(string); strings.HasPrefix(verification, "destination_") {
-				return true
-			}
-			for _, child := range object {
-				if visit(child) {
-					return true
-				}
-			}
-		case []any:
-			for _, child := range object {
-				if visit(child) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return visit(value)
+	return publicationContains(data, func(object map[string]any) bool {
+		verification, _ := object["verification"].(string)
+		return strings.HasPrefix(verification, "destination_")
+	})
 }
 
 func publicationTarget(record operationrun.Record) (string, string) {
 	for _, data := range [][]byte{record.FullResult, record.CompactResult, record.LiveResults} {
-		if environment, site, ok := findPublicationTarget(data); ok {
+		var environment, site string
+		if publicationContains(data, func(object map[string]any) bool {
+			environment, _ = object["environment"].(string)
+			site, _ = object["site"].(string)
+			return environment != "" || site != ""
+		}) {
 			return environment, site
 		}
 	}
 	return "", ""
-}
-
-func findPublicationTarget(data []byte) (string, string, bool) {
-	if len(data) == 0 {
-		return "", "", false
-	}
-	var value any
-	if json.Unmarshal(data, &value) != nil {
-		return "", "", false
-	}
-	var visit func(any) (string, string, bool)
-	visit = func(value any) (string, string, bool) {
-		switch typed := value.(type) {
-		case map[string]any:
-			environment, _ := typed["environment"].(string)
-			site, _ := typed["site"].(string)
-			if environment != "" || site != "" {
-				return environment, site, true
-			}
-			for _, child := range typed {
-				if environment, site, ok := visit(child); ok {
-					return environment, site, true
-				}
-			}
-		case []any:
-			for _, child := range typed {
-				if environment, site, ok := visit(child); ok {
-					return environment, site, true
-				}
-			}
-		}
-		return "", "", false
-	}
-	return visit(value)
 }
 
 func (r *runtimeDependencies) publicationReceiptStore() (jobmonitor.Store, error) {

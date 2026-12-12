@@ -461,32 +461,10 @@ func compactPublicationResult(value any, configPath string) (json.RawMessage, er
 }
 
 func containsUnfinished(data json.RawMessage) bool {
-	var value any
-	if json.Unmarshal(data, &value) != nil {
-		return false
-	}
-	var pending func(any) bool
-	pending = func(value any) bool {
-		switch v := value.(type) {
-		case map[string]any:
-			if state, _ := v["status"].(string); state == "pending" || state == "running" || state == "queued" || state == "accepted" {
-				return true
-			}
-			for _, child := range v {
-				if pending(child) {
-					return true
-				}
-			}
-		case []any:
-			for _, child := range v {
-				if pending(child) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return pending(value)
+	return publicationContains(data, func(object map[string]any) bool {
+		status, _ := object["status"].(string)
+		return status == "pending" || status == "running" || status == "queued" || status == "accepted"
+	})
 }
 
 func publicationCheckCommand(record operationrun.Record) string {
