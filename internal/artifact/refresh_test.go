@@ -275,3 +275,45 @@ func TestWorkbookRemovalAfterRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowRefreshPreservesSaveDuringParentSync(t *testing.T) {
+	manager := NewFlowManager(nil)
+	input := FlowPull{Workspace: createFlowWorkspace(t), Filename: "Daily.tfl", PayloadPath: PayloadFile(t, []byte("original")), Metadata: validFlowMetadata(), Lineage: LineageDocument{Direction: "both", Depth: 1}}
+	first, err := manager.Pull(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backup string
+	rename := manager.operations.rename
+	manager.operations.rename = func(from, to string) error {
+		if from == first.ArtifactPath {
+			backup = to
+		}
+		return rename(from, to)
+	}
+	syncDir := manager.operations.syncDir
+	manager.operations.syncDir = func(path string) error {
+		// Model a save through an existing descriptor without holding one
+		// across the rename, which would block it on Windows.
+		if backup != "" && path == filepath.Dir(first.ArtifactPath) {
+			if err := os.WriteFile(filepath.Join(backup, input.Filename), []byte("saved by editor"), 0o600); err != nil {
+				return err
+			}
+		}
+		return syncDir(path)
+	}
+	input.PayloadPath = PayloadFile(t, []byte("replacement"))
+	result, err := manager.Pull(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFileContent(t, result.CanonicalPath, "replacement")
+	if !strings.HasSuffix(backup, workbookPendingSuffix) {
+		t.Fatalf("expected a pending backup, got %q", backup)
+	}
+	assertFileContent(t, filepath.Join(backup, input.Filename), "saved by editor")
+	warnings := strings.Join(result.Warnings, " ")
+	if !strings.Contains(warnings, filepath.Base(backup)) || strings.Contains(warnings, input.Workspace) {
+		t.Fatalf("expected a relative backup warning, got %v", result.Warnings)
+	}
+}

@@ -1072,6 +1072,11 @@ func replaceDirectory(ctx context.Context, staging, target, original string, ope
 		return nil, fmt.Errorf("sync artifact root: %w", err)
 	}
 	if backup != "" {
+		// An open editor can still write to the displaced files during install.
+		// Keep the backup pending so recovery also preserves those changes.
+		if err := verifyPullSnapshot(ctx, backup, original); err != nil {
+			return []string{fmt.Sprintf("artifact replacement committed, but the previous files changed or could not be verified; review backup %q for local edits", filepath.Base(backup))}, nil
+		}
 		if err := operations.removeAll(backup); err != nil {
 			var warnings []string
 			committed := strings.TrimSuffix(backup, workbookPendingSuffix)
