@@ -814,11 +814,25 @@ func sanitizeDiagnostic(value string, secrets []string) string {
 	return strings.TrimSpace(value[:limit]) + suffix
 }
 
+// Keep cancellation recognizable without retaining the original, potentially sensitive error.
+type redactedContextError struct {
+	error
+	cause error
+}
+
+func (e redactedContextError) Is(target error) bool { return target == e.cause }
+
 func redact(err error, secrets []string) error {
 	if err == nil {
 		return nil
 	}
-	return errors.New(sanitizeDiagnostic(err.Error(), secrets))
+	safe := errors.New(sanitizeDiagnostic(err.Error(), secrets))
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return redactedContextError{safe, cause}
+		}
+	}
+	return safe
 }
 
 // Page is the normalized classic REST pagination envelope.

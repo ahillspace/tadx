@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -364,6 +365,17 @@ func TestTransportClassifiesCancellationAsNonretryable(t *testing.T) {
 				t.Fatalf("retry advice = %#v, error = %v", advice, err)
 			}
 		})
+	}
+}
+
+func TestTransportRedactedBodyErrorPreservesDeadline(t *testing.T) {
+	original := fmt.Errorf("fixture-secret: %w", context.DeadlineExceeded)
+	transport := NewTransport(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: errorReader{err: original}}, nil
+	})}, "3.29", nil)
+	_, err := transport.Do(t.Context(), nil, Request{Method: http.MethodGet, ServerURL: "https://tableau.example", Path: "/request", Operation: "workbook.list", Secrets: []string{"fixture-secret"}})
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, original) || err.Error() != "read Tableau workbook.list response: [REDACTED]: context deadline exceeded" {
+		t.Fatalf("redacted read error = %v", err)
 	}
 }
 

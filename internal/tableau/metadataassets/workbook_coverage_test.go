@@ -1,6 +1,7 @@
 package metadataassets
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -177,6 +178,25 @@ func TestWorkbookInventoryBeyondFirstHundredSurvivesDetailFailure(t *testing.T) 
 		if datasource.Complete {
 			t.Fatalf("detail coverage invented: %+v", datasource)
 		}
+	}
+}
+
+func TestWorkbookCancellationStopsPublishedEnrichment(t *testing.T) {
+	c := fixtureClient(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request after cancellation")
+	})
+	out := value.MetadataWorkbookDatasources{Datasources: []value.MetadataWorkbookDatasource{
+		{Parents: []value.MetadataIdentity{
+			{MetadataID: "parent-1", LUID: "ds-1", Name: "First"},
+			{MetadataID: "parent-2", LUID: "ds-2", Name: "Second"},
+		}},
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	requests := 0
+	err := c.workbookPublishedDescriptions(ctx, &out, &requests, true)
+	if !errors.Is(err, context.Canceled) || requests != 1 || len(out.Datasources) != 3 || len(out.Datasources[2].Warnings) != 0 {
+		t.Fatalf("requests=%d, datasources=%+v, err=%v", requests, out.Datasources, err)
 	}
 }
 
