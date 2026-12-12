@@ -446,3 +446,46 @@ func TestInspectUnknownSynchronousPublicationPreservesReturnedFields(t *testing.
 		}
 	}
 }
+
+func TestInspectPublicationOperationShowsReceiptsMissingFromProgress(t *testing.T) {
+	store := operationrun.Store{Directory: t.TempDir()}
+	record, err := store.Create(operationrun.Request{Operation: "workbook.publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := jobmonitor.Store{Directory: t.TempDir()}
+	for _, id := range []string{"later", "earlier"} {
+		path, err := receipts.Save(t.Context(), jobmonitor.Receipt{
+			Version: 1, ReceiptID: id, Operation: record.Operation, Environment: "dev", AcceptedAt: time.Now().UTC(),
+			Observation: value.JobStatus{Status: "succeeded", ResourceID: id}, Verification: "confirmed",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.ReceiptPaths = append(record.ReceiptPaths, path)
+	}
+	// Neither final projection fit. The last progress update links only one receipt.
+	_, err = store.Update(record.ID, func(current *operationrun.Record) error {
+		current.Phase = operationrun.PhaseRemotePending
+		current.ExitCode = new(1)
+		current.FinishedAt = time.Now().UTC()
+		current.ReceiptPaths = record.ReceiptPaths
+		current.LiveResults = json.RawMessage(`{"status":"running","total":3,"pending":3,"items":[{"status":"pending","result":{"receipt_path":"` + filepath.ToSlash(record.ReceiptPaths[1]) + `"}},{"status":"running"},{"status":"running"}]}`)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := Options{OperationDirectory: store.Directory, JobDirectory: receipts.Directory, ConfigPath: filepath.Join(t.TempDir(), "config.yaml")}
+	for _, flags := range [][]string{nil, {"--full"}} {
+		result := inspectPublicationOperationThroughCLI(t, record.ID, options, flags...)
+		jobs, _ := result["accepted_jobs"].([]any)
+		if len(jobs) != 1 || result["status"] != "pending" || result["pending"] != float64(2) || result["succeeded"] != float64(1) {
+			t.Fatalf("lost receipt or incorrectly assigned a batch row: %#v", result)
+		}
+		job := jobs[0].(map[string]any)
+		if job["status"] != "succeeded" || job["workbook_luid"] != "later" || job["verification"] != "confirmed" || (job["receipt_path"] != nil) != (len(flags) > 0) {
+			t.Fatalf("incorrect accepted job: %#v", job)
+		}
+	}
+}

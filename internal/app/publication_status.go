@@ -87,6 +87,25 @@ func (r *runtimeDependencies) inspectPublicationOperation(ctx context.Context, i
 			}
 		}
 		view.Items = items
+		if record.Phase == operationrun.PhaseRemotePending && len(record.FullResult) == 0 && len(items) > 0 {
+			// Compact rendering strips receipt paths. Match against the retained
+			// progress before that step, never by parallel completion order.
+			snapshot, _ := view.FullSnapshot.(map[string]any)
+			if rows, ok := snapshot["items"].([]any); ok {
+				matched := make(map[string]bool)
+				publicationValueContains(rows, func(object map[string]any) bool {
+					if item, ok := matchingPublicationItem(object, items); ok {
+						matched[item.ReceiptPath] = true
+					}
+					return len(matched) == len(items)
+				})
+				for _, item := range items {
+					if !matched[item.ReceiptPath] {
+						view.Unmatched = append(view.Unmatched, item)
+					}
+				}
+			}
+		}
 		result.Warnings = append(result.Warnings, warnings...)
 	}
 	control, controlErr := store.ReadCancel(record.ID)
@@ -819,6 +838,10 @@ func publicationContains(data []byte, matches func(map[string]any) bool) bool {
 	if len(data) == 0 || json.Unmarshal(data, &value) != nil {
 		return false
 	}
+	return publicationValueContains(value, matches)
+}
+
+func publicationValueContains(value any, matches func(map[string]any) bool) bool {
 	var visit func(any) bool
 	visit = func(value any) bool {
 		switch v := value.(type) {
