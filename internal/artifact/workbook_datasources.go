@@ -341,7 +341,6 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 		stack       []string
 		rootSeen    bool
 		datasources []WorkbookDatasource
-		consumed    int64
 		live        bool
 		liveDepth   int
 		caption     string
@@ -378,6 +377,7 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 				return nil, err
 			}
 		}
+		start := decoder.InputOffset()
 		token, err := decoder.Token()
 		if err == io.EOF {
 			break
@@ -388,9 +388,7 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 			}
 			return nil, errors.New("workbook definition contains invalid XML")
 		}
-		end := decoder.InputOffset()
-		raw := recorder.take(end - consumed)
-		consumed = end
+		raw := recorder.take(decoder.InputOffset() - start)
 		part := segment{raw: raw}
 		switch token := token.(type) {
 		case xml.StartElement:
@@ -463,6 +461,12 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 			}
 			stack = stack[:len(stack)-1]
 		case xml.CharData:
+			// encoding/xml reports a leading UTF-8 BOM as text. Only a literal
+			// prefix is a BOM, and the upload copy must retain its original bytes.
+			const bom = "\ufeff"
+			if start == 0 && bytes.HasPrefix(raw, []byte(bom)) {
+				token = bytes.TrimPrefix(token, []byte(bom))
+			}
 			if len(stack) == 0 && len(bytes.TrimSpace(token)) != 0 {
 				return nil, errors.New("workbook definition contains text outside its root")
 			}
