@@ -215,7 +215,11 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		if receipt.Observation.ID != "" && receipt.Verification != "confirmed" {
 			fromOperation = restorePublicationJob(&receipt, savedResult(item.ReceiptPath))
 		}
-		item.Name, item.Project = receipt.Name, receipt.ProjectID
+		// An unknown synchronous response may have returned a different
+		// destination or none at all. Preserve the result's own evidence.
+		if receipt.Observation.ID != "" || receipt.Observation.Status != "unknown" {
+			item.Name, item.Project = receipt.Name, receipt.ProjectID
+		}
 		item.JobID = receipt.Observation.ID
 		if !finished && environment == "" {
 			environment, site = receipt.Environment, receipt.Site

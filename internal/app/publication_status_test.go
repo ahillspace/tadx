@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -385,6 +386,52 @@ func TestInspectPublicationOperationKeepsUnresolvedBatchAfterSnapshotFailure(t *
 			if batch["status"] != "partial_failure" || batch["succeeded"] != float64(1) || batch["pending"] != float64(1) || batch["failed"] != float64(1) {
 				t.Fatalf("incorrect reconciled batch: %+v", batch)
 			}
+		}
+	}
+}
+
+func TestInspectUnknownSynchronousPublicationPreservesReturnedFields(t *testing.T) {
+	for _, tc := range []struct{ id, fields string }{
+		{"returned-id", `,"workbook_luid":"returned-id","workbook_name":"returned","project_luid":"actual"`},
+		{"returned-id", `,"workbook_luid":"returned-id"`},
+		{"", ""},
+	} {
+		store := operationrun.Store{Directory: t.TempDir()}
+		record, err := store.Create(operationrun.Request{Operation: "workbook.publish"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipts := jobmonitor.Store{Directory: t.TempDir()}
+		path, err := receipts.Save(t.Context(), jobmonitor.Receipt{
+			Version: 1, ReceiptID: "uncertain", Operation: record.Operation, Environment: "dev", AcceptedAt: time.Now().UTC(),
+			Name: "requested", ProjectID: "target", Observation: value.JobStatus{Status: "unknown", ResourceID: tc.id},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := json.RawMessage(`{"result":{"status":"unknown","receipt_path":"` + filepath.ToSlash(path) + `"` + tc.fields + `}}`)
+		_, err = store.Update(record.ID, func(current *operationrun.Record) error {
+			current.Phase = operationrun.PhaseFailed
+			current.ExitCode = new(1)
+			current.ReceiptPaths = []string{path}
+			current.CompactResult, current.FullResult = data, data
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime := runtimeDependencies{operationDirectory: store.Directory, jobDirectory: receipts.Directory}
+		result, err := runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var original map[string]any
+		if err := json.Unmarshal(data, &original); err != nil {
+			t.Fatal(err)
+		}
+		got := result.Operation.FullSnapshot.(map[string]any)["result"]
+		if !reflect.DeepEqual(got, original["result"]) {
+			t.Errorf("inspected result = %v, want %v", got, original["result"])
 		}
 	}
 }
