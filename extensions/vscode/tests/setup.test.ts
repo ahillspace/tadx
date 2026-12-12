@@ -437,3 +437,40 @@ test('POSIX setup inspection skips non-executable PATH entries like the CLI clie
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('installer diagnostics offer bounded recovery hints without confirming an outcome or exposing stderr', async () => {
+  for (const [diagnostic, hint] of [
+    ['Another installer is using this directory.', /wait for .*installer/i],
+    ['A previous installer exited without releasing this directory.', /confirm no installer is running.*\.tadx-install\.lock/i],
+    ['The installation target changed after preview.', /new setup preview/i],
+    ['Unexpected failure', /Inspect the installed CLI and Guidance/],
+  ] as const) {
+    const f = await fixture(async () => ({ stdout: '', stderr: `TADX installer error: ${diagnostic} private diagnostic`, exitCode: 1 }));
+    try {
+      const plan = await f.service.prepareInstall(release);
+      await assert.rejects(f.service.execute(plan, consent), error => {
+        assert.ok(error instanceof SetupError);
+        assert.equal(error.outcome, 'unknown');
+        assert.match(error.message, hint);
+        assert.match(error.message, /rollback is not confirmed/);
+        assert.doesNotMatch(error.message, /private diagnostic/);
+        return true;
+      });
+    } finally { await f.cleanup(); }
+  }
+});
+
+test('failure to start the version check after installer success keeps the installation outcome unknown', async () => {
+  let target = '';
+  const f = await fixture(async (_executable, args) => {
+    if (args[0] === 'version') throw new SetupError('Version check could not start.');
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, 'installed binary');
+    return { stdout: '', stderr: '', exitCode: 0 };
+  });
+  try {
+    const plan = await f.service.prepareInstall(release);
+    target = plan.executablePath;
+    await assert.rejects(f.service.execute(plan, consent), error => error instanceof SetupError && error.outcome === 'unknown');
+  } finally { await f.cleanup(); }
+});

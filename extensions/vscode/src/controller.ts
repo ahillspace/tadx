@@ -74,11 +74,15 @@ export class Controller implements vscode.Disposable {
   getSnapshot(): PanelSnapshot { return this.inventory.snapshot(this.operations.busy || this.choosing); }
   getCompatibility(): CLICompatibility | undefined { return this.client.compatibilityReport; }
 
+  private logCompatibility(report: CLICompatibility): void {
+    this.output.appendLine(`TADX ${report.version}: ${report.issues.length ? report.issues.join('; ') : 'extension command capabilities available'}.`);
+  }
+
   async refreshCompatibility(): Promise<void> {
     if (!vscode.workspace.isTrusted || this.disposed) return;
     try {
       const report = await this.client.checkCompatibility();
-      this.output.appendLine(`TADX ${report.version}: ${report.issues.length ? report.issues.join('; ') : 'extension command capabilities available'}.`);
+      this.logCompatibility(report);
       if (report.issues.length) {
         void vscode.window.showWarningMessage(`TADX ${report.version} has limited extension support: ${report.issues.join('; ')}. Supported commands remain available.`, 'TADX CLI Setup', 'Upgrade Guide')
           .then(action => action === 'TADX CLI Setup' ? vscode.commands.executeCommand('tadx.cliStatus')
@@ -202,16 +206,32 @@ export class Controller implements vscode.Disposable {
     if (stopped !== 'All TADX Work Has Finished' || this.disposed) return;
     const verb = action === 'install' ? 'Install' : plan.currentVersion?.replace(/^v/, '') === release.version ? 'Repair' : 'Update';
     const approved = await vscode.window.showWarningMessage(`${verb} TADX ${release.version} at ${plan.executablePath}?`,
-      { modal: true, detail: `This installs the verified CLI archive and refreshes bundled agent Guidance for detected supported tools on this workspace host.${plan.currentVersion ? ` Current version: ${plan.currentVersion}.` : ''}\nPATH changes: ${choices.some(item => item.id === 'path') ? 'enabled' : 'disabled'}. Shell completion changes: ${choices.some(item => item.id === 'completion') ? 'enabled' : 'disabled'}.` },
+      { modal: true, detail: `This installs the verified CLI archive and refreshes bundled agent Guidance for detected supported tools on this workspace host. If no supported tools are detected, portable Guidance is installed in ~/.agents/skills.${plan.currentVersion ? ` Current version: ${plan.currentVersion}.` : ''}\nPATH changes: ${choices.some(item => item.id === 'path') ? 'enabled' : 'disabled'}. Shell completion changes: ${choices.some(item => item.id === 'completion') ? 'enabled' : 'disabled'}.` },
       `${verb} CLI and Guidance`);
     if (approved !== `${verb} CLI and Guidance` || this.disposed) return;
     const installed = await this.client.withMaintenance(() => this.withProgress(`${verb} TADX ${release.version}`, signal => this.setup.execute(plan, {
       guidanceConsent: true, otherTransfersStopped: true, modifyPath: choices.some(item => item.id === 'path'), completion: choices.some(item => item.id === 'completion'),
     }, signal)));
-    const report = await new TadxClient(installed.executablePath).checkCompatibility();
-    this.output.appendLine(`Installed TADX ${installed.version}: ${report.issues.length ? report.issues.join('; ') : 'extension command capabilities available'}.`);
-    await vscode.workspace.getConfiguration('tadx').update('executablePath', installed.executablePath, vscode.ConfigurationTarget.Global);
-    if (this.client.executable === installed.executablePath) await this.refreshCompatibility();
+    const confirmed = `Installed TADX ${installed.version} at ${installed.executablePath} and refreshed bundled Guidance.`;
+    this.output.appendLine(confirmed);
+    const recovery = 'After resolving this, run Choose TADX Executable to select the installed CLI.';
+    // A managed update has already resolved the active executable, including a PATH lookup.
+    const client = action === 'update' || this.client.executable === installed.executablePath
+      ? this.client : new TadxClient(installed.executablePath);
+    let report: CLICompatibility;
+    try {
+      report = await client.checkCompatibility();
+    } catch (error) {
+      throw new CompatibilityError(`${confirmed} Compatibility check failed. ${message(error)} ${recovery}`);
+    } finally {
+      if (client === this.client) await this.inventory.refresh();
+    }
+    this.logCompatibility(report);
+    try {
+      await vscode.workspace.getConfiguration('tadx').update('executablePath', installed.executablePath, vscode.ConfigurationTarget.Global);
+    } catch (error) {
+      throw new Error(`${confirmed} Could not save the executable setting. ${message(error)} ${recovery}`, { cause: error });
+    }
     await vscode.window.showInformationMessage(`TADX ${installed.version} and bundled Guidance are installed.${report.issues.length ? ' Some extension capabilities remain unavailable; see TADX Output.' : ''}`);
   }
 

@@ -308,19 +308,21 @@ export class SetupService {
       if (windows) command.executable = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     }
     this.plans.delete(plan);
-    let installerReturned = false;
+    let result: SetupCommandResult;
     try {
-      const result = await this.run(command.executable, command.args, { environment: this.environment, signal, timeoutMs: 300_000, maxOutputBytes: 1024 * 1024 });
-      installerReturned = true;
-      if (result.exitCode !== 0) throw new Error('The installer returned a failure.');
-      const installed = await this.inspect(plan.executablePath, signal);
-      if (installed.version.replace(/^v/, '') !== plan.release.version) throw new Error('The installed version does not match the selected release.');
-      return installed;
+      result = await this.run(command.executable, command.args, { environment: this.environment, signal, timeoutMs: 300_000, maxOutputBytes: 1024 * 1024 });
     } catch (error) {
-      if (!installerReturned && error instanceof SetupError && error.outcome === 'not_attempted') throw error;
-      if (error instanceof SetupError && error.retainExclusion) throw error;
-      throw new SetupError('TADX setup did not complete or could not be verified. Installation state may be partial; rollback is not confirmed. Inspect the installed CLI and Guidance before retrying.', 'unknown');
+      if (error instanceof SetupError && (error.outcome === 'not_attempted' || error.retainExclusion)) throw error;
+      throw unverifiedSetup();
     }
+    if (result.exitCode !== 0) throw unverifiedSetup(result.stderr);
+    try {
+      const installed = await this.inspect(plan.executablePath, signal);
+      if (installed.version.replace(/^v/, '') === plan.release.version) return installed;
+    } catch (error) {
+      if (error instanceof SetupError && error.retainExclusion) throw error;
+    }
+    throw unverifiedSetup();
   }
 
   private remember(plan: SetupPlan, value: string | undefined): SetupPlan {
@@ -364,6 +366,19 @@ export class SetupService {
     }
     throw new SetupError('TADX was not found on this workspace host. Install it or choose an existing executable.');
   }
+}
+
+function unverifiedSetup(stderr = ''): SetupError {
+  // Bundled installer messages can suggest recovery, but subprocess output cannot prove rollback.
+  let hint = '';
+  if (stderr.includes('Another installer is using this directory.')) {
+    hint = 'Wait for the other installer to finish. ';
+  } else if (stderr.includes('A previous installer exited without releasing this directory.')) {
+    hint = 'An installation lock may remain. Confirm no installer is running before removing .tadx-install.lock from the installation directory. ';
+  } else if (stderr.includes('The installation target changed after preview.')) {
+    hint = 'The installer reported a changed target. Create a new setup preview. ';
+  }
+  return new SetupError(`${hint}TADX setup did not complete or could not be verified. Installation state may be partial. A rollback is not confirmed. Inspect the installed CLI and Guidance before retrying.`, 'unknown');
 }
 
 function validateRelease(release: VerifiedCliRelease): void {
