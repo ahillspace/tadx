@@ -432,3 +432,42 @@ func TestSaveAtomicallyPersistsWorkspaceRegistry(t *testing.T) {
 		t.Fatalf("configuration directory entries = %#v", entries)
 	}
 }
+
+func TestLoadDefersLegacyDefaultsWithDuplicateRoots(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.yaml")
+	root := filepath.Join(directory, "shared")
+	contents := `version: 1
+default_workspace: ` + quoteYAML(root) + `
+workspaces:
+  first: {id: ws_11111111111111111111111111111111, path: ` + quoteYAML(root) + `}
+  second: {id: ws_22222222222222222222222222222222, path: ` + quoteYAML(root) + `}
+environments:
+  target:
+    url: https://example.test
+    auth: {type: pat}
+    default_workspace: ` + quoteYAML(root) + `
+  other:
+    url: https://other.example.test
+    auth: {type: pat}
+`
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Update(path, false, func(c config.Config) (config.Config, error) {
+		c.DefaultEnvironment = "other"
+		return c, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.DefaultEnvironment != "other" || loaded.DefaultWorkspace != root || len(loaded.InvalidWorkspaces) != 2 {
+		t.Fatalf("defaults = %q, %q, invalid registrations = %d", loaded.DefaultEnvironment, loaded.DefaultWorkspace, len(loaded.InvalidWorkspaces))
+	}
+	if _, invalid := loaded.InvalidEnvironments["target"]; !invalid {
+		t.Fatal("environment default migrated despite duplicate workspace roots")
+	}
+}

@@ -370,8 +370,9 @@ func migrateLegacyWorkspaceDefaults(configuration Config) (Config, bool, error) 
 		configuration.Workspaces = make(map[string]WorkspaceRegistration)
 	}
 	type registeredRoot struct {
-		name string
-		root string
+		ambiguous bool
+		name      string
+		root      string
 	}
 	registered := make(map[string]registeredRoot, len(configuration.Workspaces))
 	ids := make(map[string]string, len(configuration.Workspaces))
@@ -380,7 +381,9 @@ func migrateLegacyWorkspaceDefaults(configuration Config) (Config, bool, error) 
 		if err != nil {
 			continue
 		}
-		registered[workspaceRootKey(root)] = registeredRoot{name: name, root: root}
+		key := workspaceRootKey(root)
+		_, duplicate := registered[key]
+		registered[key] = registeredRoot{name: name, root: root, ambiguous: duplicate}
 		ids[registration.ID] = name
 	}
 
@@ -398,6 +401,9 @@ func migrateLegacyWorkspaceDefaults(configuration Config) (Config, bool, error) 
 		}
 		key := workspaceRootKey(root)
 		if existing, ok := registered[key]; ok {
+			if existing.ambiguous {
+				return Config{}, false, fmt.Errorf("migrate legacy %s: path %q has multiple registrations", reference.label, root)
+			}
 			if existing.root != root {
 				registeredInfo, registeredErr := os.Stat(existing.root)
 				rootInfo, rootErr := os.Stat(root)
