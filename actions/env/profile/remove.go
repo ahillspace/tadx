@@ -26,12 +26,8 @@ func (a *RemoveAction) Execute(ctx context.Context, input RemoveInput) (RemoveOu
 		remove = a.remover.PreviewRemove
 	}
 	if err := remove(ctx, input.Alias); err != nil {
-		retryable, advice := errs.CompleteRetryAdvice(err, "Review the exact environment alias and default-environment guard, then retry.")
-		id, summary := "env.profile.remove.write", "Environment profile could not be removed."
-		if input.Preview {
-			id, summary = "env.profile.remove.preview", "Environment profile preview failed."
-		}
-		return RemoveOutput{}, &errs.Error{ID: id, Kind: errs.KindOperation, Operation: "env.profile.remove", Environment: input.Alias, Summary: summary, Cause: err, Retryable: retryable, CorrectiveAction: advice}
+		return RemoveOutput{}, writeError("env.profile.remove", input.Alias, input.Preview, err,
+			"Environment profile could not be removed.", "Review the exact environment alias and default-environment guard, then retry.")
 	}
 	if input.Preview {
 		return RemoveOutput{Status: "preview", Environment: input.Alias, Help: []string{"Execution removes this profile after rechecking stored-credential and default-environment guards. The configuration has not been saved."}}, nil

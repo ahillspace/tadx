@@ -29,12 +29,8 @@ func (a *SetDefaultAction) Execute(ctx context.Context, input SetDefaultInput) (
 	}
 	changed, err := setDefault(ctx, input.Alias)
 	if err != nil {
-		retryable, advice := errs.CompleteRetryAdvice(err, "Review the exact environment alias, then retry.")
-		id, summary := "env.profile.set-default.write", "Default environment could not be updated."
-		if input.Preview {
-			id, summary = "env.profile.set-default.preview", "Environment profile preview failed."
-		}
-		return SetDefaultOutput{}, &errs.Error{ID: id, Kind: errs.KindOperation, Operation: "env.profile.set-default", Environment: input.Alias, Summary: summary, Cause: err, Retryable: retryable, CorrectiveAction: advice}
+		return SetDefaultOutput{}, writeError("env.profile.set-default", input.Alias, input.Preview, err,
+			"Default environment could not be updated.", "Review the exact environment alias, then retry.")
 	}
 	status := "unchanged"
 	if input.Preview {

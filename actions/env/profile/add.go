@@ -43,12 +43,8 @@ func (a *AddAction) Execute(ctx context.Context, input AddInput) (AddOutput, err
 	}
 	profile, err := add(ctx, AddProfile{Alias: input.Alias, ServerURL: input.ServerURL, SiteContentURL: input.SiteContentURL, AuthType: "pat", PATNameEnv: input.PATNameEnv, PATSecretEnv: input.PATSecretEnv, DefaultWorkspace: input.DefaultWorkspace, CacheMaxConcurrency: input.CacheMaxConcurrency})
 	if err != nil {
-		retryable, advice := errs.CompleteRetryAdvice(err, "Review the new environment profile and alias, then retry.")
-		id, summary := "env.profile.add.write", "Environment profile could not be added."
-		if input.Preview {
-			id, summary = "env.profile.add.preview", "Environment profile preview failed."
-		}
-		return AddOutput{}, &errs.Error{ID: id, Kind: errs.KindOperation, Operation: "env.profile.add", Environment: input.Alias, Summary: summary, Cause: err, Retryable: retryable, CorrectiveAction: advice}
+		return AddOutput{}, writeError("env.profile.add", input.Alias, input.Preview, err,
+			"Environment profile could not be added.", "Review the new environment profile and alias, then retry.")
 	}
 	var warnings []string
 	if profile.MultipleEnvironments {

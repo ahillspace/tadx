@@ -48,12 +48,8 @@ func (a *UpdateAction) Execute(ctx context.Context, input UpdateInput) (UpdateOu
 	}
 	result, err := update(ctx, input.Alias, input.Patch)
 	if err != nil {
-		retryable, advice := errs.CompleteRetryAdvice(err, "Review the exact environment alias and requested fields, then retry.")
-		id, summary := "env.profile.update.write", "Environment profile could not be updated."
-		if input.Preview {
-			id, summary = "env.profile.update.preview", "Environment profile preview failed."
-		}
-		return UpdateOutput{}, &errs.Error{ID: id, Kind: errs.KindOperation, Operation: "env.profile.update", Environment: input.Alias, Summary: summary, Cause: err, Retryable: retryable, CorrectiveAction: advice}
+		return UpdateOutput{}, writeError("env.profile.update", input.Alias, input.Preview, err,
+			"Environment profile could not be updated.", "Review the exact environment alias and requested fields, then retry.")
 	}
 	changedFields := result.ChangedFields
 	if input.Preview {
