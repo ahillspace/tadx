@@ -677,17 +677,34 @@ func decodeSubscription(raw json.RawMessage, metricLUID, requestID string) (Subs
 func decodeFollower(follower map[string]any) (string, string, string) {
 	user := asMap(follower["user"])
 	group := asMap(follower["group"])
-	userID := first(stringValue(follower["user_id"]), stringValue(follower["userId"]), stringValue(user["id"]), stringValue(user["luid"]))
-	groupID := first(stringValue(follower["group_id"]), stringValue(follower["groupId"]), stringValue(group["id"]), stringValue(group["luid"]))
-	typeName, luid := "UNKNOWN", first(groupID, userID, stringValue(follower["id"]), stringValue(follower["luid"]))
-	if groupID != "" {
-		typeName = "GROUP"
-	} else if userID != "" {
-		typeName = "USER"
-	} else {
-		explicit := strings.ToUpper(stringValue(follower["type"]))
-		if explicit == "GROUP" || explicit == "USER" {
-			typeName = explicit
+	typeName := strings.ToUpper(stringValue(follower["type"]))
+	if typeName != "USER" && typeName != "GROUP" {
+		typeName = "UNKNOWN"
+	}
+	var luid string
+	for _, source := range []struct {
+		kind string
+		ids  []any
+	}{
+		{"USER", []any{follower["user_id"], follower["userId"], user["id"], user["luid"]}},
+		{"GROUP", []any{follower["group_id"], follower["groupId"], group["id"], group["luid"]}},
+		{"UNKNOWN", []any{follower["id"], follower["luid"]}},
+	} {
+		for _, raw := range source.ids {
+			id := stringValue(raw)
+			if id == "" {
+				continue
+			}
+			if luid != "" && id != luid {
+				return "", "", ""
+			}
+			if source.kind != "UNKNOWN" {
+				if typeName != "UNKNOWN" && source.kind != typeName {
+					return "", "", ""
+				}
+				typeName = source.kind
+			}
+			luid = id
 		}
 	}
 	return typeName, luid, first(stringValue(follower["name"]), stringValue(user["name"]), stringValue(group["name"]))

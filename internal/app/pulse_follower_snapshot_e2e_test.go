@@ -140,14 +140,7 @@ func TestPulseFollowerSnapshotCacheWriteFailureWarnsThroughCLI(t *testing.T) {
 }
 
 func TestPulseUnfollowRejectsMismatchedSubscriptionThroughCLI(t *testing.T) {
-	for _, row := range []string{
-		`{"id":"sub","metric_id":"other","follower":{"user_id":"u"}}`,
-		`{"id":"sub","subscription":{"metric_id":"other","follower":{"user_id":"u"}}}`,
-		`{"id":"sub","subscription":{"id":"other","follower":{"user_id":"u"}}}`,
-		`{"id":"sub","subscription_id":"other","follower":{"user_id":"u"}}`,
-		`{"id":"sub","follower":{"user_id":"u"},"subscription":{"follower":{"user_id":"other"}}}`,
-		`{"id":"sub","follower":{"user_id":"u"},"subscription":{"follower":{"group_id":"u"}}}`,
-	} {
+	check := func(flag, row string) {
 		reads := 0
 		server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if diagnosticSignIn(w, r) {
@@ -162,11 +155,23 @@ func TestPulseUnfollowRejectsMismatchedSubscriptionThroughCLI(t *testing.T) {
 			_, _ = io.WriteString(w, `{"subscriptions":[`+row+`]}`)
 		}))
 		var output bytes.Buffer
-		code := app.Run(t.Context(), []string{"pulse", "metric", "unfollow", "--id", "metric-1", "--user-id", "u"}, &output, pulseEfficiencyOptions(t, server))
+		code := app.Run(t.Context(), []string{"pulse", "metric", "unfollow", "--id", "metric-1", flag, "u"}, &output, pulseEfficiencyOptions(t, server))
 		server.Close()
 		if code == 0 || reads != 1 || !strings.Contains(output.String(), "pulse.metric.unfollow.resolve") {
 			t.Errorf("mismatch accepted: code=%d reads=%d output=%s", code, reads, output.String())
 		}
+	}
+	check("--group-id", `{"id":"sub","follower":{"user_id":"u","group_id":"u"}}`)
+	for _, row := range []string{
+		`{"id":"sub","metric_id":"other","follower":{"user_id":"u"}}`,
+		`{"id":"sub","subscription":{"metric_id":"other","follower":{"user_id":"u"}}}`,
+		`{"id":"sub","subscription":{"id":"other","follower":{"user_id":"u"}}}`,
+		`{"id":"sub","subscription_id":"other","follower":{"user_id":"u"}}`,
+		`{"id":"sub","follower":{"user_id":"u"},"subscription":{"follower":{"user_id":"other"}}}`,
+		`{"id":"sub","follower":{"user_id":"u"},"subscription":{"follower":{"group_id":"u"}}}`,
+		`{"id":"sub","follower":{"user_id":"u","userId":"other"}}`,
+	} {
+		check("--user-id", row)
 	}
 }
 
