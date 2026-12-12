@@ -18,6 +18,10 @@ const MaxBytes = 4 << 20
 type Store struct{ Path string }
 
 func (s Store) Read(ctx context.Context) (value.SavedExecution, error) {
+	return s.read(ctx, false)
+}
+
+func (s Store) read(ctx context.Context, forReplacement bool) (value.SavedExecution, error) {
 	var out value.SavedExecution
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -41,8 +45,20 @@ func (s Store) Read(ctx context.Context) (value.SavedExecution, error) {
 	if len(data) > MaxBytes {
 		return out, errors.New("saved result exceeds the size limit")
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	// Older documents remain readable, but only an explicit integer (including
+	// zero) identifies a result we can replace.
+	record := struct {
+		*value.SavedExecution
+		ExitCode *int `json:"exit_code"`
+	}{SavedExecution: &out}
+	if err := json.Unmarshal(data, &record); err != nil {
 		return out, err
+	}
+	if record.ExitCode != nil {
+		out.ExitCode = *record.ExitCode
+	}
+	if forReplacement && (record.ExitCode == nil || len(out.Result) == 0 && out.Unavailable == "") {
+		return out, errors.New("saved result lacks an exit code or output")
 	}
 	if out.RecordedAt.IsZero() || out.Operation == "" {
 		return out, errors.New("saved result is incomplete")
@@ -71,12 +87,8 @@ func (s Store) Save(ctx context.Context, out value.SavedExecution) error {
 	}
 	defer h.Release()
 	// A project-local configuration can share its directory with unrelated files.
-	previous, err := s.Read(ctx)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if _, err := s.read(ctx, true); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	if err == nil && len(previous.Result) == 0 && previous.Unavailable == "" {
-		return errors.New("saved result has no output or unavailability reason")
 	}
 	f, err := os.CreateTemp(dir, ".last-*")
 	if err != nil {

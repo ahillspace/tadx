@@ -106,3 +106,27 @@ func TestConfigFlagPreservesUnrelatedLastResultOnFailure(t *testing.T) {
 		t.Fatalf("missing save warning: %s", warnings.String())
 	}
 }
+
+func TestConfigFlagPreservesDocumentsWithoutExitCode(t *testing.T) {
+	for _, original := range []string{
+		`{"recorded_at":"2025-04-10T00:00:00Z","operation":"version.get","result":{"notes":"keep"}}`,
+		`{"recorded_at":"2025-04-10T00:00:00Z","operation":"version.get","result":{"notes":"keep"},"exit_code":null}`,
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "last-result.json")
+		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, warnings strings.Builder
+		options := app.Options{ConfigPath: filepath.Join(dir, "config.yaml"), Stderr: &warnings}
+		if code := app.Run(t.Context(), []string{"last", "--json"}, &out, options); code != 0 || !strings.Contains(out.String(), "keep") {
+			t.Fatalf("reading older result: code=%d output=%s", code, out.String())
+		}
+		if code := app.Run(t.Context(), []string{"version", "--json"}, io.Discard, options); code != 0 || !strings.Contains(warnings.String(), "last_result_save_failed") {
+			t.Errorf("version code=%d warnings=%s", code, warnings.String())
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != original {
+			t.Errorf("document changed: %q, %v", got, err)
+		}
+	}
+}
