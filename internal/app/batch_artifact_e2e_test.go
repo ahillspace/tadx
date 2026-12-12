@@ -67,12 +67,14 @@ func TestLocalArtifactBatchesRejectPathAndIdentityAliasesBeforeChanges(t *testin
 
 func TestLocalArtifactMoveBatchDestinations(t *testing.T) {
 	for _, tc := range []struct {
-		name, secondName, secondID string
-		conflict                   bool
+		name, secondName, secondID, secondLineageKind string
+		conflict                                      bool
 	}{
-		{"copies", "Workbook", "w1", true},
-		{"renamed", "Renamed", "w1", true},
-		{"distinct", "Other", "w2", false},
+		{"copies", "Workbook", "w1", "", true},
+		{"renamed", "Renamed", "w1", "", true},
+		{"distinct", "Other", "w2", "", false},
+		{"renamed lineage", "Renamed", "w1", "workbook", true},
+		{"distinct lineage kinds", "Other", "w1", "flow", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -87,8 +89,27 @@ func TestLocalArtifactMoveBatchDestinations(t *testing.T) {
 					t.Fatal(out)
 				}
 			}
+			kind := "workbook"
+			if tc.secondLineageKind != "" {
+				kind = "lineage"
+			}
 			pull := func(workspace, name, id string) string {
 				t.Helper()
+				if kind == "lineage" {
+					resource := "workbook"
+					if workspace == "second" {
+						resource = tc.secondLineageKind
+					}
+					item, err := artifact.NewLineageManager(nil).Pull(t.Context(), artifact.LineagePull{
+						Workspace: filepath.Join(dir, workspace),
+						Metadata:  artifact.LineageMetadata{ResourceKind: resource, Name: name, TableauID: id, MetadataID: "meta", SourceServerOrigin: "https://tableau.example.test", SourceSiteLUID: "site-1", SourceEnvironment: "example"},
+						Lineage:   artifact.LineageDocument{Complete: true, Direction: "both", Depth: 1, Nodes: []artifact.LineageNode{{MetadataID: "meta", Kind: resource, RESTLUID: id}}},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return filepath.Join(dir, workspace, filepath.FromSlash(item.Path))
+				}
 				item, err := artifact.NewWorkbookManager(nil).Pull(t.Context(), artifact.WorkbookPull{
 					Workspace: filepath.Join(dir, workspace), Filename: name + ".twb", PayloadPath: app.PayloadFile(t, []byte("<workbook/>")),
 					Metadata: artifact.WorkbookMetadata{Name: name, TableauID: id, SourceServerOrigin: "https://tableau.example.test", SourceSiteLUID: "site-1", SourceEnvironment: "example", SourceSite: "sandbox", SourceProjectName: "Examples", SourceProjectID: "p1"},
@@ -100,7 +121,7 @@ func TestLocalArtifactMoveBatchDestinations(t *testing.T) {
 			}
 			first, second := pull("first", "Workbook", "w1"), pull("second", tc.secondName, tc.secondID)
 			file := filepath.Join(dir, "rows.json")
-			body := fmt.Sprintf(`{"items":[{"source":"first","destination":"target","kind":"workbook","id":"w1"},{"source":"second","destination":"TARGET","kind":"workbook","id":%q}]}`, tc.secondID)
+			body := fmt.Sprintf(`{"items":[{"source":"first","destination":"target","kind":%[1]q,"id":"w1"},{"source":"second","destination":"TARGET","kind":%[1]q,"id":%[2]q}]}`, kind, tc.secondID)
 			if err := os.WriteFile(file, []byte(body), 0600); err != nil {
 				t.Fatal(err)
 			}

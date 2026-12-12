@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"path"
 	"strings"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
@@ -57,14 +58,14 @@ func prepareArtifactMove(ctx context.Context, deps Dependencies, input *workspac
 		return err
 	}
 	if destination.Name != "" {
-		// Match moveDestination: lineage owns only its path. Other artifacts
-		// also claim the same Tableau identity after a rename.
 		target := batchinput.Target{WorkspaceID: destination.ID, WorkspaceRoot: destination.Root, ResourceKind: "destination." + artifact.Kind, ResourceID: artifact.Path}
 		batchinput.Record(ctx, target)
-		if artifact.Kind != "lineage" {
-			target.Environment, target.Site, target.ResourceID = artifact.ServerOrigin, artifact.SiteLUID, artifact.LUID
-			batchinput.Record(ctx, target)
+		target.Environment, target.Site, target.ResourceID = artifact.ServerOrigin, artifact.SiteLUID, artifact.LUID
+		if artifact.Kind == "lineage" {
+			// Standalone captures are grouped by resource kind under artifacts/lineage.
+			target.Collection = path.Dir(artifact.Path)
 		}
+		batchinput.Record(ctx, target)
 	}
 	input.SourceWorkspace, input.Path = workspace.Name, artifact.Path
 	input.Kind, input.LUID = "", ""

@@ -90,10 +90,6 @@ func moveDestination(ctx context.Context, root string, source Item) (string, err
 		return "", err
 	}
 
-	// Standalone lineage pulls are scoped to the exact resource path.
-	if source.Kind == "lineage" {
-		return destination, nil
-	}
 	// A rename can give the same Tableau source a different directory.
 	// Include standalone backups without running pull recovery. Installing
 	// a live identity can cause recovery to discard its displaced backup.
@@ -106,6 +102,8 @@ func moveDestination(ctx context.Context, root string, source Item) (string, err
 	var existing string
 	var err error
 	switch source.Kind {
+	case "lineage":
+		existing, _, err = findStandaloneLineage(parent, filepath.Base(parent), source.ServerOrigin, source.SiteLUID, source.LUID)
 	case "workbook":
 		existing, _, err = findWorkbookIdentity(parent, source.ServerOrigin, source.SiteLUID, source.LUID, true)
 	case "datasource":

@@ -265,3 +265,40 @@ func TestMovePreservesLateSourceSaveDuringInstallation(t *testing.T) {
 	checkMovePayload(t, created.CanonicalPath, "late save")
 	checkMovePayload(t, installed, "move payload")
 }
+
+func TestMoveChecksRenamedLineageIdentity(t *testing.T) {
+	for _, site := range []string{"site-1", "site-2"} {
+		t.Run(site, func(t *testing.T) {
+			source, destination := newLineageWorkspace(t), newLineageWorkspace(t)
+			original := pullSampleLineage(t, source)
+			manager := NewLineageManager(nil)
+			input := LineagePull{
+				Workspace: destination,
+				Metadata:  LineageMetadata{ResourceKind: "flow", Name: "Renamed", TableauID: "flow-1", MetadataID: "meta-flow", SourceServerOrigin: "https://tableau.example.com", SourceSiteLUID: site, SourceEnvironment: "dev"},
+				Lineage:   LineageDocument{Complete: true, Direction: "both", Depth: 1, Nodes: []LineageNode{{MetadataID: "meta-flow", Kind: "flow", RESTLUID: "flow-1"}}},
+			}
+			other, err := manager.Pull(t.Context(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := MoveRequest{SourceWorkspace: source, DestinationWorkspace: destination, Selector: Selector{Path: original.Path}}
+			_, previewErr := PreviewMove(t.Context(), request)
+			_, moveErr := Move(t.Context(), request)
+			if site == "site-1" {
+				for _, err := range []error{previewErr, moveErr} {
+					if err == nil || !strings.Contains(err.Error(), "source identity") {
+						t.Errorf("expected identity collision, got %v", err)
+					}
+				}
+				if _, err := Resolve(t.Context(), source, request.Selector); err != nil {
+					t.Errorf("source not preserved: %v", err)
+				}
+			} else if previewErr != nil || moveErr != nil {
+				t.Fatalf("different site rejected: preview=%v move=%v", previewErr, moveErr)
+			}
+			if refreshed, err := manager.Pull(t.Context(), input); err != nil || refreshed.Path != other.Path {
+				t.Fatalf("refresh destination: path=%q error=%v", refreshed.Path, err)
+			}
+		})
+	}
+}
