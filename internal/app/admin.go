@@ -185,9 +185,6 @@ func (c *remoteAdminCommands) CreateAdminUser(ctx context.Context, input userops
 }
 
 func (c *remoteAdminCommands) UpdateAdminUser(ctx context.Context, input userops.UpdateInput, preview bool) (userops.UpdateOutput, error) {
-	if err := userops.ValidateUpdateInput(input); err != nil {
-		return userops.UpdateOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return userops.UpdateOutput{}, remoteSetupError("admin.user.update", input.Environment, input.Site, connection.environment, err)

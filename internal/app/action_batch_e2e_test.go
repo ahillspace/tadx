@@ -127,3 +127,25 @@ func TestBatchFileDifferentUserSettingsPreviewAndExecution(t *testing.T) {
 		})
 	}
 }
+
+func TestBatchFileInvalidUserSettingPreventsAllUpdates(t *testing.T) {
+	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if diagnosticSignIn(w, r) {
+			return
+		}
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		fmt.Fprint(w, `<tsResponse><user id="one" name="one" language="en"/></tsResponse>`)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "updates.json")
+	if err := os.WriteFile(path, []byte(`{"items":[{"id":"one","language":"es"},{"id":"two","auth-setting":"typo"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	code := app.Run(t.Context(), []string{"admin", "user", "update", "--batch-file", path, "--env", "test", "--json"}, &output, diagnosticOptions(t, server))
+	if code != 2 || !strings.Contains(output.String(), "batch item 2") {
+		t.Fatalf("code=%d output=%s", code, output.String())
+	}
+}

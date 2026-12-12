@@ -276,6 +276,9 @@ func newUserUpdate(deps Dependencies) *cobra.Command {
 		setString(cmd, "idp-configuration-id", idp, &in.IdPConfigurationID)
 		setString(cmd, "language", language, &in.Language)
 		setString(cmd, "locale", locale, &in.Locale)
+		if err := userops.ValidateUpdateInput(in); err != nil {
+			return err
+		}
 		if err := batchinput.User(cmd.Context(), deps.BatchTargets, in.Environment, &in.UserLUID, &in.Username); err != nil {
 			return err
 		}
