@@ -61,6 +61,8 @@ func (w *GenerationWriter) WriteBatch(ctx context.Context, b Batch) error {
 		return err
 	}
 	defer prepared.Close()
+	args := make([]any, len(expected)+1)
+	args[0] = w.key
 	for index, row := range b.Rows {
 		if len(row) != len(expected) {
 			return fmt.Errorf("cache scope %q row %d has %d values, expected %d", b.Scope, index, len(row), len(expected))
@@ -68,7 +70,8 @@ func (w *GenerationWriter) WriteBatch(ctx context.Context, b Batch) error {
 		if err := validateBatchRow(b.Scope, index, row); err != nil {
 			return err
 		}
-		if _, err := prepared.ExecContext(ctx, append([]any{w.key}, row...)...); err != nil {
+		copy(args[1:], row)
+		if _, err := prepared.ExecContext(ctx, args...); err != nil {
 			return fmt.Errorf("insert cache scope %q row %d: %w", b.Scope, index, err)
 		}
 		w.stagedRows++
