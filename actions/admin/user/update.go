@@ -166,7 +166,7 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 		out.Result = &UpdateResult{Status: string(failure.Outcome), UserLUID: luid, TableauRequestID: failure.TableauRequestID}
 		return out, failure
 	}
-	fieldResults, confirmed, failed, unknown := verifyUserUpdate(updatedRecord, req, changes)
+	fieldResults, confirmed, failed, unknown := verifyUserUpdate(current, updatedRecord, req, changes)
 	status := "updated"
 	if len(failed)+len(unknown) > 0 {
 		status = "unverified"
@@ -186,7 +186,9 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 			firstFailed = unknown[0]
 		}
 		outcome := errs.OutcomeUnknown
-		if len(confirmed) > 0 && len(unknown) == 0 {
+		if status == "not_applied" {
+			outcome = errs.OutcomeNotApplied
+		} else if len(confirmed) > 0 && len(unknown) == 0 {
 			outcome = errs.OutcomeConfirmed
 		}
 		return out, &errs.Error{
@@ -201,7 +203,7 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 	return out, nil
 }
 
-func verifyUserUpdate(updated Record, req UpdateRequest, changes []UpdateChange) ([]UpdateFieldResult, []string, []string, []string) {
+func verifyUserUpdate(before, updated Record, req UpdateRequest, changes []UpdateChange) ([]UpdateFieldResult, []string, []string, []string) {
 	requested := []struct {
 		field string
 		value *string
@@ -230,7 +232,12 @@ func verifyUserUpdate(updated Record, req UpdateRequest, changes []UpdateChange)
 				}
 			} else {
 				result.Status = "mismatch"
-				failed = append(failed, item.field)
+				_, prior := userField(before, item.field)
+				if before.PresentFields[attribute] && userFieldMatches(item.field, actual, prior) {
+					failed = append(failed, item.field)
+				} else {
+					unknown = append(unknown, item.field)
+				}
 			}
 		} else {
 			unknown = append(unknown, item.field)

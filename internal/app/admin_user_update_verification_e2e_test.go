@@ -73,6 +73,8 @@ func TestAdminUserUpdateVerificationCasesThroughCLI(t *testing.T) {
 	}{
 		{"complete", `email="old@example.com" language="fr"`, `email="new@example.com" language="en"`, []string{"--email", "new@example.com", "--language", "en"}, "updated", []string{"confirmed", "confirmed"}, 1},
 		{"all mismatched", `email="old@example.com" language="fr"`, `email="old@example.com" language="fr"`, []string{"--email", "new@example.com", "--language", "en"}, "not_applied", []string{"mismatch", "mismatch"}, 1},
+		{"unexpected third value", `language="en"`, `language="fr"`, []string{"--language", "es"}, "unverified", []string{"mismatch"}, 1},
+		{"missing prior value", ``, `language=""`, []string{"--language", "es"}, "unverified", []string{"mismatch"}, 1},
 		{"one omitted", `email="old@example.com" language="fr"`, `email="new@example.com"`, []string{"--email", "new@example.com", "--language", "en"}, "partial", []string{"confirmed", "unknown"}, 1},
 		{"all omitted", `email="old@example.com" language="fr"`, ``, []string{"--email", "new@example.com", "--language", "en"}, "unverified", []string{"unknown", "unknown"}, 1},
 		{"explicit empty confirmed", `email="old@example.com"`, `email=""`, []string{"--email", ""}, "updated", []string{"confirmed"}, 1},
@@ -164,6 +166,12 @@ func TestAdminUserUpdateVerificationCasesThroughCLI(t *testing.T) {
 				if document.Result.FieldResults[i].Status != want {
 					t.Errorf("field %d = %s, want %s: %s", i, document.Result.FieldResults[i].Status, want, out.String())
 				}
+			}
+			if tt.wantStatus == "unverified" && document.Error.Outcome != "unknown" {
+				t.Errorf("uncertain result must preserve unknown outcome: %s", out.String())
+			}
+			if tt.wantStatus == "not_applied" && document.Error.Outcome != "not_applied" {
+				t.Errorf("unchanged values must agree with the outcome: %s", out.String())
 			}
 			if tt.name == "one omitted" && (document.Result.FieldResults[1].Actual != nil || document.Error.Outcome != "unknown") {
 				t.Errorf("omitted field not distinguished: %s", out.String())
