@@ -101,21 +101,22 @@ func TestLiveFlowLifecycleContract(t *testing.T) {
 		fatalLiveFlow(t, "prepare disposable flow publish", err)
 	}
 	published, err := prepared.Commit(ctx)
-	disposableLUID = published.FlowLUID
 	if err != nil {
 		fatalLiveFlow(t, "publish disposable flow", err)
 	}
-	if published.Status != "succeeded" || disposableLUID == "" || disposableLUID == sourceFlowLUID || published.FlowName != disposableName || published.ProjectLUID != sourceProjectLUID {
+	if published.Status != "succeeded" || published.FlowLUID == "" || published.FlowLUID == sourceFlowLUID || published.FlowName != disposableName || published.ProjectLUID != sourceProjectLUID {
 		t.Fatal("published flow response omitted or changed the disposable flow identity")
 	}
 
-	publishedFlow, err := client.Get(ctx, disposableLUID)
+	publishedFlow, err := client.Get(ctx, published.FlowLUID)
 	if err != nil {
 		fatalLiveFlow(t, "read published flow", err)
 	}
-	if publishedFlow.LUID != disposableLUID || publishedFlow.Name != disposableName || publishedFlow.ProjectLUID != sourceProjectLUID {
+	if publishedFlow.LUID != published.FlowLUID || publishedFlow.Name != disposableName || publishedFlow.ProjectLUID != sourceProjectLUID {
 		t.Fatal("published flow read did not preserve the exact flow identity")
 	}
+	// Cleanup can use the returned LUID only after the exact read confirms it.
+	disposableLUID = published.FlowLUID
 	publishedDigest := sha256.New()
 	reDownloaded, err := client.Download(ctx, disposableLUID, publishedDigest)
 	if err != nil {
