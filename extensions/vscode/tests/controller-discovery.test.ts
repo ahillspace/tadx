@@ -49,3 +49,24 @@ test('failed workspace discovery blocks selection and bulk actions without losin
   assert.match(restarted.information[0] ?? '', /Create or register/);
   assert.deepEqual(state.get('selection'), { site: undefined, workspace: undefined });
 });
+
+test('failed site discovery blocks upload and cache refresh before opening a site picker', async t => {
+  const workspace = { name: 'work', default: true, available: true, manifestValid: true };
+  let picks = 0;
+  const host = controllerHost({
+    window: { createQuickPick: () => { picks++; throw new Error('Unexpected site picker'); } },
+    client: {
+      environments: async () => { throw new Error('Site listing failed.'); },
+      workspaces: async () => [workspace],
+      workspaceInventory: async () => ({ workspace, scanComplete: true, moreAvailable: false, warnings: [],
+        artifacts: [{ kind: 'flow', name: 'Sample', id: 'flow', path: 'flows/sample', state: 'clean' }] }),
+    },
+  });
+  t.after(() => host.controller.dispose());
+  await host.controller.ready;
+  await host.command('upload', host.controller.getSnapshot().artifacts[0]!.key);
+  await host.command('refreshCache');
+  assert.equal(picks, 0);
+  assert.equal(host.errors.length, 2);
+  for (const error of host.errors) assert.match(error, /Site listing failed.*reload inventory/i);
+});

@@ -424,6 +424,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private environmentChoices(): Choice<EnvironmentProfile>[] {
+    this.requireDiscovery('sites');
     return this.inventory.environments.filter(environment => environment.status !== 'invalid').map(environment => ({
       label: environment.alias, description: environment.default ? 'CLI default' : '', detail: `${environment.serverUrl ?? ''} / ${environment.siteContentUrl || 'Default site'}`, value: environment,
     }));
