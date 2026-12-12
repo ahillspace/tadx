@@ -104,6 +104,8 @@ Dependency previews use private OS temporary staging, owned and removed by the c
 
 [`WorkbookManager.Pull`](../../internal/artifact/workbook.go) matches existing local content by server origin, site LUID, and workbook LUID.
 It protects local edits with the saved baseline fingerprint and requires overwrite before replacing dirty native bytes.
+Standalone workbook, flow, Pulse definition, and lineage pulls compare the displaced directory with the snapshot taken during the edit check.
+If the directory changed during staging, the pull stops and attempts to restore the changed directory, even with `--overwrite`.
 [`WorkbookBundleManager.Pull`](../../internal/artifact/bundle.go) stages the workbook and datasources, journals the installation, and recovers interrupted bundle transactions.
 Artifact mutations acquire the workspace lifecycle lease and exclusive artifact lock before reconciling shared bundle journals.
 Managed directory admission runs before journal recovery, including legacy marker cleanup, and before acquisition creates roots or stages content.

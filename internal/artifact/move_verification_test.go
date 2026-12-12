@@ -155,7 +155,7 @@ func TestMovePreservesInterruptedWorkbookReplacement(t *testing.T) {
 			}
 			var backup string
 			ops := directoryOperations{rename: interruptReplacement(prior.ArtifactPath, &backup)}
-			if _, err := replaceDirectoryWithOperations(stage, prior.ArtifactPath, ops); err == nil || backup == "" {
+			if _, err := replaceTestDirectory(t, stage, prior.ArtifactPath, ops); err == nil || backup == "" {
 				t.Fatalf("expected interrupted replacement, got %v", err)
 			}
 

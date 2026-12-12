@@ -183,6 +183,7 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 		return FlowPullResult{}, err
 	}
 	warnings := []string{}
+	var original string
 	if existing == nil {
 		if err := requireVacantPullDestination(target); err != nil {
 			return FlowPullResult{}, err
@@ -192,7 +193,8 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 		if err != nil {
 			return FlowPullResult{}, err
 		}
-		current, err := fingerprintFile(ctx, canonical)
+		var current string
+		original, current, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
 		if err != nil {
 			return FlowPullResult{}, err
 		}
@@ -242,10 +244,11 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 	if err := writeStagedArtifact(staging, files, m.operations); err != nil {
 		return FlowPullResult{}, err
 	}
-	if _, err := commitguard.Admit(ctx); err != nil {
+	admitted, err := commitguard.Admit(ctx)
+	if err != nil {
 		return FlowPullResult{}, err
 	}
-	replaceWarnings, err := replaceDirectoryWithOperations(staging, target, m.operations)
+	replaceWarnings, err := replaceDirectory(admitted, staging, target, original, m.operations)
 	if err != nil {
 		return FlowPullResult{}, err
 	}

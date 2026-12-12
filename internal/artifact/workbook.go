@@ -206,14 +206,16 @@ func (m *WorkbookManager) Pull(ctx context.Context, input WorkbookPull) (_ Workb
 			return WorkbookPullResult{}, statErr
 		}
 	}
+	var original string
 	if existing != nil {
 		canonical, err := canonicalWorkbookPath(target, existing.CanonicalPayload)
 		if err != nil {
 			return WorkbookPullResult{}, err
 		}
-		currentFingerprint, err := fingerprintFile(ctx, canonical)
+		var currentFingerprint string
+		original, currentFingerprint, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
 		if err != nil {
-			return WorkbookPullResult{}, fmt.Errorf("fingerprint existing canonical workbook: %w", err)
+			return WorkbookPullResult{}, fmt.Errorf("snapshot existing workbook artifact: %w", err)
 		}
 		dirty := currentFingerprint != existing.LocalBaselineFingerprint
 		if dirty && !input.Overwrite {
@@ -263,10 +265,11 @@ func (m *WorkbookManager) Pull(ctx context.Context, input WorkbookPull) (_ Workb
 	if err := writeStagedArtifact(staging, map[string][]byte{"metadata.json": metadataBytes, "lineage.json": lineageBytes, "view.md": []byte(view)}, operations); err != nil {
 		return WorkbookPullResult{}, err
 	}
-	if _, err := commitguard.Admit(ctx); err != nil {
+	admitted, err := commitguard.Admit(ctx)
+	if err != nil {
 		return WorkbookPullResult{}, err
 	}
-	replacementWarnings, err := replaceDirectoryWithOperations(staging, target, operations)
+	replacementWarnings, err := replaceDirectory(admitted, staging, target, original, operations)
 	if err != nil {
 		return WorkbookPullResult{}, err
 	}
@@ -993,42 +996,56 @@ func writeStagedArtifact(staging string, files map[string][]byte, operations dir
 	return nil
 }
 
-func replaceDirectory(staging, target string) ([]string, error) {
-	return replaceDirectoryWithOperations(staging, target, defaultDirectoryOperations())
-}
-
-func replaceDirectoryWithOperations(staging, target string, operations directoryOperations) ([]string, error) {
+// The original digest comes from the same read as the dirty check. An empty
+// digest means the pull selected a vacant path, never an arbitrary replacement.
+func replaceDirectory(ctx context.Context, staging, target, original string, operations directoryOperations) ([]string, error) {
 	operations = operations.withDefaults()
 	parent := filepath.Dir(target)
-	if _, err := operations.stat(target); errors.Is(err, os.ErrNotExist) {
-		if err := operations.rename(staging, target); err != nil {
-			return nil, fmt.Errorf("install workbook artifact: %w", err)
+	var backup string
+	restore := func(cause error) error {
+		if err := operations.rename(backup, target); err != nil {
+			cause = fmt.Errorf("%w; restore previous artifact from %q: %w", cause, backup, err)
 		}
 		if err := operations.syncDir(parent); err != nil {
-			return nil, fmt.Errorf("sync workbook artifact root: %w", err)
+			return fmt.Errorf("%w; sync artifact root after rollback: %w", cause, err)
 		}
-		return nil, nil
-	} else if err != nil {
-		return nil, err
+		return cause
 	}
-	backup := filepath.Join(parent, ".tadx-workbook-backup-"+filepath.Base(target)+"-"+uniqueSuffix())
-	if err := operations.rename(target, backup); err != nil {
-		return nil, fmt.Errorf("stage existing workbook artifact: %w", err)
+	if original == "" {
+		if err := requireVacantPullDestination(target); err != nil {
+			return nil, err
+		}
+	} else {
+		backup = filepath.Join(parent, backupPrefix+filepath.Base(target)+"-"+uniqueSuffix())
+		if err := operations.rename(target, backup); err != nil {
+			return nil, fmt.Errorf("stage existing artifact: %w", err)
+		}
+		// Editors do not take the workspace lock. Verify the displaced tree
+		// so even a save immediately before the rename participates.
+		displaced, err := artifactTreeFingerprint(ctx, backup)
+		if err != nil {
+			return nil, restore(fmt.Errorf("inspect displaced artifact: %w", err))
+		}
+		if displaced != original {
+			return nil, restore(errors.New("artifact changed during pull; review local changes before retrying"))
+		}
 	}
 	if err := operations.rename(staging, target); err != nil {
-		if restoreErr := operations.rename(backup, target); restoreErr != nil {
-			return nil, fmt.Errorf("install workbook artifact: %w; restore previous workbook artifact from %q: %v", err, backup, restoreErr)
+		err = fmt.Errorf("install artifact: %w", err)
+		if backup != "" {
+			err = restore(err)
 		}
-		return nil, fmt.Errorf("install workbook artifact: %w", err)
+		return nil, err
 	}
 	// Flush the parent directory so both the removal of the old entry and the
-	// creation of the new one are durable before we report success. If a crash
-	// occurs before this point, the recovery sweep reconciles the lone backup.
+	// creation of the new one are durable before we report success.
 	if err := operations.syncDir(parent); err != nil {
-		return nil, fmt.Errorf("sync workbook artifact root: %w", err)
+		return nil, fmt.Errorf("sync artifact root: %w", err)
 	}
-	if err := operations.removeAll(backup); err != nil {
-		return []string{fmt.Sprintf("artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error"))}, nil
+	if backup != "" {
+		if err := operations.removeAll(backup); err != nil {
+			return []string{fmt.Sprintf("artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error"))}, nil
+		}
 	}
 	return nil, nil
 }

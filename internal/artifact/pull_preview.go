@@ -132,10 +132,11 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 				baseline, bundleBaseline = metadata.LocalBaselineFingerprint, metadata.BundleFingerprint
 			}
 		case "lineage":
-			err = protectExistingStandaloneLineage(ctx, target, LineagePull{Overwrite: input.Overwrite, Metadata: LineageMetadata{ResourceKind: input.ResourceKind, SourceSiteLUID: input.SiteLUID, TableauID: input.LUID}}, origin)
-			if err == nil {
-				_, statErr := os.Lstat(target)
-				exists = statErr == nil
+			var metadata *LineageMetadata
+			metadata, err = findStandaloneLineage(target, input.ResourceKind, origin, input.SiteLUID, input.LUID)
+			if err == nil && metadata != nil {
+				exists = true
+				canonical, baseline = filepath.Join(target, metadata.LineagePath), metadata.Fingerprint
 			}
 		}
 		if err != nil {

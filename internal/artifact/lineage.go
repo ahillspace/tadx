@@ -117,8 +117,20 @@ func (m *LineageManager) Pull(ctx context.Context, input LineagePull) (_ Lineage
 	if err := validateArtifactDirectory(workspace, "lineage", target); err != nil {
 		return LineagePullResult{}, err
 	}
-	if err := protectExistingStandaloneLineage(ctx, target, input, origin); err != nil {
+	existing, err := findStandaloneLineage(target, input.Metadata.ResourceKind, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+	if err != nil {
 		return LineagePullResult{}, err
+	}
+	var original string
+	if existing != nil {
+		var current string
+		original, current, err = artifactSnapshotFingerprints(ctx, target, filepath.Join(target, existing.LineagePath), 0, nil)
+		if err != nil {
+			return LineagePullResult{}, err
+		}
+		if current != existing.Fingerprint && !input.Overwrite {
+			return LineagePullResult{}, errors.New("lineage artifact is dirty; use --overwrite to replace local edits")
+		}
 	}
 
 	input.Lineage = normalizedLineage(input.Lineage)
@@ -170,7 +182,7 @@ func (m *LineageManager) Pull(ctx context.Context, input LineagePull) (_ Lineage
 	if err := writeStagedArtifact(staging, files, m.operations); err != nil {
 		return LineagePullResult{}, err
 	}
-	if _, err := replaceDirectoryWithOperations(staging, target, m.operations); err != nil {
+	if _, err := replaceDirectory(ctx, staging, target, original, m.operations); err != nil {
 		return LineagePullResult{}, err
 	}
 	relative, err := filepath.Rel(workspace, target)
@@ -216,32 +228,25 @@ func validateLineagePull(input LineagePull) error {
 	return validateLineage(input.Lineage)
 }
 
-func protectExistingStandaloneLineage(ctx context.Context, target string, input LineagePull, origin string) error {
+func findStandaloneLineage(target, kind, origin, site, luid string) (*LineageMetadata, error) {
 	info, err := os.Lstat(target)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return errors.New("lineage artifact target must be a directory and not a symbolic link")
+		return nil, errors.New("lineage artifact target must be a directory and not a symbolic link")
 	}
 	metadata, err := readStandaloneLineageMetadata(target)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if metadata.SourceServerOrigin != origin || metadata.SourceSiteLUID != input.Metadata.SourceSiteLUID || metadata.ResourceKind != input.Metadata.ResourceKind || metadata.TableauID != input.Metadata.TableauID {
-		return errors.New("existing lineage artifact has a different source identity")
+	if metadata.SourceServerOrigin != origin || metadata.SourceSiteLUID != site || metadata.ResourceKind != kind || metadata.TableauID != luid {
+		return nil, errors.New("existing lineage artifact has a different source identity")
 	}
-	current, err := fingerprintFile(ctx, filepath.Join(target, metadata.LineagePath))
-	if err != nil {
-		return err
-	}
-	if current != metadata.Fingerprint && !input.Overwrite {
-		return errors.New("lineage artifact is dirty; use --overwrite to replace local edits")
-	}
-	return nil
+	return &metadata, nil
 }
 
 func readStandaloneLineageMetadata(directory string) (LineageMetadata, error) {

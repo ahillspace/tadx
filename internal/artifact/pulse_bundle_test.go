@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ahillspace/tadx/internal/artifact"
 )
@@ -140,5 +141,30 @@ func TestPulseBundleRejectsVersionIdentityIncompleteAndOversizedDocuments(t *tes
 	data, _ := json.Marshal(pulseBundleFixture())
 	if _, err := artifact.DecodePulseBundle(append(data, []byte(` {}`)...)); err == nil {
 		t.Fatal("accepted trailing document")
+	}
+}
+
+func TestPulseRefreshPreservesSaveDuringStaging(t *testing.T) {
+	for _, name := range []string{"resource.json", "bundle.json"} {
+		t.Run(name, func(t *testing.T) {
+			input := pulseBundlePull(t, pulseWorkspace(t))
+			first, err := artifact.NewPulseDefinitionManager(nil).Pull(t.Context(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(first.ArtifactPath, name)
+			manager := artifact.NewPulseDefinitionManager(func() time.Time {
+				if err := os.WriteFile(path, []byte("saved"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return time.Now()
+			})
+			if _, err := manager.Pull(t.Context(), input); err == nil || !strings.Contains(err.Error(), "changed") {
+				t.Errorf("save conflict = %v", err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "saved" {
+				t.Fatalf("saved data = %q, %v", data, err)
+			}
+		})
 	}
 }

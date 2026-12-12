@@ -34,7 +34,7 @@ func TestReplaceDirectoryWaitsForTransientHandleInsideTarget(t *testing.T) {
 	}()
 	defer func() { <-done }()
 
-	if _, err := replaceDirectory(staging, target); err != nil {
+	if _, err := replaceTestDirectory(t, staging, target, defaultDirectoryOperations()); err != nil {
 		t.Fatalf("replaceDirectory() while a file inside the target was open error = %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(target, "wb.twb"))

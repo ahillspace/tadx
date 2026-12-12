@@ -158,6 +158,7 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 		return PulseDefinitionPullResult{}, err
 	}
 	warnings := []string{}
+	var original string
 	if existing == nil {
 		if err := requireVacantPullDestination(target); err != nil {
 			return PulseDefinitionPullResult{}, err
@@ -167,7 +168,8 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 		if err != nil {
 			return PulseDefinitionPullResult{}, err
 		}
-		current, err := fingerprintFile(ctx, canonical)
+		var current string
+		original, current, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
 		if err != nil {
 			return PulseDefinitionPullResult{}, err
 		}
@@ -227,7 +229,7 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 	if err := writeStagedArtifact(staging, files, m.operations); err != nil {
 		return PulseDefinitionPullResult{}, err
 	}
-	replaceWarnings, err := replaceDirectoryWithOperations(staging, target, m.operations)
+	replaceWarnings, err := replaceDirectory(ctx, staging, target, original, m.operations)
 	if err != nil {
 		return PulseDefinitionPullResult{}, err
 	}

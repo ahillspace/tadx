@@ -59,7 +59,7 @@ func TestReplacementCleanupWarningsOmitAbsolutePaths(t *testing.T) {
 		}
 		operations := defaultDirectoryOperations()
 		operations.removeAll = func(path string) error { return deniedAt(path) }
-		warnings, err := replaceDirectoryWithOperations(staging, target, operations)
+		warnings, err := replaceTestDirectory(t, staging, target, operations)
 		if err != nil {
 			t.Fatal(err)
 		}
