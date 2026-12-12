@@ -361,6 +361,9 @@ func migrateLegacyWorkspaceDefault(workspaces map[string]WorkspaceRegistration, 
 		match, found = name, true
 	}
 	if found {
+		if ValidateWorkspaceName(match) != nil {
+			return "", false
+		}
 		return match, true
 	}
 	if idConflict {

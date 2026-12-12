@@ -433,41 +433,61 @@ func TestSaveAtomicallyPersistsWorkspaceRegistry(t *testing.T) {
 	}
 }
 
-func TestLoadDefersLegacyDefaultsWithDuplicateRoots(t *testing.T) {
-	directory := t.TempDir()
-	path := filepath.Join(directory, "config.yaml")
-	root := filepath.Join(directory, "shared")
-	contents := `version: 1
-default_workspace: ` + quoteYAML(root) + `
+func TestLoadDefersLegacyDefaultsWithDuplicateRootsOrInvalidNames(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "legacy")
+	other := filepath.Join(t.TempDir(), "other")
+	for _, tc := range []struct {
+		label, name, registeredRoot string
+		invalidWorkspaces           int
+	}{
+		{"empty", "", other, 1},
+		{"reserved", "CON", other, 1},
+		{"competing root", "", root, 2},
+		{"duplicate roots", "second", root, 2},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			path := resilienceFile(t, `version: 1
+default_workspace: `+quoteYAML(root)+`
 workspaces:
-  first: {id: ws_11111111111111111111111111111111, path: ` + quoteYAML(root) + `}
-  second: {id: ws_22222222222222222222222222222222, path: ` + quoteYAML(root) + `}
+  registered: {id: ws_11111111111111111111111111111111, path: `+quoteYAML(tc.registeredRoot)+`}
+  `+quoteYAML(tc.name)+`: {id: ws_22222222222222222222222222222222, path: `+quoteYAML(root)+`}
 environments:
   target:
     url: https://example.test
     auth: {type: pat}
-    default_workspace: ` + quoteYAML(root) + `
+    default_workspace: `+quoteYAML(root)+`
   other:
     url: https://other.example.test
     auth: {type: pat}
-`
-	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := config.Update(path, false, func(c config.Config) (config.Config, error) {
-		c.DefaultEnvironment = "other"
-		return c, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.DefaultEnvironment != "other" || loaded.DefaultWorkspace != root || len(loaded.InvalidWorkspaces) != 2 {
-		t.Fatalf("defaults = %q, %q, invalid registrations = %d", loaded.DefaultEnvironment, loaded.DefaultWorkspace, len(loaded.InvalidWorkspaces))
-	}
-	if _, invalid := loaded.InvalidEnvironments["target"]; !invalid {
-		t.Fatal("environment default migrated despite duplicate workspace roots")
+`)
+			check := func(defaultEnvironment string) {
+				t.Helper()
+				c, err := config.Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.DefaultEnvironment != defaultEnvironment || c.DefaultWorkspace != root {
+					t.Errorf("defaults = %q, %q, want %q, %q", c.DefaultEnvironment, c.DefaultWorkspace, defaultEnvironment, root)
+				}
+				if len(c.InvalidWorkspaces) != tc.invalidWorkspaces {
+					t.Errorf("invalid registrations = %d, want %d", len(c.InvalidWorkspaces), tc.invalidWorkspaces)
+				}
+				env, err := c.EnvironmentForRepair("target")
+				if err != nil || env.DefaultWorkspace != root {
+					t.Errorf("environment default = %q, want %q, err = %v", env.DefaultWorkspace, root, err)
+				}
+				if _, err := c.ResolveEnvironment("target"); err == nil {
+					t.Error("environment with unresolved default became selectable")
+				}
+			}
+			check("")
+			if _, err := config.Update(path, false, func(c config.Config) (config.Config, error) {
+				c.DefaultEnvironment = "other"
+				return c, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check("other")
+		})
 	}
 }
