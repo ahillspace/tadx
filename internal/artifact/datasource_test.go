@@ -396,3 +396,36 @@ func TestDatasourceManagerLeavesNoStagingWhenThePayloadCannotBeRead(t *testing.T
 		t.Fatalf("unexpected entry %q after a failed pull", entry.Name())
 	}
 }
+
+func TestDatasourceManagerPreservesInvalidDefinitionsAsUnknown(t *testing.T) {
+	for _, content := range []string{
+		"plain text",
+		"  ",
+		"<workbook/>",
+		"<datasource/><datasource/>",
+		`<datasource><repository-location id="Sales"/><relation datasource-url="parent"/></datasource>extra`,
+	} {
+		t.Run(content, func(t *testing.T) {
+			manager := NewDatasourceManager(time.Now)
+			result, err := manager.Pull(t.Context(), DatasourcePull{
+				Workspace:   createDatasourceWorkspace(t),
+				Filename:    "Sales.tds",
+				PayloadPath: PayloadFile(t, []byte(content)),
+				Metadata:    validDatasourceMetadata("Sales", "ds-1"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.CompositionStatus != CompositionStatusUnknown || len(result.ParentDataSourceURLs) != 0 {
+				t.Errorf("pull classified invalid definition as %q with parents %v", result.CompositionStatus, result.ParentDataSourceURLs)
+			}
+			artifact, err := manager.Read(t.Context(), result.ArtifactPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if artifact.CompositionStatus != CompositionStatusUnknown || len(artifact.ParentDataSourceURLs) != 0 || artifact.ContentURL != "" {
+				t.Fatalf("read retained invalid definition metadata: %#v", artifact)
+			}
+		})
+	}
+}
