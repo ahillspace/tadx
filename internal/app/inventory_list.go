@@ -207,7 +207,7 @@ func (r inventoryMemoryReader) ListGroups(_ context.Context, input groupops.List
 }
 
 func inventoryResourceEntries(snapshot tableaucache.InventorySnapshot, environment, site string, observedAt time.Time) ([]corecache.ResourceEntry, int, error) {
-	projects, err := inventoryProjects(snapshot, true)
+	projects, err := inventoryProjects(snapshot)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -225,13 +225,13 @@ func inventoryResourceEntries(snapshot tableaucache.InventorySnapshot, environme
 }
 
 type inventoryProject struct {
-	name   string
-	parent string
-	path   string
+	name    string
+	parent  string
+	path    string
+	visited bool
 }
 
-func inventoryProjects(snapshot tableaucache.InventorySnapshot, tolerant ...bool) (map[string]inventoryProject, error) {
-	skipMalformed := len(tolerant) > 0 && tolerant[0]
+func inventoryProjects(snapshot tableaucache.InventorySnapshot) (map[string]inventoryProject, error) {
 	hasProjects := snapshot.Scope == tableaucache.ScopeProjects
 	var rows [][]any
 	for _, dependency := range snapshot.Dependencies {
@@ -256,58 +256,42 @@ func inventoryProjects(snapshot tableaucache.InventorySnapshot, tolerant ...bool
 	projects := make(map[string]inventoryProject, len(rows))
 	for _, row := range rows {
 		if len(row) < 3 {
-			if skipMalformed {
-				continue
-			}
-			return nil, errors.New("project inventory row is incomplete")
+			continue
 		}
 		id, idOK := row[0].(string)
 		name, nameOK := row[1].(string)
 		parent, parentOK := row[2].(string)
 		if !idOK || !nameOK || !parentOK || strings.TrimSpace(id) == "" || strings.TrimSpace(name) == "" {
-			if skipMalformed {
-				continue
-			}
-			return nil, errors.New("project inventory returned incomplete authoritative identity")
+			continue
 		}
 		// A slash in a display name does not invalidate authoritative LUIDs.
 		// Path selection resolves ambiguity separately from inventory collection.
 		projects[id] = inventoryProject{name: name, parent: parent}
 	}
-	state := make(map[string]uint8, len(projects))
-	var resolve func(string) (string, error)
-	resolve = func(id string) (string, error) {
+	var resolve func(string) string
+	resolve = func(id string) string {
 		project, ok := projects[id]
-		if !ok {
-			return "", fmt.Errorf("project inventory omitted referenced project %q", id)
+		if !ok || project.visited {
+			return project.path
 		}
-		switch state[id] {
-		case 1:
-			return "", fmt.Errorf("project inventory contains a hierarchy cycle at %q", id)
-		case 2:
-			return project.path, nil
-		}
-		state[id] = 1
+		// Mark before following parents so a cycle returns an empty path,
+		// just like a missing parent. Both leave descendants unresolved.
+		project.visited = true
+		projects[id] = project
 		path := project.name
 		if project.parent != "" {
-			parentPath, err := resolve(project.parent)
-			if err != nil {
-				return "", err
+			parentPath := resolve(project.parent)
+			if parentPath == "" {
+				return ""
 			}
 			path = parentPath + "/" + project.name
 		}
 		project.path = path
 		projects[id] = project
-		state[id] = 2
-		return path, nil
+		return path
 	}
 	for id := range projects {
-		if _, err := resolve(id); err != nil {
-			if skipMalformed {
-				continue
-			}
-			return nil, err
-		}
+		resolve(id)
 	}
 	return projects, nil
 }

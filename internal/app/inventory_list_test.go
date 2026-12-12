@@ -211,3 +211,19 @@ func containsString(values []string, target string) bool {
 	}
 	return false
 }
+
+func TestInventorySkipsUnresolvableProjectPaths(t *testing.T) {
+	snapshot := tableaucache.InventorySnapshot{Scope: tableaucache.ScopeProjects, Rows: [][]any{
+		{"root", "Root", "", "", "", "{}"},
+		{"child", "Child", "root", "", "", "{}"},
+		{"a", "A", "b", "", "", "{}"},
+		{"b", "B", "a", "", "", "{}"},
+		{"descendant", "Descendant", "a", "", "", "{}"},
+		{"orphan", "Orphan", "missing", "", "", "{}"},
+		{"short"},
+	}}
+	entries, skipped, err := inventoryResourceEntries(snapshot, "dev", "site", time.Time{})
+	if err != nil || skipped != 5 || len(entries) != 2 || entries[0].ProjectPath != "Root" || entries[1].ProjectPath != "Root/Child" {
+		t.Fatalf("entries = %#v, skipped = %d, error = %v", entries, skipped, err)
+	}
+}
