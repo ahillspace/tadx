@@ -40,6 +40,11 @@ func TestCLIPropertyReceipt(t *testing.T) {
 		{"column", "wrong parent and description", `<tsResponse><column id="item" name="Other" parentTableId="different" description="Wrong"/></tsResponse>`, nil},
 		{"table", "missing contact", `<tsResponse><table id="item" name="Observed" description="After"/></tsResponse>`, []string{"description"}},
 		{"database", "missing contact", `<tsResponse><database id="item" name="Observed" description="After"/></tsResponse>`, []string{"description"}},
+		{"database", "matching contact first", `<tsResponse><database id="item" name="Observed" description="After"><contact id="user"/><contact id="other"/></database></tsResponse>`, []string{"description"}},
+		{"database", "matching contact last", `<tsResponse><database id="item" name="Observed" description="After"><contact id="other"/><contact id="user"/></database></tsResponse>`, []string{"description"}},
+		{"table", "matching contact first", `<tsResponse><table id="item" name="Observed" description="After"><contact id="user"/><contact id="other"/></table></tsResponse>`, []string{"description"}},
+		{"table", "matching contact last", `<tsResponse><table id="item" name="Observed" description="After"><contact id="other"/><contact id="user"/></table></tsResponse>`, []string{"description"}},
+		{"table", "consistent contacts", `<tsResponse><table id="item" name="Observed" description="Wrong"><contact id="user"/><contact id="user"/></table></tsResponse>`, []string{"contact"}},
 		{"table", "different description", `<tsResponse><table id="item" name="Observed" description="Wrong"><contact id="user"/></table></tsResponse>`, []string{"contact"}},
 		{"database", "different description", `<tsResponse><database id="item" name="Observed" description="Wrong"><contact id="user"/></database></tsResponse>`, []string{"contact"}},
 		{"database", "empty tag", `<tsResponse><database id="item" name="Observed" description="After"><contact id="user"/><tags><tag label=""/></tags></database></tsResponse>`, []string{"description", "contact"}},
@@ -97,6 +102,7 @@ func TestCLIPropertyReceipt(t *testing.T) {
 				Result struct {
 					Identity                    value.MetadataIdentity
 					Status, Failed, Description string
+					ContactLUID                 string `json:"contact_luid"`
 					Completed                   []string
 				}
 			}
@@ -106,6 +112,9 @@ func TestCLIPropertyReceipt(t *testing.T) {
 			result := output.Result
 			if result.Status != "partial" || result.Failed != "properties" || result.Identity.LUID != "item" || !slices.Equal(result.Completed, tc.completed) || !slices.Equal(failure.Completed, tc.completed) {
 				t.Fatalf("result=%s error completed=%v", data, failure.Completed)
+			}
+			if !slices.Contains(tc.completed, "contact") && result.ContactLUID != "" {
+				t.Fatalf("unexpected contact: %s", data)
 			}
 			if tc.completed == nil {
 				if failure.Outcome != errs.OutcomeUnknown || !strings.Contains(failure.CorrectiveAction, "Inspect") || result.Identity.Name != "Original" || result.Description != "Before" {
