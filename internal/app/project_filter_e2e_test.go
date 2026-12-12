@@ -41,7 +41,7 @@ func TestProjectIDWorkbookListThroughCLI(t *testing.T) {
 			workbooks := []string{
 				`<workbook id="wb-draft" name="Draft"><location type="PersonalSpace" id="space-1"/></workbook>`,
 				`<workbook id="wb-other-1" name="A Unrelated Copy"><project id="project-other" name="Other Project"/><owner id="user-1"/></workbook>`,
-				`<workbook id="wb-1" name="Published Copy"><project id="project-1" name="Publish Project"/><owner id="user-1"/></workbook>`,
+				`<workbook id=" wb-1 " name="Published Copy"><project id=" project-1 " name="Publish Project"/><owner id="user-1"/></workbook>`,
 				`<workbook id="wb-other-2" name="Z Unrelated Copy"><project id="project-other" name="Other Project"/><owner id="user-1"/></workbook>`,
 			}
 			pageNumber, _ := strconv.Atoi(request.URL.Query().Get("pageNumber"))
@@ -72,7 +72,7 @@ func TestProjectIDWorkbookListThroughCLI(t *testing.T) {
 	if exit != 0 {
 		t.Fatalf("exit=%d output=%s", exit, output.String())
 	}
-	if strings.Contains(output.String(), "Unknown filter key") || !strings.Contains(output.String(), "project-1") || strings.Contains(output.String(), "project-other") || strings.Contains(output.String(), "wb-draft") {
+	if !strings.Contains(output.String(), "wb-1,Published Copy,project-1,") || strings.Contains(output.String(), "Unknown filter key") || !strings.Contains(output.String(), "project-1") || strings.Contains(output.String(), "project-other") || strings.Contains(output.String(), "wb-draft") {
 		t.Fatalf("project ID lookup was not exact: output=%s", output.String())
 	}
 	output.Reset()
@@ -88,6 +88,39 @@ func TestProjectIDWorkbookListThroughCLI(t *testing.T) {
 		if strings.Contains(filter, "projectId") {
 			t.Fatalf("unsupported projectId filter sent: %q", filter)
 		}
+	}
+}
+
+func TestWorkbookListRejectsBlankIdentities(t *testing.T) {
+	t.Setenv("PROD_PAT_NAME", "test-pat-name")
+	t.Setenv("PROD_PAT_SECRET", "test-pat-secret")
+	for _, tc := range []struct {
+		name, row, want string
+	}{
+		{"draft", `<workbook id="  " name="Draft"><location type="PersonalSpace"/></workbook>`, "authoritative LUID"},
+		{"shared", `<workbook id="wb-1" name="Shared"><project id="  "/></workbook>`, "authoritative project LUID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/auth/signin"):
+					_, _ = io.WriteString(w, `{"credentials":{"token":"test-session","site":{"id":"site-1"},"user":{"id":"user-1"}}}`)
+				case strings.HasSuffix(r.URL.Path, "/workbooks"):
+					_, _ = fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="1"/><workbooks>%s</workbooks></tsResponse>`, r.URL.Query().Get("pageSize"), tc.row)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			for _, filter := range [][]string{nil, {"--project-id", "project-1"}} {
+				var out strings.Builder
+				args := append([]string{"content", "workbook", "list", "--environment", "production", "--limit", "1"}, filter...)
+				exit := app.Run(t.Context(), args, &out, app.Options{ConfigPath: writePhaseOneConfig(t, server.URL), HTTPClient: server.Client()})
+				if exit == 0 || !strings.Contains(out.String(), tc.want) {
+					t.Errorf("filter=%v exit=%d output=%s", filter, exit, out.String())
+				}
+			}
+		})
 	}
 }
 

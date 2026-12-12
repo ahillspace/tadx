@@ -322,11 +322,10 @@ func (c *Client) ListWorkbooks(ctx context.Context, input ListRequest) (Workbook
 	}
 	items := make([]Workbook, len(envelope.Workbooks))
 	for index, item := range envelope.Workbooks {
+		item.ID = strings.TrimSpace(item.ID)
+		item.Project.ID = strings.TrimSpace(item.Project.ID)
 		items[index] = normalizeWorkbook(item)
-		if item.Location.Type == "PersonalSpace" && strings.TrimSpace(item.Project.ID) == "" {
-			items[index].PersonalSpace = true
-			items[index].ProjectLUID = ""
-		}
+		items[index].PersonalSpace = item.Location.Type == "PersonalSpace" && item.Project.ID == ""
 		items[index].TableauRequestID = response.TableauRequestID
 	}
 	page, err := normalizePagination(envelope.Pagination, input.PageNumber, input.PageSize, len(items))
