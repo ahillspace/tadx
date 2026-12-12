@@ -24,12 +24,21 @@ func Unfollow(ctx context.Context, reader UnfollowReader, deleter UnfollowDelete
 	input.GroupLUID = strings.TrimSpace(input.GroupLUID)
 	relation := input.SubscriptionLUID == "" && input.MetricLUID != "" && (input.UserLUID != "") != (input.GroupLUID != "")
 	plan := UnfollowPlan{Mode: "preview", Operation: "pulse.metric.unfollow", Environment: input.Environment, Site: input.Site, SubscriptionLUID: input.SubscriptionLUID}
-	if relation && input.Prepared != nil {
-		plan = *input.Prepared
-	} else if relation {
+	if relation {
+		expected := input.ExpectedSubscriptionLUID
+		if !preview && expected == "" {
+			initial, err := unfollowResolve(ctx, reader, input)
+			if err != nil {
+				return UnfollowOutput{}, err
+			}
+			expected = initial.LUID
+		}
 		sub, err := unfollowResolve(ctx, reader, input)
 		if err != nil {
 			return UnfollowOutput{}, err
+		}
+		if !preview && sub.LUID != expected {
+			return UnfollowOutput{}, unfollowFail("pulse.metric.unfollow.changed", errs.KindOperation, input, "The Pulse subscription identity changed during revalidation.", errors.New("subscription LUID changed"))
 		}
 		plan.SubscriptionLUID = sub.LUID
 		plan.MetricLUID = input.MetricLUID
@@ -41,15 +50,6 @@ func Unfollow(ctx context.Context, reader UnfollowReader, deleter UnfollowDelete
 		return output, nil
 	}
 	output.Plan.Mode = "execute"
-	if relation {
-		current, err := unfollowResolve(ctx, reader, input)
-		if err != nil {
-			return UnfollowOutput{}, err
-		}
-		if current.LUID != plan.SubscriptionLUID {
-			return UnfollowOutput{}, unfollowFail("pulse.metric.unfollow.changed", errs.KindOperation, input, "The Pulse subscription identity changed during revalidation.", errors.New("subscription LUID changed"))
-		}
-	}
 	if err := deleter.DeleteSubscription(ctx, plan.SubscriptionLUID); err != nil {
 		failure := errs.MutationFailure(errs.Error{
 			ID: "pulse.metric.unfollow.failed", Kind: errs.KindOperation, Operation: "pulse.metric.unfollow",
@@ -110,14 +110,14 @@ func unfollowFirst(values ...string) string {
 }
 
 type UnfollowInput struct {
-	// Prepared pins the batch preview for revalidation immediately before deletion.
-	Prepared         *UnfollowPlan
-	Environment      string
-	Site             string
-	SubscriptionLUID string
-	MetricLUID       string
-	UserLUID         string
-	GroupLUID        string
+	// ExpectedSubscriptionLUID pins the subscription resolved during batch preparation.
+	ExpectedSubscriptionLUID string
+	Environment              string
+	Site                     string
+	SubscriptionLUID         string
+	MetricLUID               string
+	UserLUID                 string
+	GroupLUID                string
 }
 type UnfollowPlan struct {
 	Mode             string `json:"mode"`

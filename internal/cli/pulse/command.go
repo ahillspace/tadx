@@ -583,7 +583,7 @@ func newMetricUnfollow(deps Dependencies) *cobra.Command {
 				if preview {
 					prepared = &out
 				} else {
-					input.Prepared = &out.Plan
+					input.ExpectedSubscriptionLUID = out.Plan.SubscriptionLUID
 				}
 				batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-subscription", ResourceID: out.Plan.SubscriptionLUID})
 				batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-metric", ResourceID: out.Plan.MetricLUID, PrincipalType: out.Plan.FollowerType, PrincipalID: out.Plan.FollowerLUID})
