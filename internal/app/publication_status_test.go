@@ -489,3 +489,39 @@ func TestInspectPublicationOperationShowsReceiptsMissingFromProgress(t *testing.
 		}
 	}
 }
+
+func TestInspectPublicationOperationFinishesBetweenReadAndLeaseCheck(t *testing.T) {
+	store := operationrun.Store{Directory: t.TempDir()}
+	record, err := store.Create(operationrun.Request{Operation: "workbook.publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, running, err := store.Lease(record.ID, 789)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = lease.Update(func(record *operationrun.Record) error {
+		record.Phase = operationrun.PhaseCompleted
+		record.FinishedAt = time.Now().UTC()
+		record.ExitCode = new(0)
+		record.CompactResult = json.RawMessage(`{"workbook_luid":"wb-new"}`)
+		return nil
+	})
+	if releaseErr := lease.Release(); releaseErr != nil {
+		t.Fatal(releaseErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runtime := &runtimeDependencies{operationDirectory: store.Directory, jobDirectory: t.TempDir()}
+	input := jobactions.InspectInput{OperationID: record.ID}
+	result, err := runtime.inspectPublicationRecord(t.Context(), input, store, running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := result.Operation
+	if view.Alive || view.Status != "succeeded" || view.Snapshot.(map[string]any)["workbook_luid"] != "wb-new" {
+		t.Fatalf("completed operation = %#v", view)
+	}
+}

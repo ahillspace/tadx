@@ -38,9 +38,21 @@ func (r *runtimeDependencies) inspectPublicationOperation(ctx context.Context, i
 	if !nativeLongOperation(record.Operation) {
 		return jobactions.InspectResult{}, fmt.Errorf("operation %q is not a supported native publish or download operation", record.ID)
 	}
+	return r.inspectPublicationRecord(ctx, input, store, record)
+}
+
+func (r *runtimeDependencies) inspectPublicationRecord(ctx context.Context, input jobactions.InspectInput, store operationrun.Store, record operationrun.Record) (jobactions.InspectResult, error) {
 	alive, err := store.Alive(record.ID)
 	if err != nil {
 		return jobactions.InspectResult{}, err
+	}
+	// The worker may have saved its final result and released the lease
+	// since the first read. Confirm interruption before checking receipts.
+	if !alive && record.Phase == operationrun.PhaseRunning {
+		record, err = store.ReadContext(ctx, record.ID)
+		if err != nil {
+			return jobactions.InspectResult{}, err
+		}
 	}
 	view := operationView(record, alive)
 	if view.Environment == "" || view.Site == "" {
