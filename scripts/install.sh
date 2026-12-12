@@ -61,7 +61,7 @@ while [ "$#" -gt 0 ]; do
             shift 2
             ;;
         --install-dir)
-            [ "$#" -ge 2 ] || fail '--install-dir requires a value.'
+            [ "$#" -ge 2 ] && [ -n "$2" ] || fail '--install-dir requires a value.'
             install_dir=$2
             shift 2
             ;;

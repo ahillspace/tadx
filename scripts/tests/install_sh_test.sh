@@ -131,6 +131,21 @@ file_mtime() {
     fi
 }
 
+# Empty automation inputs must not select the working directory.
+(
+    mkdir "${test_root}/working"
+    cd "${test_root}/working"
+    printf '%s\n' original > tadx
+    for action in install uninstall; do
+        if sh "${repository_root}/scripts/install.sh" "$action" --install-dir '' --no-modify-path --no-completion >"${test_root}/empty-error" 2>&1; then
+            printf '%s\n' "$action accepted an empty install directory." >&2
+            exit 1
+        fi
+        grep -Fq -- '--install-dir requires a value' "${test_root}/empty-error"
+        [ "$(cat tadx)" = original ]
+    done
+)
+
 sh "${repository_root}/scripts/install.sh" install --version latest --install-dir "$install_directory" >/dev/null
 assert_policy_preserved
 [ -x "${install_directory}/tadx" ]
