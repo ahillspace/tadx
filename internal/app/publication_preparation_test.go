@@ -74,13 +74,14 @@ func TestPublicationScopeUsesCanonicalServerAndExactAuthenticatedSite(t *testing
 
 func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 	for _, scenario := range []struct {
-		name, original             string
-		changedSite, changedSource bool
+		name, original                             string
+		changedSite, changedManaged, changedNative bool
 	}{
 		{name: "expected-absence"},
 		{name: "existing-generation", original: "original"},
 		{name: "authenticated-site", original: "original", changedSite: true},
-		{name: "managed-source", original: "original", changedSource: true},
+		{name: "managed-source", original: "original", changedManaged: true},
+		{name: "native-source", original: "original", changedNative: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			original := scenario.original
@@ -98,7 +99,7 @@ func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 					_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="100" totalAvailable="1"/><projects><project id="project-1" name="Analytics" topLevelProject="true"/></projects></tsResponse>`)
 				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/workbooks"):
 					id := original
-					if changed.Load() && !scenario.changedSite && !scenario.changedSource {
+					if changed.Load() && !scenario.changedSite && !scenario.changedManaged && !scenario.changedNative {
 						id = "replacement"
 					}
 					if id == "" {
@@ -133,7 +134,7 @@ func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 				return item.ArtifactPath
 			}
 			var originalPath string
-			if scenario.changedSource {
+			if scenario.changedManaged {
 				originalPath = pull("source-a")
 				row = map[string]string{"workspace": "analytics", "artifact-name": "Source", "name": "Destination"}
 			}
@@ -159,11 +160,16 @@ func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 				if err != nil || len(targets) != 1 || targets[0].ExistingLUID != original {
 					t.Errorf("accepted targets=%v error=%v", targets, err)
 				}
-				if scenario.changedSource {
+				if scenario.changedManaged {
 					if err := os.RemoveAll(originalPath); err != nil {
 						return err
 					}
 					pull("source-b")
+				}
+				if scenario.changedNative {
+					if err := os.WriteFile(file, []byte("<workbook />"), 0600); err != nil {
+						return err
+					}
 				}
 				changed.Store(true)
 				return launchInProcessPublicationWorkerTest(ctx, directory, id, options, done)
@@ -183,7 +189,7 @@ func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 			if scenario.changedSite {
 				failureText = "authenticated publication target changed"
 			}
-			if scenario.changedSource {
+			if scenario.changedManaged || scenario.changedNative {
 				failureText = "publication source changed"
 			}
 			if err != nil || writes.Load() != 0 || record.Phase != operationrun.PhaseFailed || !strings.Contains(string(record.FullResult), failureText) {

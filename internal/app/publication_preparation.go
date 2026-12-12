@@ -42,8 +42,8 @@ type publicationScopes struct {
 	sources  []publicationSource
 }
 
-// Batch preparation reads managed sources in selection order. Dispatch can
-// run in parallel, so match each fresh read by its original workspace selector.
+// Batch preparation reads sources in selection order. Dispatch can
+// run in parallel, so match each fresh read by its original selector.
 type publicationSource struct {
 	Workspace, Kind, Path, LUID, Server, Site, Fingerprint string
 	selector                                               artifact.Selector
@@ -71,14 +71,14 @@ func (source publicationSource) check(ctx context.Context, luid, fingerprint str
 	if preparing {
 		for _, previous := range scopes.sources {
 			if previous.Workspace == source.Workspace && previous.selector == source.selector && previous != source {
-				return errors.New("managed publication source changed during batch preparation")
+				return errors.New("publication source changed during batch preparation")
 			}
 		}
 		scopes.sources = append(scopes.sources, source)
 		return nil
 	}
 	if !slices.Contains(scopes.sources, source) {
-		return errors.New("managed publication source changed after batch preparation")
+		return errors.New("publication source changed after batch preparation")
 	}
 	return nil
 }

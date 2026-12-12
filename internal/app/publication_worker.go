@@ -71,7 +71,7 @@ func bindPublicationExecution(root *cobra.Command, runtime *runtimeDependencies,
 				preview, _ := cmd.Flags().GetBool("preview")
 				if options.expectedSourceDigest != "" && publicationSourceDigest(cmd.Context()) != options.expectedSourceDigest {
 					operation := cmd.Annotations[cli.CapabilityAnnotation]
-					return &errs.Error{ID: operation + ".source_changed", Kind: errs.KindOperation, Operation: operation, Summary: "The managed publication source changed after batch preparation.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: new(false), CorrectiveAction: "Review a new batch plan for the exact managed artifacts before publishing."}
+					return &errs.Error{ID: operation + ".source_changed", Kind: errs.KindOperation, Operation: operation, Summary: "The publication source changed after batch preparation.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: new(false), CorrectiveAction: "Review a new batch plan for the exact source files before publishing."}
 				}
 				if preview || options.publicationExecution != nil {
 					return original(cmd, args)
