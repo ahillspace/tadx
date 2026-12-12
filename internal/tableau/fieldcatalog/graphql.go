@@ -52,7 +52,7 @@ type fieldsGraphQLEnvelope struct {
 			LUID             string `json:"luid"`
 			Name             string `json:"name"`
 			FieldsConnection *struct {
-				TotalCount int `json:"totalCount"`
+				TotalCount *int `json:"totalCount"`
 				PageInfo   struct {
 					HasNextPage bool   `json:"hasNextPage"`
 					EndCursor   string `json:"endCursor"`
@@ -103,13 +103,17 @@ func (c *Client) readMetadataGraphQL(ctx context.Context, luid, datasourceName s
 		if connection == nil {
 			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API omitted the field connection"), true)
 		}
-		if connection.TotalCount < 0 {
-			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API returned negative field total %d", connection.TotalCount), true)
+		if connection.TotalCount == nil {
+			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API omitted the field total"), true)
+		}
+		reportedTotal := *connection.TotalCount
+		if reportedTotal < 0 {
+			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API returned negative field total %d", reportedTotal), true)
 		}
 		if total < 0 {
-			total = connection.TotalCount
-		} else if total != connection.TotalCount {
-			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API field total changed from %d to %d", total, connection.TotalCount), true)
+			total = reportedTotal
+		} else if total != reportedTotal {
+			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API field total changed from %d to %d", total, reportedTotal), true)
 		}
 		for _, node := range connection.Nodes {
 			identity := strings.TrimSpace(node.ID)

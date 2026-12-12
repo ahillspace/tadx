@@ -331,6 +331,8 @@ func TestClientMetadataFallbackCompleteness(t *testing.T) {
 	}{
 		{"missing connection", `{"luid":"ds-1"}`, -1},
 		{"null connection", `{"luid":"ds-1","fieldsConnection":null}`, -1},
+		{"missing total", `{"luid":"ds-1","fieldsConnection":{"nodes":[]}}`, -1},
+		{"null total", `{"luid":"ds-1","fieldsConnection":{"totalCount":null,"nodes":[]}}`, -1},
 		{"missing field name", `{"luid":"ds-1","fieldsConnection":{"totalCount":2,"nodes":[{"id":"1","name":"Sales"},{"id":"2","name":" "}]}}`, -1},
 		{"blank hidden identity", `{"luid":"ds-1","fieldsConnection":{"totalCount":1,"nodes":[{"id":"1","fullyQualifiedName":"[ ]","isHidden":true}]}}`, -1},
 		{"empty connection", `{"luid":"ds-1","fieldsConnection":{"totalCount":0,"nodes":[]}}`, 0},
