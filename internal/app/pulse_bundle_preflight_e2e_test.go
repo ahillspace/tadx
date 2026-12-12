@@ -60,14 +60,29 @@ func pullPulsePreflightFixture(t *testing.T, definition, comparison string) *pul
 			io.WriteString(w, definition)
 		case "/api/-/pulse/definitions/source-definition/metrics":
 			io.WriteString(w, `{"metrics":[{"id":"source-default","definition_id":"source-definition","is_default":true},{"id":"source-variant","definition_id":"source-definition","is_default":false}]}`)
+		case "/api/-/pulse/definitions/second-definition":
+			io.WriteString(w, strings.NewReplacer("source-definition", "second-definition", "source-ds", "second-ds", `"name":"Revenue"`, `"name":"Regional"`, `"filters":[]`, regionalFilters).Replace(preflightDefinition))
+		case "/api/-/pulse/definitions/second-definition/metrics":
+			io.WriteString(w, `{"metrics":[{"id":"second-default","definition_id":"second-definition","is_default":true}]}`)
 		case "/api/-/pulse/metrics:batchGet":
+			var request struct {
+				IDs []string `json:"metric_ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+				return
+			}
+			if len(request.IDs) == 1 && request.IDs[0] == "second-default" {
+				fmt.Fprintf(w, `{"metrics":[{"id":"second-default","definition_id":"second-definition","site_id":"site-1","is_default":true,"specification":%s}]}`, specs[0])
+				return
+			}
 			fmt.Fprintf(w, `{"metrics":[{"id":"source-default","definition_id":"source-definition","site_id":"site-1","is_default":true,"specification":%s},{"id":"source-variant","definition_id":"source-definition","site_id":"site-1","is_default":false,"specification":%s}]}`, specs[0], specs[1])
 		case "/api/3.29/sites/site-1/datasources/destination-ds":
 			io.WriteString(w, `<tsResponse><datasource id="destination-ds" name="Orders"><project id="project-1" name="Test"/></datasource></tsResponse>`)
 		case "/api/3.29/sites/site-1/datasources/other-ds":
 			io.WriteString(w, `<tsResponse><datasource id="other-ds" name="Returns"><project id="project-1" name="Test"/></datasource></tsResponse>`)
 		case "/api/v1/vizql-data-service/read-metadata":
-			io.WriteString(w, `{"data":[{"fieldName":"Revenue","dataType":"REAL","fieldRole":"MEASURE"},{"fieldName":"Order Date","dataType":"DATE","fieldRole":"DIMENSION"},{"fieldName":"Region","fieldCaption":"Area","dataType":"STRING","fieldRole":"DIMENSION"}]}`)
+			io.WriteString(w, `{"data":[{"fieldName":"Profit","dataType":"REAL","fieldRole":"MEASURE"},{"fieldName":"Revenue","dataType":"REAL","fieldRole":"MEASURE"},{"fieldName":"Order Date","dataType":"DATE","fieldRole":"DIMENSION"},{"fieldName":"Region","fieldCaption":"Area","dataType":"STRING","fieldRole":"DIMENSION"}]}`)
 		default:
 			t.Errorf("unexpected fixture request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -290,5 +305,54 @@ func TestPulsePublishBatchPreparesMappedBundlesBeforeDispatch(t *testing.T) {
 	}
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil || code != 0 || result.Succeeded != 2 || len(result.Items) != 2 || result.Items[0].Result.Plan.Destination != "destination-ds" || result.Items[1].Result.Plan.Destination != "other-ds" {
 		t.Fatalf("code=%d output=%s", code, out.String())
+	}
+}
+
+const regionalFilters = `"filters":[{"field":"Region","operator":"OPERATOR_EQUAL","categorical_values":[{"string_value":"East"},{"string_value":"West"}]}]`
+
+func TestPulsePublishBatchMappedSpecifications(t *testing.T) {
+	const rows = `[{"id":"source-definition","datasource-map":["source-ds=destination-ds"]},{"id":"second-definition","datasource-map":["second-ds=destination-ds"]}]`
+	first := strings.Replace(preflightDefinition, `"filters":[]`, regionalFilters, 1)
+	for _, tc := range []struct {
+		name, definition string
+		conflict         bool
+	}{
+		{"equivalent", first, true},
+		{"normalized", strings.NewReplacer(
+			"TEMPORALITY_OVER_TIME", "TEMPORALITY_UNSPECIFIED",
+			`"categorical_values":[{"string_value":"East"},{"string_value":"West"}]`,
+			`"include_null":false,"values":["East","West"],"categorical_values":[{"string_value":"West"},{"string_value":"East"}]`,
+		).Replace(first), true},
+		{"implicit defaults", strings.Replace(first, `,"is_running_total":false,"temporality":"TEMPORALITY_OVER_TIME"`, "", 1), true},
+		{"different running total", strings.Replace(first, `"is_running_total":false`, `"is_running_total":true`, 1), false},
+		{"different temporality", strings.Replace(first, "TEMPORALITY_OVER_TIME", "TEMPORALITY_LATEST_POINT_IN_TIME", 1), false},
+		{"additional specification", strings.Replace(first, `"is_running_total":false`, `"abstract_query_specification":{"abstract_query_string":"query"}`, 1), false},
+		{"different measure", strings.Replace(first, `"field":"Revenue"`, `"field":"Profit"`, 1), false},
+		{"different filter", strings.Replace(first, "East", "North", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := pullPulsePreflightFixture(t, tc.definition, "")
+			var out bytes.Buffer
+			if code := app.Run(t.Context(), []string{"pulse", "definition", "pull", "--id", "second-definition", "--workspace", "portable"}, &out, f.options); code != 0 {
+				t.Fatalf("pull=%d %s", code, out.String())
+			}
+			args := []string{"pulse", "definition", "publish", "--workspace", "portable", "--environment", "test", "--json", "--batch-file", writePullIdentityBatch(t, rows)}
+			f.deny.Store(tc.conflict)
+			for _, flags := range [][]string{{"--preview"}, nil} {
+				out.Reset()
+				f.requests.Store(0)
+				code := app.Run(t.Context(), append(args, flags...), &out, f.options)
+				if !tc.conflict {
+					var result struct{ Succeeded int }
+					if err := json.Unmarshal(out.Bytes(), &result); err != nil || code != 0 || result.Succeeded != 2 {
+						t.Fatalf("preview=%d %s", code, out.String())
+					}
+					break
+				}
+				if code != 2 || f.requests.Load() != 0 || !strings.Contains(out.String(), "duplicates batch item 1") {
+					t.Errorf("flags=%v code=%d requests=%d output=%s", flags, code, f.requests.Load(), out.String())
+				}
+			}
+		})
 	}
 }

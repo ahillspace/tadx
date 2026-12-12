@@ -308,6 +308,11 @@ func newDefinitionPublish(deps Dependencies) *cobra.Command {
 			if err := prepare(ctx); err != nil {
 				return err
 			}
+			key, err := plan.SpecificationKey()
+			if err != nil {
+				return fmt.Errorf("compare mapped Pulse definition specifications: %w", err)
+			}
+			batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-definition-specification", ResourceID: key})
 			batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-definition", Collection: plan.DestinationDatasourceLUID, ResourceID: plan.SourceDefinitionLUID})
 			batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-definition", Collection: plan.DestinationDatasourceLUID, Name: plan.Name})
 			return nil

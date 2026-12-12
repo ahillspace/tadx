@@ -294,6 +294,7 @@ Creation retains the confirmed definition LUID if default-metric resolution fail
 [`definition.Publish`](../../actions/pulse/definition/publish.go) recreates a portable bundle as new objects.
 Its input requires explicit source-to-destination datasource mappings, including publication within the same site.
 `PublishPrepareBundle` reconstructs supported business configuration from retained provider responses and rejects unsupported sections instead of discarding them.
+Within each destination datasource, publish batches reject repeated source definition IDs, names, or equivalent mapped specifications before dispatch.
 Destination fields and variant constraints are validated again before creating objects.
 [`pulseBundleAdapter`](../../internal/app/pulse_bundle.go) connects this action to schema validation and provider calls.
 

@@ -83,13 +83,17 @@ func canonicalDefinitionFilters(filters any) ([]byte, error) {
 	if err := decoder.Decode(&comparison); err != nil {
 		return nil, err
 	}
+	if err := normalizeDefinitionFilters(comparison); err != nil {
+		return nil, err
+	}
+	return json.Marshal(comparison)
+}
+
+func normalizeDefinitionFilters(comparison []any) error {
 	for _, raw := range comparison {
 		if filter, ok := raw.(map[string]any); ok && filter["include_null"] == false {
 			delete(filter, "include_null")
 		}
 	}
-	if err := value.NormalizePulseFilterArray(comparison); err != nil {
-		return nil, err
-	}
-	return json.Marshal(comparison)
+	return value.NormalizePulseFilterArray(comparison)
 }

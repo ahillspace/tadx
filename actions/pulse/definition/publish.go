@@ -1,8 +1,10 @@
 package definition
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -313,6 +315,39 @@ type PublishPlan struct {
 	DefinitionConfiguration   json.RawMessage `json:"definition_configuration,omitempty"`
 	Metrics                   []PublishMetric `json:"metrics"`
 	ReviewComplete            bool            `json:"review_complete"`
+}
+
+// SpecificationKey compares prepared, mapped specifications independently of
+// names, presentation and metric variants. Keep unknown specification fields
+// and exact numbers so a narrower create model cannot merge distinct bundles.
+func (p PublishPlan) SpecificationKey() (string, error) {
+	var document struct {
+		Specification map[string]any `json:"specification"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(p.DefinitionConfiguration))
+	decoder.UseNumber()
+	if err := decoder.Decode(&document); err != nil {
+		return "", err
+	}
+	spec := document.Specification
+	basic, _ := spec["basic_specification"].(map[string]any)
+	filters, ok := basic["filters"].([]any)
+	if !ok {
+		return "", errors.New("prepared Pulse definition is missing basic specification filters")
+	}
+	if err := normalizeDefinitionFilters(filters); err != nil {
+		return "", err
+	}
+	temporality, _ := spec["temporality"].(string)
+	spec["temporality"] = definitionTemporality(temporality)
+	if _, exists := spec["is_running_total"]; !exists {
+		spec["is_running_total"] = false
+	}
+	data, err := json.Marshal(spec)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
 type PublishDefinitionResult struct{ LUID, DefaultMetricLUID, RequestID string }
