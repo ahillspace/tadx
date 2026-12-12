@@ -57,7 +57,7 @@ async function main() {
     if (actual !== expected) throw new Error('Pinned release archive checksum mismatch. The archive was not extracted or executed.');
     const extracted = join(root, 'extracted');
     await mkdir(extracted);
-    const member = process.platform === 'win32' ? 'tadx.exe' : 'tadx';
+    const member = process.platform === 'win32' ? 'tadx.exe' : './tadx';
     await run('tar', ['-xf', archive, '-C', extracted, member], { windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 });
     const executable = join(extracted, member);
     const file = await lstat(executable);
