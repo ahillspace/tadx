@@ -159,7 +159,7 @@ func (s Store) Create(request Request) (Record, error) {
 		if err := writeAtomic(path, record); err != nil {
 			return Record{}, fmt.Errorf("create operation run %q: %w", id, err)
 		}
-		return cloneRecord(record), nil
+		return record, nil
 	}
 	return Record{}, errors.New("could not allocate a unique operation run ID")
 }
@@ -219,11 +219,11 @@ func (s Store) Update(id string, mutate UpdateFunc) (Record, error) {
 	if record.ID != id {
 		return Record{}, fmt.Errorf("%w: requested %q, stored %q", ErrRecordMismatch, id, record.ID)
 	}
-	original := cloneRecord(record)
+	originalRequest := cloneRequest(record.Request)
 	if err := mutate(&record); err != nil {
 		return Record{}, err
 	}
-	if record.ID != original.ID || record.Operation != original.Operation || !reflect.DeepEqual(record.Request, original.Request) {
+	if record.ID != id || record.Operation != originalRequest.Operation || !reflect.DeepEqual(record.Request, originalRequest) {
 		return Record{}, errors.New("operation run identity and request are immutable")
 	}
 	record.Version++
@@ -524,7 +524,14 @@ func readRecord(path string) (Record, error) {
 	if err := validateRecord(record); err != nil {
 		return Record{}, err
 	}
-	return cloneRecord(record), nil
+	// Decoding owns all the slices. Keep empty arrays normalized to nil.
+	if len(record.Request.Args) == 0 {
+		record.Request.Args = nil
+	}
+	if len(record.ReceiptPaths) == 0 {
+		record.ReceiptPaths = nil
+	}
+	return record, nil
 }
 
 func writeAtomic(path string, record Record) error {
