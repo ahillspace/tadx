@@ -145,6 +145,7 @@ func searchPages(ctx context.Context, source Source, input Input, types []string
 	request.Limit = 100
 	result := Result{Items: []Item{}}
 	seen := map[string]bool{"": true}
+	seenWarnings := make(map[string]bool)
 	for pages := 0; pages < 100; pages++ {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -176,7 +177,12 @@ func searchPages(ctx context.Context, source Source, input Input, types []string
 			result.Source = "mixed"
 		}
 		result.Items = append(result.Items, page.Items...)
-		result.Warnings = append(result.Warnings, page.Warnings...)
+		for _, warning := range page.Warnings {
+			if !seenWarnings[warning] {
+				result.Warnings = append(result.Warnings, warning)
+				seenWarnings[warning] = true
+			}
+		}
 		result.Page.Total = page.Page.Total
 		result.Page.UnresolvedMoreAvailable = result.Page.UnresolvedMoreAvailable || page.Page.UnresolvedMoreAvailable || (page.Page.MoreAvailable && page.Page.NextCursor == "")
 		result.Page.MoreAvailable = result.Page.UnresolvedMoreAvailable || page.Page.MoreAvailable || page.Page.NextCursor != "" || len(result.Items) > input.Limit

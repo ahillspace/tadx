@@ -2,7 +2,6 @@ package search_test
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/ahillspace/tadx/actions/search"
@@ -18,6 +17,10 @@ func TestExpandedSearchGenerationRequiresAgreementAcrossEveryPage(t *testing.T) 
 	otherTarget.Site = "another-site"
 	otherTime := first
 	otherTime.GeneratedAt = "2026-11-03T12:01:00Z"
+	diagnostics := make([]string, 20)
+	for i := range diagnostics {
+		diagnostics[i] = fmt.Sprintf("fixture diagnostic %d", i)
+	}
 	for _, test := range []struct {
 		name        string
 		generations []*search.Generation
@@ -35,7 +38,7 @@ func TestExpandedSearchGenerationRequiresAgreementAcrossEveryPage(t *testing.T) 
 		{"later staleness retained", []*search.Generation{&first, &stale}, &stale, nil},
 		{"earlier staleness retained", []*search.Generation{&stale, &first}, &stale, nil},
 		{"existing warning retained once", []*search.Generation{&first, &other}, nil, []string{search.UnsharedCacheGenerationWarning, search.UnsharedCacheGenerationWarning}},
-		{"warning survives output bound", []*search.Generation{&first, &other}, nil, slices.Repeat([]string{"fixture diagnostic"}, 20)},
+		{"warning survives output bound", []*search.Generation{&first, &other}, nil, diagnostics},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before := make([]search.Generation, len(test.generations))
