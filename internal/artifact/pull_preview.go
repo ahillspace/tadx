@@ -23,7 +23,7 @@ type PullPreviewResult struct {
 // PreviewPull checks existing managed artifacts without locks, recovery, or writes.
 // Remote payload validation and write permissions remain execution prerequisites.
 func PreviewPull(ctx context.Context, input PullPreview) (PullPreviewResult, error) {
-	return previewPull(ctx, input, nil)
+	return previewPull(ctx, input, nil, "use --overwrite to replace local edits")
 }
 
 // PreviewDatasourceDependencies checks references in order and reports the LUID
@@ -36,7 +36,7 @@ func PreviewDatasourceDependencies(ctx context.Context, workspace, serverOrigin,
 	results := make([]PullPreviewResult, 0, len(refs))
 	for _, ref := range refs {
 		input := PullPreview{Workspace: workspace, Kind: "datasource", Name: ref.Name, LUID: ref.LUID, ServerOrigin: serverOrigin, SiteLUID: siteLUID}
-		result, err := previewPull(ctx, input, lookup)
+		result, err := previewPull(ctx, input, lookup, "resolve local datasource edits separately or retry without --include-pds")
 		if err != nil {
 			return nil, ref.LUID, err
 		}
@@ -45,7 +45,7 @@ func PreviewDatasourceDependencies(ctx context.Context, workspace, serverOrigin,
 	return results, "", nil
 }
 
-func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLookup) (_ PullPreviewResult, err error) {
+func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLookup, dirtyAdvice string) (_ PullPreviewResult, err error) {
 	defer func() { err = withWorkspaceRelativePaths(err, input.Workspace) }()
 	if err := ctx.Err(); err != nil {
 		return PullPreviewResult{}, err
@@ -156,7 +156,7 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 			return PullPreviewResult{}, err
 		}
 		if current != baseline && !input.Overwrite {
-			return PullPreviewResult{}, fmt.Errorf("%s artifact is dirty; use --overwrite to replace local edits", input.Kind)
+			return PullPreviewResult{}, fmt.Errorf("%s artifact is dirty; %s", input.Kind, dirtyAdvice)
 		}
 	}
 	if bundleBaseline != "" {

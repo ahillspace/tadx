@@ -42,8 +42,8 @@ func TestAcquisitionPreviewPreservesMissingRootsAndDirtyGuards(t *testing.T) {
 				t.Fatal(err)
 			}
 			before = previewTree(t, root)
-			if _, err := PreviewPull(ctx, input); err == nil || !strings.Contains(err.Error(), "dirty") {
-				t.Fatalf("dirty target accepted: %v", err)
+			if _, err := PreviewPull(ctx, input); err == nil || !strings.Contains(err.Error(), "dirty") || !strings.Contains(err.Error(), "--overwrite") {
+				t.Fatalf("expected overwrite guidance for dirty target: %v", err)
 			}
 			input.Overwrite = true
 			if _, err := PreviewPull(ctx, input); err != nil {
