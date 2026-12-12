@@ -7,6 +7,7 @@ import (
 
 	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/errs"
+	"github.com/ahillspace/tadx/internal/identity"
 )
 
 type MoveResolver interface {
@@ -99,6 +100,11 @@ func ValidateMoveInput(input MoveInput) error {
 	project := input.ProjectSelector
 	if (project.LUID == "" && strings.TrimSpace(project.ProjectPath) == "") || (project.LUID != "" && project.ProjectPath != "") {
 		return moveUsage("project", "flow move requires one exact destination project selector")
+	}
+	if project.LUID != "" {
+		if err := identity.ValidateLUIDShape("destination project", string(project.LUID)); err != nil {
+			return moveUsage("project", err.Error())
+		}
 	}
 	return nil
 }

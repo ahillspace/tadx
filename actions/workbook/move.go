@@ -119,8 +119,13 @@ func ValidateMoveInput(input MoveInput) error {
 	if input.ProjectSelector.LUID == "" && strings.TrimSpace(input.ProjectSelector.ProjectPath) == "" {
 		return moveUsage("project", "workbook move requires a destination project LUID or exact path")
 	}
-	if input.ProjectSelector.LUID != "" && strings.TrimSpace(input.ProjectSelector.ProjectPath) != "" {
-		return moveUsage("project", "a project LUID cannot be combined with a project path")
+	if input.ProjectSelector.LUID != "" {
+		if strings.TrimSpace(input.ProjectSelector.ProjectPath) != "" {
+			return moveUsage("project", "a project LUID cannot be combined with a project path")
+		}
+		if err := identity.ValidateLUIDShape("destination project", string(input.ProjectSelector.LUID)); err != nil {
+			return moveUsage("project", err.Error())
+		}
 	}
 	return nil
 }

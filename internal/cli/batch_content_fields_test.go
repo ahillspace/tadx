@@ -22,9 +22,13 @@ func TestContentBatchReplacementFields(t *testing.T) {
 		{"datasource update", `{"id":"one","new-name":"First"},{"id":"two","owner-id":"bad owner"}`, "whitespace"},
 		{"flow update", `{"id":"one","owner-id":"owner"},{"id":"two","owner-id":"bad owner"}`, "whitespace"},
 		{"project move", `{"id":"one","parent":"Target"},{"id":"two","parent":"   "}`, "parent"},
+		{"project move", `{"id":"one","parent-id":"Target"},{"id":"two","parent-id":"   "}`, "whitespace"},
 		{"workbook move", `{"id":"one","destination-project":"Target"},{"id":"two","destination-project":"   "}`, "destination"},
+		{"workbook move", `{"id":"one","destination-project-id":"Target"},{"id":"two","destination-project-id":"   "}`, "whitespace"},
 		{"datasource move", `{"id":"one","destination-project":"Target"},{"id":"two","destination-project":"   "}`, "destination"},
+		{"datasource move", `{"id":"one","destination-project-id":"Target"},{"id":"two","destination-project-id":"   "}`, "whitespace"},
 		{"flow move", `{"id":"one","destination-project":"Target"},{"id":"two","destination-project":"   "}`, "destination"},
+		{"flow move", `{"id":"one","destination-project-id":"Target"},{"id":"two","destination-project-id":"   "}`, "whitespace"},
 		{"project update", `{"id":"one","description":""}`, ""},
 		{"workbook update", `{"id":"one","description":""}`, ""},
 	} {

@@ -181,8 +181,13 @@ func ValidateMoveInput(in MoveInput) error {
 	if hasParent == in.TopLevel {
 		return moveUsage("parent", "use exactly one parent project selector or --top-level")
 	}
-	if in.ParentSelector.LUID != "" && strings.TrimSpace(in.ParentSelector.ProjectPath) != "" {
-		return moveUsage("parent", "a parent project LUID cannot be combined with a project path")
+	if in.ParentSelector.LUID != "" {
+		if strings.TrimSpace(in.ParentSelector.ProjectPath) != "" {
+			return moveUsage("parent", "a parent project LUID cannot be combined with a project path")
+		}
+		if err := identity.ValidateLUIDShape("parent project", string(in.ParentSelector.LUID)); err != nil {
+			return moveUsage("parent", err.Error())
+		}
 	}
 	return nil
 }
