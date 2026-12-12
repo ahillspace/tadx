@@ -21,8 +21,8 @@ import (
 	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
 
-// commandRuntime lives inside one Run. It contains setup snapshots, never
-// mutable remote inventory or mutation validation results.
+// commandRuntime shares setup and lazy read-only snapshots within one Run.
+// Mutation validation always reads fresh state.
 type commandRuntime struct {
 	mu                sync.Mutex
 	configurationOnce sync.Once
@@ -46,6 +46,7 @@ type clientKey struct {
 }
 type tableauClients struct {
 	projectDiscovery *resourceproject.DiscoveryPaths
+	labelCategories  *metadataassets.LabelCategoryInventory
 	metadataAssets   *metadataassets.Client
 	workbooks        *tableauworkbook.Client
 	datasources      *tableaudatasource.Client
@@ -149,6 +150,7 @@ func (r *runtimeDependencies) clients(connection authenticatedTableau) tableauCl
 		metadata:       tableaumetadata.NewClient(transport, session, server),
 	}
 	result.projectDiscovery = resourceproject.NewDiscoveryPaths(resourceproject.NewAdapter(result.projects))
+	result.labelCategories = result.metadataAssets.NewLabelCategoryInventory()
 	r.command.clients[key] = result
 	return result
 }

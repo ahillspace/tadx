@@ -2,14 +2,12 @@ package app
 
 import (
 	"context"
-	"sync"
 
 	labelcategoryops "github.com/ahillspace/tadx/actions/admin/labelcategory"
 	labelvalueops "github.com/ahillspace/tadx/actions/admin/labelvalue"
 	contentlabel "github.com/ahillspace/tadx/actions/contentlabel"
 	admincli "github.com/ahillspace/tadx/internal/cli/admin"
 	contentcli "github.com/ahillspace/tadx/internal/cli/content"
-	"github.com/ahillspace/tadx/internal/tableau/metadataassets"
 )
 
 type contentLabellistService struct{ runtime *runtimeDependencies }
@@ -80,22 +78,7 @@ func (c contentLabeldeleteService) Execute(ctx context.Context, input contentlab
 	return contentlabel.Delete(ctx, provider, provider, input, preview)
 }
 
-type adminLabelService struct {
-	runtime     *runtimeDependencies
-	mu          sync.Mutex
-	inventories map[*metadataassets.Client]*metadataassets.LabelCategoryInventory
-}
-
-// Each authenticated client belongs to one command and one connection.
-// Only inspect and delete preview may share its inventory across rows.
-func (c *adminLabelService) inventory(client *metadataassets.Client) *metadataassets.LabelCategoryInventory {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.inventories[client] == nil {
-		c.inventories[client] = client.NewLabelCategoryInventory()
-	}
-	return c.inventories[client]
-}
+type adminLabelService struct{ runtime *runtimeDependencies }
 
 func (c *adminLabelService) ListLabelValue(ctx context.Context, input labelvalueops.ListInput) (labelvalueops.ListOutput, error) {
 	connection, err := c.runtime.tableauConnection(ctx, input.Environment, false)
@@ -157,8 +140,7 @@ func (c *adminLabelService) InspectLabelCategory(ctx context.Context, input labe
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 
-	provider := c.runtime.clients(connection).metadataAssets
-	return labelcategoryops.Inspect(ctx, c.inventory(provider), input)
+	return labelcategoryops.Inspect(ctx, c.runtime.clients(connection).labelCategories, input)
 }
 
 func (c *adminLabelService) CreateLabelCategory(ctx context.Context, input labelcategoryops.CreateInput, preview bool) (labelcategoryops.WriteOutput, error) {
@@ -187,18 +169,18 @@ func (c *adminLabelService) DeleteLabelCategory(ctx context.Context, input label
 		return labelcategoryops.DeleteOutput{}, capabilitySetupError("admin.label.category.delete.setup", "admin.label.category.delete", input.Environment, connection.environment.SiteContentURL, "Label operation setup failed.", "Verify the target environment and Tableau label access.", err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	provider := c.runtime.clients(connection).metadataAssets
-	var reader labelcategoryops.DeleteReader = provider
+	clients := c.runtime.clients(connection)
+	var reader labelcategoryops.DeleteReader = clients.metadataAssets
 	if preview {
-		reader = c.inventory(provider)
+		reader = clients.labelCategories
 	}
-	return labelcategoryops.Delete(ctx, reader, provider, input, preview)
+	return labelcategoryops.Delete(ctx, reader, clients.metadataAssets, input, preview)
 }
 func contentLabelDependencies(r *runtimeDependencies) *contentcli.LabelDependencies {
 	return &contentcli.LabelDependencies{Lister: contentLabellistService{r}, Inspector: contentLabelinspectService{r}, Updater: contentLabelupdateService{r}, Deleter: contentLabeldeleteService{r}}
 }
 func adminLabelDependencies(r *runtimeDependencies) *admincli.LabelDependencies {
-	service := &adminLabelService{runtime: r, inventories: make(map[*metadataassets.Client]*metadataassets.LabelCategoryInventory)}
+	service := &adminLabelService{runtime: r}
 	return &admincli.LabelDependencies{
 		ValueLister: service, ValueInspector: service, ValueUpdater: service, ValueDeleter: service,
 		CategoryLister: service, CategoryInspector: service, CategoryCreator: service, CategoryUpdater: service, CategoryDeleter: service,
