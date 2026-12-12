@@ -171,7 +171,7 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 			plan := plans[index]
 			if plan.stage != "" {
 				if err := in.renamePackage(root, plan.stage, plan.skill.Path); err != nil {
-					return Result{Status: "partial", Skills: uninstallRollbackStates(plans), Warnings: result.Warnings}, errors.New("uninstall failed and rollback is incomplete; inspect target packages")
+					return Result{Status: "partial", Skills: uninstallRollbackStates(root, plans), Warnings: result.Warnings}, errors.New("uninstall failed and rollback is incomplete; inspect target packages")
 				}
 				plan.stage = ""
 			}
@@ -195,7 +195,6 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 		plan.stage = stage
 		current, err := fingerprint(root, stage)
 		if err != nil || current != plan.before {
-			plan.skill.SHA256 = current
 			return rollback(errors.New("installed skill changed before removal; previous package restored"))
 		}
 	}
@@ -513,20 +512,24 @@ func rollbackStates(plans []*packagePlan) []Skill {
 // uninstallRollbackStates reports where each visible package stands when an
 // uninstall rollback stops early: a package still staged for removal is out of
 // discovery and kept at its staging path; every other package is in place.
-func uninstallRollbackStates(plans []*packagePlan) []Skill {
+func uninstallRollbackStates(root *os.Root, plans []*packagePlan) []Skill {
 	var skills []Skill
 	for _, plan := range plans {
 		if plan.hidden {
 			continue
 		}
 		skill := plan.skill
+		// Saves can arrive during receipt commit or restoration. Omit the
+		// digest if the retained package can no longer be inspected.
 		switch {
 		case plan.stage != "":
 			skill.Status, skill.Backup = "backed-up", plan.stage
+			skill.SHA256, _ = fingerprint(root, plan.stage)
 		case plan.before == "":
 			skill.Status, skill.Backup = "absent", ""
 		default:
 			skill.Status, skill.Backup = "unchanged", ""
+			skill.SHA256, _ = fingerprint(root, skill.Path)
 		}
 		skills = append(skills, skill)
 	}

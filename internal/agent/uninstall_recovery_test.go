@@ -170,3 +170,46 @@ func TestUninstallCleansInterruptedFirstInstallUnderLock(t *testing.T) {
 		}
 	}
 }
+
+func TestUninstallReportsRetainedPackagesAfterReceiptFailure(t *testing.T) {
+	home := t.TempDir()
+	in := Installer{Home: func() (string, error) { return home, nil }}
+	if _, err := in.Install(t.Context(), "codex", false, false); err != nil {
+		t.Fatal(err)
+	}
+	staged := make(map[string]string)
+	in.rename = func(root *os.Root, from, to string) error {
+		if to == ".codex/skills/tadx-pulse" {
+			return errors.New("cannot restore pulse")
+		}
+		staged[from] = to
+		return root.Rename(from, to)
+	}
+	in.commitReceipt = func(root *os.Root, _, _ string) error {
+		if err := root.WriteFile(staged[".codex/skills/tadx"]+"/SKILL.md", []byte("late save"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(filepath.Join(home, staged[".codex/skills/tadx-pulse"], "SKILL.md"), 16<<20+1); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("receipt unavailable")
+	}
+	result, err := in.Uninstall(t.Context(), "codex", false, false)
+	if err == nil || result.Status != "partial" || len(result.Skills) != 2 {
+		t.Fatalf("uninstall = %#v, %v", result, err)
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, skill := range result.Skills {
+		if skill.Status != "backed-up" || skill.Backup == "" || skill.Backup != staged[skill.Path] {
+			t.Fatalf("backup = %#v", skill)
+		}
+		want, err := fingerprint(root, skill.Backup)
+		if (err != nil) != (skill.Name == "tadx-pulse") || skill.SHA256 != want {
+			t.Errorf("%s reported digest %q, backup fingerprint = %q, %v", skill.Name, skill.SHA256, want, err)
+		}
+	}
+}
