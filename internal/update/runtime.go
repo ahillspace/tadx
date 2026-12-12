@@ -84,7 +84,7 @@ func (r Runtime) Install(ctx context.Context, release action.Release, targets []
 		return err
 	}
 	if !installerExecutableName(runtime.GOOS, filepath.Base(executable)) {
-		return errors.New("run tadx update from the installed tadx executable")
+		return action.ErrInvalidExecutable
 	}
 	program, err := installerProgram()
 	if err != nil {
