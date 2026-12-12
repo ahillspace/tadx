@@ -118,13 +118,14 @@ type MutationResult struct {
 	TableauRequestID string
 }
 
-// UpdateRequest contains only explicit workbook metadata changes.
+// UpdateRequest separates explicit workbook changes from response verification.
 type UpdateRequest struct {
-	LUID        string
-	Description *string
-	Name        *string
-	ProjectLUID *string
-	OwnerLUID   *string
+	ReturnDescription bool // Include the response value for verification without writing it.
+	LUID              string
+	Description       *string
+	Name              *string
+	ProjectLUID       *string
+	OwnerLUID         *string
 }
 
 // ValidationIssue is one server-side TWB validation diagnostic.
@@ -245,7 +246,7 @@ func (c *Client) Update(ctx context.Context, input UpdateRequest) (MutationResul
 		return MutationResult{Status: "unknown", WorkbookLUID: workbook.LUID, WorkbookName: workbook.Name, ProjectLUID: workbook.ProjectLUID, OwnerLUID: workbook.OwnerLUID, TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("workbook.update", response, errors.New("workbook update response did not preserve the requested changes"), false)
 	}
 	result := MutationResult{Status: "succeeded", WorkbookLUID: workbook.LUID, WorkbookName: workbook.Name, ProjectLUID: workbook.ProjectLUID, OwnerLUID: workbook.OwnerLUID, TableauRequestID: response.TableauRequestID}
-	if input.Description != nil {
+	if (input.Description != nil || input.ReturnDescription) && envelope.Workbook.Description != nil {
 		result.Description = envelope.Workbook.Description
 		result.EvidenceSource = "tableau_update_response"
 	}

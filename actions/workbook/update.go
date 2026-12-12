@@ -59,6 +59,16 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, input
 		return out, nil
 	}
 	result, err := updater.UpdateWorkbook(ctx, request)
+	// The client verifies fields sent in the write. Check explicit values omitted as unchanged.
+	if err == nil && ((request.Name == nil && input.Name != nil && result.WorkbookName != *input.Name) ||
+		(request.OwnerLUID == nil && input.OwnerLUID != nil && result.OwnerLUID != *input.OwnerLUID) ||
+		(request.Description == nil && input.Description != nil && (result.Description == nil || *result.Description != *input.Description))) {
+		result.Status = "unknown"
+		err = errors.New("workbook update response did not confirm all requested values")
+	}
+	if request.Description == nil {
+		result.Description, result.EvidenceSource = nil, ""
+	}
 	if result != (UpdateResult{}) {
 		out.Result = &result
 	}

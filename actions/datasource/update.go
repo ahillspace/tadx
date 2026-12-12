@@ -58,6 +58,12 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, in Up
 		return out, nil
 	}
 	result, err := updater.UpdateDatasource(ctx, request)
+	// The client verifies fields sent in the write. Check explicit values omitted as unchanged.
+	if err == nil && ((request.Name == nil && in.Name != nil && result.DatasourceName != *in.Name) ||
+		(request.OwnerLUID == nil && in.OwnerLUID != nil && result.OwnerLUID != *in.OwnerLUID)) {
+		result.Status = "unknown"
+		err = errors.New("datasource update response did not confirm all requested values")
+	}
 	if result != (UpdateResult{}) {
 		out.Result = &result
 	}
