@@ -347,52 +347,46 @@ export class Controller implements vscode.Disposable {
       return { kind: item.artifact.kind, path: item.artifact.path };
     });
     let environment: EnvironmentProfile | undefined;
-    let project: { id: string; path: string } | undefined;
-    let step = 1;
     while (true) {
-      if (step === 1) {
+      if (!environment) {
         const picked = await pick('Upload: choose destination site', this.environmentChoices(), 1, 3, false);
         if (!picked || picked === back) return;
         environment = picked;
-        project = undefined;
-        step = 2;
       }
-      if (step === 2 && environment) {
-        let inventory = await this.inventory.reloadSite(environment.alias);
-        if (inventory.projectError) throw new Error(inventory.projectError);
-        if (!inventory.projects.length) {
-          const action = await vscode.window.showInformationMessage('No destination projects are cached for this site.', 'Refresh Site Cache');
-          if (action !== 'Refresh Site Cache') return;
-          const refreshed = await this.refreshCache(environment.alias);
-          if (refreshed?.projectError) throw new Error(refreshed.projectError);
-          if (!refreshed?.projects.length) return;
-          inventory = refreshed;
-        }
-        const paths = projectPaths(inventory.projects);
-        const choices = inventory.projects.map(item => ({ label: paths.get(item.id) ?? item.name, description: item.id, value: { id: item.id, path: paths.get(item.id) ?? item.name } }))
-          .sort((a, b) => a.label.localeCompare(b.label));
-        const picked = await pick(`Upload to ${environment.alias}: choose project`, choices, 2, 3, true);
-        if (picked === back) { step = 1; continue; }
-        if (!picked) return;
-        project = picked;
+      let inventory = await this.inventory.reloadSite(environment.alias);
+      if (inventory.projectError) throw new Error(inventory.projectError);
+      if (!inventory.projects.length) {
+        const action = await vscode.window.showInformationMessage('No destination projects are cached for this site.', 'Refresh Site Cache');
+        if (action !== 'Refresh Site Cache') return;
+        const refreshed = await this.refreshCache(environment.alias);
+        if (refreshed?.projectError) throw new Error(refreshed.projectError);
+        if (!refreshed?.projects.length) return;
+        inventory = refreshed;
       }
-      if (!environment || !project) return;
+      const paths = projectPaths(inventory.projects);
+      const choices = inventory.projects.map(item => {
+        const path = paths.get(item.id) ?? item.name;
+        return { label: path, description: item.id, value: { id: item.id, path } };
+      }).sort((a, b) => a.label.localeCompare(b.label));
+      const project = await pick(`Upload to ${environment.alias}: choose project`, choices, 2, 3, true);
+      if (project === back) { environment = undefined; continue; }
+      if (!project) return;
       const mode = await pick<'create' | 'overwrite'>('Upload: choose conflict behavior', [
         { label: 'Create new content', description: 'Stop if the name already exists in this project.', value: 'create' },
         { label: 'Overwrite matching content', description: 'Replace an exact same-name match in this project.', value: 'overwrite' },
       ], 3, 3, true);
-      if (mode === back) { step = 2; continue; }
+      if (mode === back) continue;
       if (!mode) return;
       const request: UploadBatchRequest = { environment: environment.alias, workspace: first.workspace.name, items, projectId: project.id, mode };
       const status = await this.client.mutationStatus(environment.alias);
       const sites = Array.isArray(status.sites) ? status.sites : [];
-      const consent = sites.find((item: unknown) => isObject(item) && item.environment === environment!.alias);
+      const consent = sites.find((item: unknown) => isObject(item) && item.environment === request.environment);
       if (!isObject(consent) || consent.enabled !== true || typeof status.restriction === 'string') {
         const preview = await this.withProgress('Preparing read-only upload preview', signal => this.operations.previewUpload(request, signal));
         this.panels.showOperation({ title: 'Upload preview', state: 'preview', summary: typeof status.restriction === 'string' ? status.restriction : 'Remote mutations are disabled for this site. This extension does not change saved consent.', details: JSON.stringify(preview, null, 2) });
         return;
       }
-      await this.withProgress('Preparing TADX upload', () => this.operations.upload(request, project!.path), () => this.operations.cancel());
+      await this.withProgress('Preparing TADX upload', () => this.operations.upload(request, project.path), () => this.operations.cancel());
       return;
     }
   }
