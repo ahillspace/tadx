@@ -285,6 +285,9 @@ func (c *jobCommands) startObservation(ctx context.Context, store jobmonitor.Sto
 		receipt.ScheduleNext(receipt.TrackingStartedAt)
 	}
 	path, err := store.Register(saveCtx, receipt)
+	if errors.Is(err, jobmonitor.ErrReceiptConflict) {
+		path = store.Path(receipt)
+	}
 	if err != nil {
 		return waitResult(receipt, path), c.persistenceError(receipt, path, err)
 	}
@@ -307,6 +310,8 @@ func (c *jobCommands) persistenceError(receipt jobmonitor.Receipt, path string, 
 	advice := c.receiptRecoveryHint(receipt, path)
 	if failure, ok := errors.AsType[*jobmonitor.PersistenceError](cause); ok && failure.Peer {
 		summary = "The target job was saved, but a shared job observation could not be saved."
+	} else if errors.Is(cause, jobmonitor.ErrReceiptConflict) {
+		summary = "The job already has a receipt under another environment or monitoring pool. Its saved target was preserved."
 	} else if errors.Is(cause, jobmonitor.ErrTerminalConflict) {
 		summary = "The observed terminal status conflicts with the saved terminal status."
 		outcome = errs.OutcomeUnknown

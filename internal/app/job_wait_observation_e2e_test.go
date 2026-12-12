@@ -29,6 +29,7 @@ func TestJobWaitObservationFailures(t *testing.T) {
 		outcome     errs.Outcome
 	}{
 		{"missing", "job.wait.inspect", "verification", "unknown"},
+		{"alias", "job.wait.persistence", "persistence", "confirmed"},
 		{"blocked", "job.wait.persistence", "persistence", "confirmed"},
 		{"active", "job.wait.persistence", "persistence", "confirmed"},
 		{"conflict", "job.wait.persistence", "persistence", "unknown"},
@@ -52,7 +53,7 @@ func TestJobWaitObservationFailures(t *testing.T) {
 						_, _ = io.WriteString(w, `<tsResponse><job id="active" type="RefreshExtract" progress="20" finishCode="0"/></tsResponse>`)
 						return
 					}
-					if test.id != "blocked" {
+					if test.id != "blocked" && test.id != "alias" {
 						saved, path, err := store.FindByJobID(r.Context(), test.id, "production", "team-site")
 						if err != nil {
 							t.Error(err)
@@ -85,6 +86,14 @@ func TestJobWaitObservationFailures(t *testing.T) {
 			receipt := jobmonitor.Receipt{Version: 1, Operation: "job.wait", Environment: "production", Server: server.URL, Site: "team-site", SiteID: "site-1", ConfigPath: cfg, CoordinationKey: "fixture", TrackingStartedAt: time.Now().UTC(), NextCheck: time.Now().Add(time.Hour), Observation: value.JobStatus{ID: test.id, Type: "RefreshExtract", Status: "pending"}}
 			path := store.Path(receipt)
 			switch test.id {
+			case "alias":
+				receipt.Environment, receipt.Operation = "publisher", "workbook.publish"
+				receipt.Name, receipt.ProjectID = "Report", "project-1"
+				receipt.AcceptedAt, receipt.TrackingStartedAt = receipt.TrackingStartedAt, time.Time{}
+				receipt.NextCheck = time.Time{}
+				if _, err := store.Register(t.Context(), receipt); err != nil {
+					t.Fatal(err)
+				}
 			case "blocked":
 				if err := os.Mkdir(path, 0700); err != nil {
 					t.Fatal(err)
@@ -104,6 +113,11 @@ func TestJobWaitObservationFailures(t *testing.T) {
 			}
 			if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
 				t.Fatal(err)
+			}
+			if test.id == "alias" {
+				if saved, err := store.ReadPath(path); err != nil || saved != receipt {
+					t.Fatalf("original publication changed: saved=%+v err=%v", saved, err)
+				}
 			}
 			failure := got.Error
 			wantReads := int32(1)

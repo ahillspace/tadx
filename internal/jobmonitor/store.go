@@ -24,6 +24,9 @@ const maxReceiptEntries = 10000
 // ErrTerminalConflict means two terminal observations disagree for the same job.
 var ErrTerminalConflict = errors.New("job observation conflicts with its saved terminal outcome")
 
+// ErrReceiptConflict means a different environment or monitoring pool owns the job.
+var ErrReceiptConflict = errors.New("job already has a receipt under another environment or monitoring pool")
+
 // ReturnedDestination records the name and project supplied by a synchronous
 // publish response when verification failed. Receipt.Name and ProjectID remain
 // the requested target for any unresolved destination checks.
@@ -158,6 +161,11 @@ func (s Store) save(ctx context.Context, r *Receipt) (string, error) {
 	}
 	defer guard.Release()
 	if previous, readErr := readReceipt(path); readErr == nil {
+		// The path identifies the remote job across aliases. Replacing its owner
+		// would also leave the original pool pointing at a different credential.
+		if r.Observation.ID != "" && (previous.Environment != r.Environment || previous.CoordinationKey != r.CoordinationKey) {
+			return path, ErrReceiptConflict
+		}
 		if previous.Observation.Terminal() && r.Observation.Terminal() && previous.Observation.Status != r.Observation.Status {
 			return path, ErrTerminalConflict
 		}
