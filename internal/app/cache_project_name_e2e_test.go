@@ -85,3 +85,30 @@ func TestCacheDatasourceProjectNameThroughCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestCachedDatasourceProjectRenameThroughCLI(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected live read") }))
+	defer server.Close()
+	options := diagnosticOptions(t, server)
+	now := time.Now().UTC()
+	store := targetCacheFixture(t, options.ConfigPath, func() time.Time { return now })
+	for _, replacement := range []cache.ResourceScopeReplacement{
+		{Environment: "test", Kind: "datasource", Source: "test", GeneratedAt: now.Add(-time.Minute), Entries: []cache.ResourceEntry{
+			{LUID: "ds", Name: "Data", ProjectLUID: "p", ProjectPath: "Ops/Old", Payload: []byte(`{"luid":"ds","name":"Data","project_luid":"p","project_name":"Old","project_path":"Ops/Old"}`)},
+		}},
+		{Environment: "test", Kind: "project", Source: "test", GeneratedAt: now, Entries: []cache.ResourceEntry{{LUID: "p", Name: "New", ProjectPath: "Ops/New"}}},
+	} {
+		if _, err := store.ReplaceResourceScope(t.Context(), replacement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"list", "--project-name", "New"}, {"inspect", "--name", "Data", "--project", "Ops/New"}} {
+		var out bytes.Buffer
+		cmd := append([]string{"content", "datasource"}, args...)
+		cmd = append(cmd, "--cache", "--environment", "test", "--full")
+		code := app.Run(t.Context(), cmd, &out, options)
+		if code != 0 || !strings.Contains(out.String(), "Ops/New") || strings.Contains(out.String(), "Ops/Old") {
+			t.Errorf("%v code=%d output=%s", args, code, out.String())
+		}
+	}
+}

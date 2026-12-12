@@ -93,10 +93,11 @@ type ResourceReadSession struct {
 }
 
 type resourceReadPlan struct {
-	query  ResourceQuery
-	where  string
-	args   []any
-	result ResourceResult
+	query      ResourceQuery
+	from       string
+	pathColumn string
+	args       []any
+	result     ResourceResult
 }
 
 // OpenResourceRead validates the cache once and begins a bounded read snapshot.
@@ -219,7 +220,7 @@ func (s *ResourceReadSession) readResources(ctx context.Context, query ResourceQ
 		query.Offset = offset
 	}
 	args := append(append([]any(nil), plan.args...), query.Limit, query.Offset)
-	rows, err := s.tx.QueryContext(ctx, `SELECT environment,site,kind,luid,name,project_path,project_luid,owner,payload,coverage,observed_at FROM resource_entries `+plan.where+` ORDER BY name,project_path,luid LIMIT ? OFFSET ?`, args...)
+	rows, err := s.tx.QueryContext(ctx, `SELECT environment,site,kind,luid,name,`+plan.pathColumn+`,project_luid,owner,payload,coverage,observed_at `+plan.from+` ORDER BY name,`+plan.pathColumn+`,luid LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return ResourceResult{}, err
 	}
@@ -278,11 +279,6 @@ func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) 
 	if metaErr != nil && !errors.Is(metaErr, sql.ErrNoRows) {
 		return resourceReadPlan{}, metaErr
 	}
-	if query.needsProjectPath() {
-		if err := bindCachedProjectPath(ctx, tx, &query, meta); err != nil {
-			return resourceReadPlan{}, err
-		}
-	}
 	complete := snapshotErr == nil && snapshot.complete
 	generationID := snapshot.id
 	generatedAt := snapshot.generatedAt
@@ -299,22 +295,51 @@ func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) 
 			return resourceReadPlan{}, err
 		}
 	}
-	where, args := resourceWhere(query)
-	if query.ProjectName != "" {
-		if !complete {
-			return resourceReadPlan{}, projectFilterUnavailableError{}
-		}
-		filter, filterArgs, err := cachedProjectNameFilter(ctx, tx, &query, meta)
+	from := "FROM resource_entries"
+	pathColumn := "project_path"
+	var args []any
+	var projectStale bool
+	if query.needsProjectPath() || query.ProjectName != "" {
+		projects, statement, projectArgs, err := cachedProjects(ctx, tx, query, meta)
 		if err != nil {
 			return resourceReadPlan{}, err
 		}
-		where += " AND " + filter
-		args = append(args, filterArgs...)
+		if query.ProjectName != "" && (!complete || !projects.complete) {
+			return resourceReadPlan{}, projectFilterUnavailableError{}
+		}
+		if !projects.complete {
+			return resourceReadPlan{}, unavailableScopeError{"projects"}
+		}
+		if query.needsProjectPath() {
+			if err := bindCachedProjectPath(ctx, tx, &query, statement, projectArgs); err != nil {
+				return resourceReadPlan{}, err
+			}
+		}
+		query.projectSnapshot = projects.id
+		projectStale, _ = staleness(s.store.now, projects.generatedAt, projects.id)
+		from += " LEFT JOIN (" + statement + ") ON project_id=project_luid"
+		pathColumn = "current_path"
+		args = projectArgs
+	}
+	where, filters := resourceWhere(query)
+	from += " " + where
+	args = append(args, filters...)
+	if query.ProjectName != "" {
+		// Orphaned identities cannot safely be classified as non-matches.
+		var missing bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 "+from+" AND project_id IS NULL)", args...).Scan(&missing); err != nil {
+			return resourceReadPlan{}, err
+		}
+		if missing {
+			return resourceReadPlan{}, projectFilterUnavailableError{}
+		}
+		from += " AND project_name=?"
+		args = append(args, query.ProjectName)
 	}
 
 	var total int
 	var inventoryObserved sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT count(*),max(observed_at) FROM resource_entries `+where, args...).Scan(&total, &inventoryObserved); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*),max(observed_at) `+from, args...).Scan(&total, &inventoryObserved); err != nil {
 		return resourceReadPlan{}, err
 	}
 	if snapshotErr != nil && metaErr != nil && total == 0 {
@@ -338,7 +363,8 @@ func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) 
 		result.Stale, _ = staleness(s.store.now, generatedAt, generationID)
 	}
 
-	return resourceReadPlan{query: query, where: where, args: args, result: result}, nil
+	result.Stale = result.Stale || projectStale
+	return resourceReadPlan{query: query, from: from, pathColumn: pathColumn, args: args, result: result}, nil
 }
 
 type ambiguousProjectPathError struct {
@@ -352,28 +378,8 @@ func (e ambiguousProjectPathError) Error() string {
 func (ambiguousProjectPathError) AmbiguousCacheSelector() bool { return true }
 
 // Validate projects independently of the content name, including implicitly hydrated projects.
-func bindCachedProjectPath(ctx context.Context, tx *sql.Tx, query *ResourceQuery, meta generationMeta) error {
-	snapshot, err := currentResourceScopeSnapshot(ctx, tx, query.Environment, query.Site, "project")
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	statement := `SELECT luid FROM resource_entries WHERE environment=? AND site=? AND kind='project' AND project_path=? ORDER BY luid`
-	args := []any{query.Environment, query.Site, query.ProjectPath}
-	if err != nil {
-		var complete bool
-		err = tx.QueryRowContext(ctx, `SELECT complete FROM generation_scopes WHERE generation_key=? AND scope='projects'`, meta.key).Scan(&complete)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if !complete {
-			return unavailableScopeError{"projects"}
-		}
-		statement = `SELECT luid FROM catalog_records WHERE generation_key=? AND kind='project' AND project_path=? ORDER BY luid`
-		args = []any{meta.key, query.ProjectPath}
-	} else if !snapshot.complete {
-		return unavailableScopeError{"projects"}
-	}
-	rows, err := tx.QueryContext(ctx, statement, args...)
+func bindCachedProjectPath(ctx context.Context, tx *sql.Tx, query *ResourceQuery, statement string, args []any) error {
+	rows, err := tx.QueryContext(ctx, "SELECT project_id FROM ("+statement+") WHERE current_path=? ORDER BY project_id", append(args, query.ProjectPath)...)
 	if err != nil {
 		return err
 	}
@@ -396,6 +402,7 @@ func bindCachedProjectPath(ctx context.Context, tx *sql.Tx, query *ResourceQuery
 		return resourceNotFoundError{}
 	}
 	query.ProjectLUID = ids[0]
+	query.ProjectPath = "" // The retained content path may predate a project rename.
 	return nil
 }
 

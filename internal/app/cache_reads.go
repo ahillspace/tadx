@@ -208,6 +208,9 @@ func (r *cacheWorkbookGetResolver) ResolveWorkbook(ctx context.Context, selector
 	r.source = cacheRecordSource(result, entry)
 	var item workbookops.Record
 	if len(entry.Payload) != 0 && json.Unmarshal(entry.Payload, &item) == nil {
+		if selector.ProjectPath != "" {
+			item.ProjectPath = entry.ProjectPath
+		}
 		return item, nil
 	}
 	return workbookops.Record{LUID: entry.LUID, Name: entry.Name, ProjectPath: entry.ProjectPath, OwnerLUID: entry.Owner}, nil
@@ -258,6 +261,9 @@ func (r *cacheDatasourceGetResolver) ResolveDatasource(ctx context.Context, sele
 	r.source = cacheRecordSource(result, entry)
 	var item datasourceops.Record
 	if len(entry.Payload) != 0 && json.Unmarshal(entry.Payload, &item) == nil {
+		if selector.ProjectPath != "" {
+			item.ProjectPath = entry.ProjectPath
+		}
 		return item, nil
 	}
 	return datasourceops.Record{LUID: entry.LUID, Name: entry.Name, ProjectPath: entry.ProjectPath, OwnerLUID: entry.Owner}, nil
@@ -305,6 +311,9 @@ func (r *cacheFlowGetResolver) ResolveFlow(ctx context.Context, selector identit
 	r.source = cacheRecordSource(result, entry)
 	var item flowops.Record
 	if len(entry.Payload) != 0 && json.Unmarshal(entry.Payload, &item) == nil {
+		if selector.ProjectPath != "" {
+			item.ProjectPath = entry.ProjectPath
+		}
 		return item, nil
 	}
 	return flowops.Record{LUID: entry.LUID, Name: entry.Name, ProjectLUID: entry.ProjectLUID, ProjectPath: entry.ProjectPath, OwnerLUID: entry.Owner}, nil

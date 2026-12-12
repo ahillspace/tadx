@@ -69,3 +69,51 @@ func TestProjectNameFilterRejectsUnclassifiableIdentities(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectSelectorsPreferNewerDependencyAndTrackStaleness(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	store := NewStore(t.TempDir(), func() time.Time { return now })
+	_, err := store.ReplaceResourceScope(ctx, ResourceScopeReplacement{Environment: "test", Kind: "project", Source: "test", GeneratedAt: now.Add(-24 * time.Hour), Entries: []ResourceEntry{{LUID: "p", Name: "Old", ProjectPath: "Ops/Old"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := store.BeginGeneration(ctx, GenerationMetadata{Environment: "test", Source: "test", GeneratedAt: now.Add(-13 * time.Hour), RequestedScopes: []string{"datasources"}, ImplicitScopes: []string{"projects"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	if err := writer.WriteBatch(ctx, Batch{Scope: "projects", Columns: batchColumns["projects"], Rows: [][]any{{"root", "Ops", "", "", "", `{}`}, {"p", "New", "root", "", "", `{}`}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.CompleteScopes(ctx, []string{"datasources", "projects"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.ReplaceResourceScope(ctx, ResourceScopeReplacement{Environment: "test", Kind: "datasource", Source: "test", GeneratedAt: now, Entries: []ResourceEntry{{LUID: "d", Name: "Data", ProjectLUID: "p", ProjectPath: "Ops/New"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []ResourceQuery{{ProjectName: "New"}, {Name: "Data", ProjectPath: "Ops/New"}, {ProjectName: "Old"}} {
+		query.Environment, query.Kind, query.Limit = "test", "datasource", 2
+		result, err := store.ReadResources(ctx, query)
+		want := 1
+		if query.ProjectName == "Old" {
+			want = 0
+		}
+		if err != nil || !result.Stale || result.Total != want {
+			t.Errorf("query=%+v result=%+v err=%v", query, result, err)
+		}
+	}
+
+	// A later partial read invalidates the retained snapshot without changing its timestamp.
+	if err := store.UpsertResources(ctx, []ResourceEntry{{Environment: "test", Kind: "project", LUID: "p", Name: "Latest", Coverage: "summary", ObservedAt: now}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.ReadResources(ctx, ResourceQuery{Environment: "test", Kind: "datasource", ProjectName: "New", Limit: 2})
+	if !errors.Is(err, projectFilterUnavailableError{}) {
+		t.Fatalf("newer partial project evidence: %v", err)
+	}
+}
