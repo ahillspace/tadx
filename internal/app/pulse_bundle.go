@@ -9,27 +9,31 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/ahillspace/tadx/actions/batchinput"
 	pulsedefinition "github.com/ahillspace/tadx/actions/pulse/definition"
 	"github.com/ahillspace/tadx/internal/artifact"
 	"github.com/ahillspace/tadx/internal/tableau/fieldcatalog"
 	tableaupulse "github.com/ahillspace/tadx/internal/tableau/pulse"
 )
 
-func (c *pulseCommands) PublishPulseDefinition(ctx context.Context, input pulsedefinition.PublishInput) (pulsedefinition.PublishOutput, error) {
+func (c *pulseCommands) PreparePulseDefinitionPublish(ctx context.Context, input *pulsedefinition.PublishInput) (pulsedefinition.PublishPlan, error) {
+	if err := batchinput.Authorize(ctx, batchTargetResolver{runtime: c.runtime}, input.Environment); err != nil {
+		return pulsedefinition.PublishPlan{}, err
+	}
 	workspace, err := (&workspaceRuntime{runtime: c.runtime}).resolveForEnvironment(ctx, input.Workspace, input.Environment)
 	if err != nil {
-		return pulsedefinition.PublishOutput{}, capabilitySetupError("pulse.definition.publish.workspace", "pulse.definition.publish", input.Environment, "", "Pulse bundle workspace resolution failed.", "Select an exact logical workspace.", err)
+		return pulsedefinition.PublishPlan{}, capabilitySetupError("pulse.definition.publish.workspace", "pulse.definition.publish", input.Environment, "", "Pulse bundle workspace resolution failed.", "Select an exact logical workspace.", err)
 	}
 	managed, err := artifact.Resolve(ctx, workspace.Root, artifact.Selector{Kind: "pulse-definition", Path: input.Artifact, LUID: input.ArtifactID, Name: input.ArtifactName})
 	if err != nil {
 		if _, ambiguous := errors.AsType[*artifact.AmbiguousSelectorError](err); ambiguous {
-			return pulsedefinition.PublishOutput{}, mapArtifactResolutionError("pulse.definition.publish", workspace.Name, input.ArtifactID, err)
+			return pulsedefinition.PublishPlan{}, mapArtifactResolutionError("pulse.definition.publish", workspace.Name, input.ArtifactID, err)
 		}
-		return pulsedefinition.PublishOutput{}, capabilitySetupError("pulse.definition.publish.artifact", "pulse.definition.publish", input.Environment, "", "Pulse bundle artifact resolution failed.", "Select an exact workspace-relative Pulse artifact.", err)
+		return pulsedefinition.PublishPlan{}, capabilitySetupError("pulse.definition.publish.artifact", "pulse.definition.publish", input.Environment, "", "Pulse bundle artifact resolution failed.", "Select an exact workspace-relative Pulse artifact.", err)
 	}
 	bundle, err := artifact.ReadPulseBundle(ctx, filepath.Join(workspace.Root, filepath.FromSlash(managed.Path)))
 	if err != nil {
-		return pulsedefinition.PublishOutput{}, capabilitySetupError("pulse.definition.publish.bundle", "pulse.definition.publish", input.Environment, "", "Portable Pulse bundle validation failed.", "Pull a complete Pulse bundle before publishing.", err)
+		return pulsedefinition.PublishPlan{}, capabilitySetupError("pulse.definition.publish.bundle", "pulse.definition.publish", input.Environment, "", "Portable Pulse bundle validation failed.", "Pull a complete Pulse bundle before publishing.", err)
 	}
 	input.Artifact = managed.Path
 	input.ArtifactID, input.ArtifactName = "", ""
@@ -38,10 +42,10 @@ func (c *pulseCommands) PublishPulseDefinition(ctx context.Context, input pulsed
 	for i, metric := range bundle.Metrics {
 		loaded.Metrics[i] = pulsedefinition.PublishMetric{LUID: metric.LUID, IsDefault: metric.IsDefault, Specification: metric.Specification}
 	}
-	plan, err := pulsedefinition.PublishPrepareBundle(input, loaded)
-	if err != nil {
-		return pulsedefinition.PublishOutput{}, err
-	}
+	return pulsedefinition.PublishPrepareBundle(*input, loaded)
+}
+
+func (c *pulseCommands) PublishPulseDefinition(ctx context.Context, input pulsedefinition.PublishInput, plan pulsedefinition.PublishPlan) (pulsedefinition.PublishOutput, error) {
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return pulsedefinition.PublishOutput{}, remoteSetupError("pulse.definition.publish", input.Environment, input.Site, connection.environment, err)

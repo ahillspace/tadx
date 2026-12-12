@@ -43,7 +43,8 @@ type definitionPullBatchPreparer interface {
 }
 
 type DefinitionPublisher interface {
-	PublishPulseDefinition(context.Context, pulsedefinition.PublishInput) (pulsedefinition.PublishOutput, error)
+	PreparePulseDefinitionPublish(context.Context, *pulsedefinition.PublishInput) (pulsedefinition.PublishPlan, error)
+	PublishPulseDefinition(context.Context, pulsedefinition.PublishInput, pulsedefinition.PublishPlan) (pulsedefinition.PublishOutput, error)
 }
 
 // DefinitionCreator creates one Pulse definition or returns a preview.
@@ -276,18 +277,41 @@ func newDefinitionPull(deps Dependencies) *cobra.Command {
 
 func newDefinitionPublish(deps Dependencies) *cobra.Command {
 	var input pulsedefinition.PublishInput
-	command := actionCommand("publish", "Recreate a portable Pulse bundle as new definitions and metrics.", "pulse.definition.publish", func(command *cobra.Command) error {
+	var plan *pulsedefinition.PublishPlan
+	prepare := func(ctx context.Context) error {
 		if deps.DefinitionPublisher == nil {
 			return errors.New("Pulse bundle publisher is not configured")
 		}
-		result, err := deps.DefinitionPublisher.PublishPulseDefinition(command.Context(), input)
+		prepared, err := deps.DefinitionPublisher.PreparePulseDefinitionPublish(ctx, &input)
+		plan = &prepared
+		return err
+	}
+	command := actionCommand("publish", "Recreate a portable Pulse bundle as new definitions and metrics.", "pulse.definition.publish", func(command *cobra.Command) error {
+		if plan == nil {
+			if err := prepare(command.Context()); err != nil {
+				return err
+			}
+		}
+		result, err := deps.DefinitionPublisher.PublishPulseDefinition(command.Context(), input, *plan)
 		if err != nil {
 			return clierr.WithOutput(result, err)
 		}
 		return deps.Renderer.Render(result)
 	})
-	command.Args = cobra.MatchAll(command.Args, func(*cobra.Command, []string) error {
-		return pulsedefinition.PublishValidateInput(&input)
+	command.Args = cobra.MatchAll(command.Args, func(command *cobra.Command, _ []string) error {
+		ctx := command.Context()
+		if err := pulsedefinition.PublishValidateInput(&input); err != nil || !batchinput.Active(ctx) {
+			return err
+		}
+		batchinput.AfterValidation(ctx, func() error {
+			if err := prepare(ctx); err != nil {
+				return err
+			}
+			batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-definition", Collection: plan.DestinationDatasourceLUID, ResourceID: plan.SourceDefinitionLUID})
+			batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-definition", Collection: plan.DestinationDatasourceLUID, Name: plan.Name})
+			return nil
+		})
+		return nil
 	})
 	command.Flags().StringVar(&input.Environment, "environment", "", "destination environment alias")
 	command.Flags().StringVar(&input.Workspace, "workspace", "", "logical workspace containing the bundle")

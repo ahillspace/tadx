@@ -276,7 +276,11 @@ func (s *previewActionSpy) PullPulseDefinition(_ context.Context, input pulsedef
 	panic("unexpected read action")
 }
 
-func (s *previewActionSpy) PublishPulseDefinition(_ context.Context, input pulsedefinition.PublishInput) (pulsedefinition.PublishOutput, error) {
+func (*previewActionSpy) PreparePulseDefinitionPublish(context.Context, *pulsedefinition.PublishInput) (pulsedefinition.PublishPlan, error) {
+	return pulsedefinition.PublishPlan{}, nil
+}
+
+func (s *previewActionSpy) PublishPulseDefinition(_ context.Context, input pulsedefinition.PublishInput, _ pulsedefinition.PublishPlan) (pulsedefinition.PublishOutput, error) {
 	s.record(input.Preview)
 	return pulsedefinition.PublishOutput{}, nil
 }

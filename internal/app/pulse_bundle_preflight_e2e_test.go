@@ -64,6 +64,8 @@ func pullPulsePreflightFixture(t *testing.T, definition, comparison string) *pul
 			fmt.Fprintf(w, `{"metrics":[{"id":"source-default","definition_id":"source-definition","site_id":"site-1","is_default":true,"specification":%s},{"id":"source-variant","definition_id":"source-definition","site_id":"site-1","is_default":false,"specification":%s}]}`, specs[0], specs[1])
 		case "/api/3.29/sites/site-1/datasources/destination-ds":
 			io.WriteString(w, `<tsResponse><datasource id="destination-ds" name="Orders"><project id="project-1" name="Test"/></datasource></tsResponse>`)
+		case "/api/3.29/sites/site-1/datasources/other-ds":
+			io.WriteString(w, `<tsResponse><datasource id="other-ds" name="Returns"><project id="project-1" name="Test"/></datasource></tsResponse>`)
 		case "/api/v1/vizql-data-service/read-metadata":
 			io.WriteString(w, `{"data":[{"fieldName":"Revenue","dataType":"REAL","fieldRole":"MEASURE"},{"fieldName":"Order Date","dataType":"DATE","fieldRole":"DIMENSION"},{"fieldName":"Region","fieldCaption":"Area","dataType":"STRING","fieldRole":"DIMENSION"}]}`)
 		default:
@@ -247,5 +249,46 @@ func TestPulseBundleDestinationFieldsThroughCLI(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPulsePublishBatchPreparesMappedBundlesBeforeDispatch(t *testing.T) {
+	f := newPulsePreflightFixture(t)
+	args := []string{"pulse", "definition", "publish", "--workspace", "portable", "--environment", "test", "--json"}
+	const first = `[{"id":"source-definition","datasource-map":["source-ds=destination-ds"]},`
+	f.deny.Store(true)
+	for _, tc := range []struct{ name, second, want string }{
+		{"name", `{"artifact-name":"Revenue","datasource-map":["source-ds=destination-ds"]}`, "duplicates batch item 1"},
+		{"path", fmt.Sprintf(`{"artifact":%q,"datasource-map":["source-ds=destination-ds"]}`, filepath.ToSlash(filepath.Join("artifacts", "pulse-definition", filepath.Base(f.directory)))), "duplicates batch item 1"},
+		{"mapping", `{"artifact-name":"Revenue","datasource-map":["unrelated=destination-ds"]}`, "pulse.definition.publish.mapping"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			batch := append(args, "--batch-file", writePullIdentityBatch(t, first+tc.second+"]"))
+			f.requests.Store(0)
+			for _, flags := range [][]string{{"--preview"}, nil} {
+				var out bytes.Buffer
+				code := app.Run(t.Context(), append(batch, flags...), &out, f.options)
+				if code != 2 || f.requests.Load() != 0 || !strings.Contains(out.String(), tc.want) || !strings.Contains(out.String(), "batch item 2") {
+					t.Fatalf("flags=%v code=%d requests=%d output=%s", flags, code, f.requests.Load(), out.String())
+				}
+			}
+		})
+	}
+	f.deny.Store(false)
+	rows := first + `{"id":"source-definition","datasource-map":["source-ds=other-ds"]}]`
+	var out bytes.Buffer
+	code := app.Run(t.Context(), append(args, "--preview", "--batch-file", writePullIdentityBatch(t, rows)), &out, f.options)
+	var result struct {
+		Succeeded int
+		Items     []struct {
+			Result struct {
+				Plan struct {
+					Destination string `json:"destination_datasource_luid"`
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || code != 0 || result.Succeeded != 2 || len(result.Items) != 2 || result.Items[0].Result.Plan.Destination != "destination-ds" || result.Items[1].Result.Plan.Destination != "other-ds" {
+		t.Fatalf("code=%d output=%s", code, out.String())
 	}
 }

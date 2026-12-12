@@ -178,6 +178,7 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 		cmd.SetContext(batchinput.EnsurePublicationPreparation(cmd.Context()))
 		path := strings.Fields(strings.TrimPrefix(cmd.CommandPath(), root.Name()+" "))
 		seen := map[string]int{}
+		var pending []func() error
 		work := 0
 		for index, item := range items {
 			row, count, err := batchRowArguments(cmd, item, args, options)
@@ -226,23 +227,40 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 			invocation.command = leaf
 			invocation.args = append([]string(nil), leaf.Flags().Args()...)
 			invocation.selector = batchRowSelector(row, options)
-			keys := targets.Keys()
-			if len(keys) == 0 {
-				if options.ResolveTargets {
-					return clierr.Usage(cmd.Annotations[CapabilityAnnotation], errors.New("this batch action has no authoritative target binding"))
+			checkTargets := func() error {
+				if err := targets.Prepare(); err != nil {
+					return batchItemError(cmd.Annotations[CapabilityAnnotation], index+1, err)
 				}
-				keys, err = batchIdentityKeys(leaf, options)
-				if err != nil {
-					return clierr.Usage(cmd.Annotations[CapabilityAnnotation], err)
+				keys := targets.Keys()
+				if len(keys) == 0 {
+					if options.ResolveTargets {
+						return clierr.Usage(cmd.Annotations[CapabilityAnnotation], errors.New("this batch action has no authoritative target binding"))
+					}
+					var err error
+					keys, err = batchIdentityKeys(leaf, options)
+					if err != nil {
+						return clierr.Usage(cmd.Annotations[CapabilityAnnotation], err)
+					}
 				}
+				for _, key := range keys {
+					if previous, duplicate := seen[key]; duplicate {
+						return clierr.Usage(cmd.Annotations[CapabilityAnnotation], fmt.Errorf("batch item %d duplicates batch item %d after trimming normalized selectors %q; choose unique selectors", index+1, previous, invocation.selector))
+					}
+					seen[key] = index + 1
+				}
+				return nil
 			}
-			for _, key := range keys {
-				if previous, duplicate := seen[key]; duplicate {
-					return clierr.Usage(cmd.Annotations[CapabilityAnnotation], fmt.Errorf("batch item %d duplicates batch item %d after trimming normalized selectors %q; choose unique selectors", index+1, previous, invocation.selector))
-				}
-				seen[key] = index + 1
+			if len(pending) != 0 || targets.Pending() {
+				pending = append(pending, checkTargets)
+			} else if err := checkTargets(); err != nil {
+				return err
 			}
 			rows = append(rows, invocation)
+		}
+		for _, check := range pending {
+			if err := check(); err != nil {
+				return err
+			}
 		}
 		return batchinput.CheckPublicationPreparation(cmd.Context())
 	}
