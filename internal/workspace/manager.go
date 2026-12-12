@@ -259,7 +259,7 @@ func (m *Manager) Unregister(ctx context.Context, name string, expected *config.
 		if err := validateDefaultReferences(configuration, registeredName); err != nil {
 			return config.Config{}, err
 		}
-		removed = registryRecord(configuration, registeredName, registration)
+		removed = registryRecord(configuration, registeredName, registration, registryDefault(configuration))
 		removeRegistration(&configuration, registeredName)
 		return configuration, nil
 	})
@@ -432,7 +432,17 @@ func recordFromRegistration(name string, registration config.WorkspaceRegistrati
 	return record
 }
 
-func registryRecord(configuration config.Config, name string, registration config.WorkspaceRegistration) Record {
+// An ambiguous or missing default belongs to no row.
+func registryDefault(configuration config.Config) string {
+	if configuration.DefaultWorkspace == "" {
+		return ""
+	}
+	name, _, _ := configuration.WorkspaceForRepair(configuration.DefaultWorkspace)
+	return name
+}
+
+func registryRecord(configuration config.Config, name string, registration config.WorkspaceRegistration, defaultName string) Record {
+	isDefault := defaultName != "" && defaultName == name
 	if invalid, ok := configuration.InvalidWorkspaces[name]; ok {
 		var fields []string
 		for _, violation := range invalid.Violations {
@@ -441,18 +451,22 @@ func registryRecord(configuration config.Config, name string, registration confi
 			}
 		}
 		slices.Sort(fields)
-		return Record{Name: name, Default: configuration.DefaultWorkspace != "" && strings.EqualFold(configuration.DefaultWorkspace, name), Status: "invalid", Violations: fields}
+		return Record{Name: name, Default: isDefault, Status: "invalid", Violations: fields}
 	}
 	root, err := presentedRoot(registration.Path)
 	if err != nil {
 		root = registration.Path
 	}
-	return Record{Name: name, ID: registration.ID, Root: root, Default: strings.EqualFold(configuration.DefaultWorkspace, name)}
+	return Record{Name: name, ID: registration.ID, Root: root, Default: isDefault}
 }
 
 func removeRegistration(configuration *config.Config, name string) {
 	delete(configuration.Workspaces, name)
 	delete(configuration.InvalidWorkspaces, name)
+	// Validation protects references while alternatives remain.
+	if len(configuration.Workspaces) != 0 || len(configuration.InvalidWorkspaces) != 0 {
+		return
+	}
 	if strings.EqualFold(configuration.DefaultWorkspace, name) {
 		configuration.DefaultWorkspace = ""
 	}
@@ -468,7 +482,15 @@ func validateDefaultReferences(configuration config.Config, name string) error {
 	if len(configuration.WorkspaceNames()) == 1 {
 		return nil
 	}
-	if configuration.DefaultWorkspace != "" && strings.EqualFold(configuration.DefaultWorkspace, name) {
+	protects := func(selector string) bool {
+		if selector == "" || !strings.EqualFold(selector, name) {
+			return false
+		}
+		// An ambiguous selector protects every matching registration.
+		selected, _, err := configuration.WorkspaceForRepair(selector)
+		return err != nil || selected == name
+	}
+	if protects(configuration.DefaultWorkspace) {
 		return recoveryError(fmt.Sprintf("workspace %q is the global default", name), replacementGuidance(configuration, name, ""), name)
 	}
 	var references []string
@@ -477,7 +499,7 @@ func validateDefaultReferences(configuration config.Config, name string) error {
 		if err != nil {
 			return err
 		}
-		if environment.DefaultWorkspace != "" && strings.EqualFold(environment.DefaultWorkspace, name) {
+		if protects(environment.DefaultWorkspace) {
 			references = append(references, alias)
 		}
 	}
@@ -902,21 +924,17 @@ func (m *Manager) List(ctx context.Context, limit, offset int) (Page, error) {
 		return page, nil
 	}
 	end := min(offset+limit, len(names))
-	// An ambiguous or missing default belongs to no row.
-	var defaultName string
-	if configuration.DefaultWorkspace != "" {
-		defaultName, _, _ = configuration.WorkspaceForRepair(configuration.DefaultWorkspace)
-	}
+	defaultName := registryDefault(configuration)
 	page.Items = make([]Record, 0, end-offset)
 	for _, name := range names[offset:end] {
 		registration := registrations[name]
 		var record Record
 		if _, invalid := configuration.InvalidWorkspaces[name]; invalid {
-			record = registryRecord(configuration, name, registration)
+			record = registryRecord(configuration, name, registration, defaultName)
 		} else {
 			record, _ = inspectRegistration(Record{Name: name, ID: registration.ID, Root: registration.Path}, migrateLegacy)
+			record.Default = defaultName != "" && defaultName == name
 		}
-		record.Default = defaultName != "" && defaultName == name
 		page.Items = append(page.Items, record)
 	}
 	page.Returned = len(page.Items)

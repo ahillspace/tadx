@@ -136,5 +136,5 @@ func PreviewUnregister(ctx context.Context, cfg config.Config, name string) (Rec
 	if err != nil {
 		return Record{}, config.WorkspaceRegistration{}, err
 	}
-	return registryRecord(cfg, registered, entry), entry, validateDefaultReferences(cfg, registered)
+	return registryRecord(cfg, registered, entry, registryDefault(cfg)), entry, validateDefaultReferences(cfg, registered)
 }

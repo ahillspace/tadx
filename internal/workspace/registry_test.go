@@ -285,3 +285,53 @@ func TestRegistryCancellationDuringLockWait(t *testing.T) {
 		})
 	}
 }
+
+func TestUnregisterCaseCollisionPreservesExactDefaults(t *testing.T) {
+	m, path := installedTestManager(t)
+	for _, name := range []string{"alpha", "beta"} {
+		if _, err := m.Create(t.Context(), name, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ global, environment string }{
+		{"Alpha", "alpha"}, {"ALPHA", "alpha"}, {"alpha", "Alpha"}, {"alpha", "ALPHA"}, {"alpha", "alpha"},
+	} {
+		cfg.DefaultWorkspace = tc.global
+		cfg.Environments = map[string]config.Environment{
+			"dev": {URL: "https://example.test", Auth: config.Auth{Type: config.AuthTypePAT}, DefaultWorkspace: tc.environment},
+		}
+		if err := config.Save(path, cfg); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, bytes.Replace(data, []byte("beta:"), []byte("Alpha:"), 1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		initial, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantBlocked := tc.global != "alpha" || tc.environment != "alpha"
+		item, entry, previewErr := PreviewUnregister(t.Context(), initial, "Alpha")
+		removed, removeErr := m.Unregister(t.Context(), "Alpha", &entry)
+		if (previewErr != nil) != wantBlocked || (removeErr != nil) != wantBlocked || item.Default != (tc.global == "Alpha") || removed.Default {
+			t.Errorf("%+v preview = %+v, %v, removal = %+v, %v", tc, item, previewErr, removed, removeErr)
+		}
+		saved, err := config.Load(path)
+		if err != nil || saved.DefaultWorkspace != tc.global || saved.Environments["dev"].DefaultWorkspace != tc.environment {
+			t.Fatalf("%+v defaults changed or load failed: %v", tc, err)
+		}
+		remaining := saved.WorkspaceRegistrations()
+		_, kept := remaining["alpha"]
+		if _, exists := remaining["Alpha"]; !kept || exists != wantBlocked {
+			t.Errorf("%+v registrations = %v", tc, saved.WorkspaceNames())
+		}
+	}
+}
