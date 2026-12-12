@@ -19,7 +19,11 @@ import (
 )
 
 func TestIncompleteFullInventoryFailsWithoutReplacingCache(t *testing.T) {
-	for _, malformed := range []string{`<workbook id="broken" name="Broken" size="large"><project id="child"/></workbook>`, `<workbook id="broken" name="Broken"><project id="missing"/></workbook>`} {
+	for _, malformed := range []string{
+		`<workbook id="broken" name="Broken" size="large"><project id="child"/></workbook>`,
+		`<workbook id="broken" name="Broken"><project id="missing"/></workbook>`,
+		`<workbook id="broken" name="Broken"><project id="descendant"/></workbook>`,
+	} {
 		t.Run(malformed, func(t *testing.T) {
 			var requests atomic.Int32
 			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +32,7 @@ func TestIncompleteFullInventoryFailsWithoutReplacingCache(t *testing.T) {
 				case strings.HasSuffix(r.URL.Path, "/auth/signin"):
 					_, _ = io.WriteString(w, `{"credentials":{"token":"session-token","site":{"id":"site-1"},"user":{"id":"user-1"}}}`)
 				case strings.HasSuffix(r.URL.Path, "/projects"):
-					_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="1"/><projects><project id="child" name="Ops"/></projects></tsResponse>`)
+					_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="3"/><projects><project id="child" name="Ops"/><project id="orphan" name="Reports" topLevelProject="false" parentProjectId=" "/><project id="descendant" name="Team" parentProjectId="orphan"/></projects></tsResponse>`)
 				case strings.HasSuffix(r.URL.Path, "/workbooks"):
 					_, _ = fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="4"/><workbooks><workbook id="a" name="Alpha"><project id="child"/></workbook>%s<workbook id="b" name="Beta"><project id="child"/></workbook><workbook id="c" name="Gamma"><project id="child"/></workbook></workbooks></tsResponse>`, malformed)
 				default:

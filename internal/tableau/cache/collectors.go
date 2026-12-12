@@ -75,6 +75,9 @@ var collectors = map[Scope]collectorDefinition{
 			if err != nil {
 				return nil, "", err
 			}
+			if topLevel != nil && !*topLevel && parentID == "" {
+				return nil, "", errors.New("nested project is missing its parent project ID")
+			}
 			counts := make([]any, 4)
 			for index, field := range []string{"projectCount", "workbookCount", "viewCount", "datasourceCount"} {
 				counts[index], err = optionalInteger(element.ChildAttr("contentCounts", field), "project "+field)

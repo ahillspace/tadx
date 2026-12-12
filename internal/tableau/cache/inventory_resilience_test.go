@@ -14,11 +14,12 @@ func TestTolerantInventoryCountsMalformedRowsAcrossPagesButRunRemainsStrict(t *t
 	}{
 		{ScopeWorkbooks, `<workbook id="bad" name="Bad" size="large"/>`, `<workbook id="good" name="Good"/>`},
 		{ScopeDatasources, `<datasource id="bad" name="Bad" hasExtracts="sometimes"/>`, `<datasource id="good" name="Good"/>`},
+		{ScopeProjects, `<project id="bad" name="Bad" topLevelProject="false"/>`, `<project id="good" name="Good" topLevelProject="true"/>`},
 		{ScopeUsers, `<user id="bad"/>`, `<user id="good" name="Good"/>`},
 	} {
 		t.Run(string(test.scope), func(t *testing.T) {
 			executor := executorFunc(func(_ context.Context, request Request) (Response, error) {
-				if request.Scope == ScopeProjects {
+				if request.Scope == ScopeProjects && test.scope != ScopeProjects {
 					return Response{StatusCode: 200, Body: []byte(listXML("projects", "project", 1, 1, 0, ""))}, nil
 				}
 				item := test.malformed
