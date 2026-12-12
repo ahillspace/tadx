@@ -76,6 +76,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	}
 	ctx = ensurePublicationScopes(ctx)
 	definitions := capability.All()
+	options.ConfigPath = cli.StartupConfigPath(args, options.ConfigPath)
 	renderOptions := &cli.RenderOptions{HintConfig: func() string { return options.ConfigPath }}
 	renderOptions.JSON = hasJSONFlag(args)
 	runtime, err := newRuntime(options)

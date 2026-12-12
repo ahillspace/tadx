@@ -33,3 +33,45 @@ func TestConfigFlagIsolatesSavedResultAndReplay(t *testing.T) {
 		t.Fatalf("replay did not use the selected config location: code=%d %s", code, out.String())
 	}
 }
+
+func TestConfigFlagIsolatesEarlyUsageErrors(t *testing.T) {
+	ordinary := t.TempDir()
+	selected := t.TempDir()
+	path := filepath.Join(selected, "config.yaml")
+	options := app.Options{ConfigPath: filepath.Join(ordinary, "config.yaml")}
+	for _, args := range [][]string{
+		{"--config", path, "auth", "status", "--env", "--json"},
+		{"auth", "status", "--config=" + path, "--env", "--json"},
+		{"--config", options.ConfigPath, "--cfg", path, "auth", "status", "--env", "--json"},
+	} {
+		var out strings.Builder
+		if code := app.Run(t.Context(), args, &out, options); code != 2 {
+			t.Fatalf("usage error code=%d: %s", code, out.String())
+		}
+		if _, err := os.Stat(filepath.Join(ordinary, "last-result.json")); !os.IsNotExist(err) {
+			t.Fatal("usage error touched the ordinary saved result")
+		}
+		saved := filepath.Join(selected, "last-result.json")
+		if err := os.Remove(saved); err != nil {
+			t.Fatalf("missing selected saved result: %v", err)
+		}
+	}
+}
+
+func TestConfigFlagWithoutUserConfigDirectory(t *testing.T) {
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(name, "")
+	}
+	if _, err := os.UserConfigDir(); err == nil {
+		t.Skip("platform still supplies a user configuration directory")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	var out strings.Builder
+	if code := app.Run(t.Context(), []string{"version", "--config", path}, &out, app.Options{}); code != 0 {
+		t.Fatalf("version code=%d: %s", code, out.String())
+	}
+	out.Reset()
+	if code := app.Run(t.Context(), []string{"version", "--", "--config", path}, &out, app.Options{}); code == 0 || !strings.Contains(out.String(), "Configuration path resolution failed") {
+		t.Fatalf("positional --config bypassed default resolution: code=%d %s", code, out.String())
+	}
+}

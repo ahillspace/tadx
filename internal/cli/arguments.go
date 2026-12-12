@@ -10,6 +10,33 @@ import (
 	"github.com/spf13/pflag"
 )
 
+// StartupConfigPath selects the configuration before default path resolution
+// and before Cobra parses flags, so early failures use the same result store.
+func StartupConfigPath(args []string, path string) string {
+	for i, token := range args {
+		if token == "--" {
+			break
+		}
+		name, value, attached := strings.Cut(token, "=")
+		if name != "--config" && name != "--"+flagLongAliases["config"] {
+			continue
+		}
+		if !attached {
+			if i+1 == len(args) {
+				continue
+			}
+			value = args[i+1]
+			if len(value) > 1 && strings.HasPrefix(value, "-") {
+				continue // ValidateArguments rejects ambiguous separate values.
+			}
+		}
+		if value != "" {
+			path = value
+		}
+	}
+	return path
+}
+
 // ValidateArguments rejects ambiguous separate flag values before Cobra can
 // consume a following option as data. Explicit --flag=value remains available
 // when a value intentionally starts with a dash.
