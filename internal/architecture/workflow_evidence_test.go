@@ -368,14 +368,14 @@ func workbookPullSelection(t *testing.T, root string) (workflowSelection, []work
 	addDir("guidance platform", "controls the executable's platform-specific guidance notice", "internal/guidancenotice", false)
 	addDir("release notice", "controls the executable's release notice around app.Run", "internal/releasenotice", false)
 
-	addDir("workflow action", "contains the workbook.pull validation, orchestration, contracts, and output behavior", "actions/workbook/pull", false)
+	add("workflow action", "contains the workbook.pull validation, orchestration, contracts, and output behavior", "actions/workbook/pull.go", "actions/workbook/pull_types.go", "actions/workbook/workbook.go")
 	add("workbook resource adapter", "resolves authoritative workbooks and normalizes project identity", "internal/resources/workbook/adapter.go")
-	add("published dependency adapter", "reads direct published datasource references", "internal/resources/workbook/references.go")
+	add("published dependency reader", "reads direct published datasource references", "internal/artifact/workbook_datasources.go")
 	add("lineage resource adapter", "captures and bounds Metadata API lineage", "internal/resources/lineage/adapter.go")
-	add("datasource resource adapter", "downloads optional direct published datasource dependencies", "internal/resources/datasource/adapter.go")
+	add("datasource resource adapter", "resolves content URLs and downloads optional direct published datasource dependencies", "internal/resources/datasource/adapter.go")
 	add("project resource adapter", "resolves exact Tableau project paths used by workbook identity", "internal/resources/project/adapter.go")
 	add("workbook Tableau client", "performs workbook REST resolution and native download", "internal/tableau/workbook/client.go")
-	add("metadata Tableau client", "performs direct dependency and lineage Metadata API requests", "internal/tableau/metadata/client.go", "internal/tableau/metadata/lineage.go")
+	add("metadata Tableau client", "performs lineage Metadata API requests", "internal/tableau/metadata/client.go", "internal/tableau/metadata/lineage.go")
 	add("datasource Tableau client", "performs optional published datasource downloads", "internal/tableau/datasource/client.go")
 	add("project Tableau client", "lists project hierarchy for exact project paths", "internal/tableau/project/client.go", "internal/tableau/project/types.go")
 	addDir("Tableau transport", "performs authenticated bounded HTTP transport", "internal/tableau", false)
@@ -395,22 +395,22 @@ func workbookPullSelection(t *testing.T, root string) (workflowSelection, []work
 
 	// These platform files are deliberately both in the context. The current
 	// host is not evidence that the other supported targets can be removed.
-	add("platform compatibility", "provides durable directory synchronization on supported Unix targets", "internal/artifact/fsync_unix.go")
-	add("platform compatibility", "provides the Windows directory synchronization implementation", "internal/artifact/fsync_windows.go")
+	add("platform compatibility", "provides durable directory synchronization on supported Unix targets", "internal/fsreplace/fsreplace_unix.go")
+	add("platform compatibility", "defines directory synchronization as a no-op on Windows", "internal/fsreplace/fsreplace_windows.go")
 	add("platform compatibility", "provides platform-specific workspace locking implementations", "internal/lock/lock_unix.go", "internal/lock/lock_windows.go")
 	add("background execution", "provides platform-specific detached process launching", "internal/operationrun/launch_unix.go", "internal/operationrun/launch_windows.go")
 
 	// Tests are selected by an explicit workflow marker or by their ownership of
 	// a branch-specific package. They are evidence, not automatic deletion
 	// candidates.
-	addDir("workflow tests", "tests the workbook.pull action directly", "actions/workbook/pull", true)
+	add("workflow tests", "tests the workbook.pull action directly", "actions/workbook/pull_test.go")
 	for _, directory := range []string{
 		"internal/resources/workbook", "internal/resources/lineage", "internal/resources/datasource", "internal/resources/project",
 		"internal/tableau/workbook", "internal/tableau/metadata",
 	} {
 		addDir("workflow tests", "tests the selected resource or Tableau dependency", directory, true)
 	}
-	add("workflow tests", "tests the workbook artifact persistence contract", "internal/artifact/bundle_test.go", "internal/artifact/datasource_composition_test.go", "internal/artifact/datasource_test.go", "internal/artifact/lineage_test.go", "internal/artifact/pull_preview_test.go", "internal/artifact/workbook_internal_test.go", "internal/artifact/workbook_test.go")
+	add("workflow tests", "tests the workbook artifact persistence contract", "internal/artifact/bundle_test.go", "internal/artifact/datasource_composition_test.go", "internal/artifact/datasource_test.go", "internal/artifact/lineage_test.go", "internal/artifact/pull_preview_test.go", "internal/artifact/workbook_datasources_test.go", "internal/artifact/workbook_datasources_cancellation_test.go", "internal/artifact/workbook_internal_test.go", "internal/artifact/workbook_test.go")
 	add("workflow tests", "tests the optional background worker and operation recovery branch", "internal/app/publication_worker_e2e_test.go", "internal/app/publication_batch_worker_e2e_test.go", "internal/app/publication_status_recovery_e2e_test.go", "internal/app/pull_quiet_e2e_test.go")
 	terms := []string{"workbook.pull", "workbookpull", "WorkbookPull", "pullService", "include-pds", "nativeDownload"}
 	for _, relative := range allRepositoryGoFiles(t, root) {
@@ -435,13 +435,14 @@ func workbookPullSelection(t *testing.T, root string) (workflowSelection, []work
 	trace := []workflowTraceEdge{
 		{From: "cmd/tadx/main.go", To: "internal/app/app.go", Relationship: "invokes app.Run after executable notices", Evidence: "main calls app.Run(ctx, args, stdout, app.Options{...})"},
 		{From: "internal/app/app.go", To: "internal/cli/root.go", Relationship: "constructs the root command and supplies WorkbookPuller", Evidence: "Run calls cli.NewRoot with WorkbookPuller: &pullService{runtime: runtime}"},
-		{From: "internal/cli/content/command.go", To: "actions/workbook/pull/action.go", Relationship: "forwards parsed input through Puller.Execute", Evidence: "newPull.RunE invokes deps.Puller.Execute(ctx, item)"},
-		{From: "internal/app/app.go", To: "actions/workbook/pull/action.go", Relationship: "validates setup and constructs the action", Evidence: "pullService.Execute calls ValidateInput and workbookpull.New(...).Execute"},
-		{From: "actions/workbook/pull/action.go", To: "internal/resources/workbook/adapter.go", Relationship: "resolves and downloads workbook data through Reader", Evidence: "Action.Reader contract is implemented by app.pullReader"},
-		{From: "actions/workbook/pull/action.go", To: "internal/artifact/workbook.go", Relationship: "materializes the canonical local workbook artifact", Evidence: "Action.ArtifactWriter contract is implemented by app.artifactWriter"},
-		{From: "actions/workbook/pull/action.go", To: "internal/artifact/bundle.go", Relationship: "materializes workbook plus direct datasource siblings when --include-pds is set", Evidence: "Action selects WriteBundle when dependencies were acquired"},
-		{From: "internal/app/app.go", To: "internal/tableau/workbook/client.go", Relationship: "constructs the authenticated workbook client", Evidence: "runtime.clients creates tableauworkbook.NewClient"},
-		{From: "internal/app/app.go", To: "internal/tableau/metadata/client.go", Relationship: "constructs the Metadata API client", Evidence: "runtime.clients creates tableaumetadata.NewClient"},
+		{From: "internal/cli/content/command.go", To: "internal/app/app.go", Relationship: "forwards parsed input through Puller.Execute", Evidence: "newPull.RunE invokes deps.Puller.Execute(ctx, item)"},
+		{From: "internal/app/app.go", To: "actions/workbook/pull.go", Relationship: "validates input and runs the pull action", Evidence: "pullService.Execute calls workbookops.ValidatePullInput and workbookops.Pull"},
+		{From: "actions/workbook/pull.go", To: "internal/resources/workbook/adapter.go", Relationship: "resolves and downloads workbook data through PullReader", Evidence: "app.pullReader forwards ResolveWorkbook and DownloadWorkbook to the workbook adapter"},
+		{From: "internal/app/app.go", To: "internal/artifact/workbook_datasources.go", Relationship: "reads direct published datasource references from the download", Evidence: "pullReader.PublishedDatasources calls artifact.ReadWorkbookDatasources"},
+		{From: "actions/workbook/pull.go", To: "internal/artifact/workbook.go", Relationship: "materializes the canonical local workbook artifact", Evidence: "app.artifactWriter.WriteWorkbook calls WorkbookManager.Pull"},
+		{From: "actions/workbook/pull.go", To: "internal/artifact/bundle.go", Relationship: "materializes workbook plus direct datasource siblings when --include-pds is set", Evidence: "Pull selects WriteBundle when dependencies were acquired"},
+		{From: "internal/app/command_runtime.go", To: "internal/tableau/workbook/client.go", Relationship: "constructs the authenticated workbook client", Evidence: "runtimeDependencies.clients creates tableauworkbook.NewClient"},
+		{From: "internal/app/command_runtime.go", To: "internal/tableau/metadata/client.go", Relationship: "constructs the Metadata API client", Evidence: "runtimeDependencies.clients creates tableaumetadata.NewClient"},
 	}
 	selectionRules := []string{
 		"Include the executable entrypoint and the composition/CLI files that select workbook.pull.",
