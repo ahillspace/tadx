@@ -24,6 +24,8 @@ const (
 	bundleOwnerFile       = ".tadx-bundle-owner"
 )
 
+var errBundleInstalled = errors.New("workbook bundle installed but commit journal sync failed")
+
 // WorkbookBundlePull describes one workbook and all direct published
 // datasource siblings that must become visible as one local operation.
 type WorkbookBundlePull struct {
@@ -75,7 +77,8 @@ type bundleJournalEntry struct {
 }
 
 // Pull preflights and stages every artifact before installing any artifact.
-// If an installation fails, Pull restores every prior target in reverse order.
+// Before commit, Pull rolls back failed installations in reverse order.
+// After commit, a sync failure returns the installed bundle alongside the error.
 func (m *WorkbookBundleManager) Pull(ctx context.Context, input WorkbookBundlePull) (_ WorkbookBundlePullResult, err error) {
 	defer func() { err = withWorkspaceRelativePaths(err, bundleWorkspaces(input)...) }()
 	if err := ctx.Err(); err != nil {
@@ -194,11 +197,11 @@ func (m *WorkbookBundleManager) Pull(ctx context.Context, input WorkbookBundlePu
 		return WorkbookBundlePullResult{}, err
 	}
 	commitWarnings, err := commitPreparedDirectories(workspace, prepared, operations)
-	if err != nil {
+	if err != nil && !errors.Is(err, errBundleInstalled) {
 		return WorkbookBundlePullResult{}, err
 	}
 	workbookResult.Warnings = append(workbookResult.Warnings, commitWarnings...)
-	return WorkbookBundlePullResult{Workbook: workbookResult, Datasources: datasourceResults}, nil
+	return WorkbookBundlePullResult{Workbook: workbookResult, Datasources: datasourceResults}, err
 }
 
 func (m *WorkbookBundleManager) prepareDatasource(ctx context.Context, workspace, root string, input DatasourcePull, lookup *datasourceLookup, operations directoryOperations) (preparedDirectory, DatasourcePullResult, error) {
@@ -515,6 +518,11 @@ func commitPreparedDirectories(workspace string, prepared []preparedDirectory, o
 	}
 	journal.State = bundleStateCommitted
 	if err := writeBundleJournal(workspace, journal, operations); err != nil {
+		if errors.Is(err, errBundleInstalled) {
+			// The visible committed journal now owns cleanup. Leave both
+			// records and the backups for recovery while durability is uncertain.
+			return nil, err
+		}
 		return nil, rollback(fmt.Errorf("mark artifact transaction committed: %w", err), "")
 	}
 	// The durable record is the only recovery and cleanup owner, during this
@@ -615,6 +623,9 @@ func writeBundleJournal(workspace string, journal bundleJournal, operations dire
 		return fmt.Errorf("install artifact transaction journal: %w", err)
 	}
 	if err := operations.syncDir(root); err != nil {
+		if journal.State == bundleStateCommitted {
+			return fmt.Errorf("%w: %w", errBundleInstalled, err)
+		}
 		return fmt.Errorf("sync artifact transaction journal: %w", err)
 	}
 	return nil

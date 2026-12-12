@@ -576,3 +576,57 @@ func TestWorkbookBundleProtectsUnmanagedEntries(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkbookBundleCommitJournalFailure(t *testing.T) {
+	for _, phase := range []string{"link", "sync"} {
+		t.Run(phase, func(t *testing.T) {
+			workspace := createDatasourceWorkspace(t)
+			manager := NewWorkbookBundleManager(nil)
+			first, err := manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			failure := errors.New("injected journal failure")
+			link, syncDir := manager.operations.link, manager.operations.syncDir
+			manager.operations.link = func(from, to string) error {
+				if phase == "link" && filepath.Base(to) == filepath.Base(bundleCommittedPath(workspace)) {
+					return failure
+				}
+				return link(from, to)
+			}
+			manager.operations.syncDir = func(path string) error {
+				if phase == "sync" {
+					if _, err := os.Stat(filepath.Join(path, filepath.Base(bundleCommittedPath(workspace)))); err == nil {
+						return failure
+					}
+				}
+				return syncDir(path)
+			}
+			got, err := manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v2"))
+			if !errors.Is(err, failure) {
+				t.Fatalf("lost journal failure: %v", err)
+			}
+			if phase == "link" {
+				if got.Workbook.ArtifactPath != "" || len(got.Datasources) != 0 {
+					t.Fatalf("reported rolled-back bundle: %+v", got)
+				}
+				assertFileContent(t, first.Workbook.CanonicalPath, "workbook-v1")
+				assertFileContent(t, first.Datasources[0].CanonicalPath, "datasource-1-v1")
+				return
+			}
+			assertFileContent(t, first.Workbook.CanonicalPath, "workbook-v2")
+			if _, err := os.Stat(bundleCommittedPath(workspace)); err != nil {
+				t.Fatalf("committed journal unavailable for recovery: %v", err)
+			}
+			if got.Workbook.CanonicalPath != first.Workbook.CanonicalPath || len(got.Datasources) != 2 {
+				t.Fatalf("missing installed bundle: %+v", got)
+			}
+			if err := recoverBundleTransaction(workspace, defaultDirectoryOperations()); err != nil {
+				t.Fatal(err)
+			}
+			assertFileContent(t, got.Workbook.CanonicalPath, "workbook-v2")
+			assertFileContent(t, got.Datasources[0].CanonicalPath, "datasource-1-v2")
+			assertFileContent(t, got.Datasources[1].CanonicalPath, "datasource-2-v2")
+		})
+	}
+}

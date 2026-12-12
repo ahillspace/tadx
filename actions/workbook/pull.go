@@ -31,6 +31,7 @@ type PullReader interface {
 // ArtifactWriter owns canonical local persistence and dirty-state protection.
 type ArtifactWriter interface {
 	WriteWorkbook(context.Context, PullArtifact) (PullArtifactResult, error)
+	// WriteBundle returns a populated artifact only after installation, even if the final sync fails.
 	WriteBundle(context.Context, PullArtifact, []DatasourceArtifact) (PullArtifactResult, error)
 }
 
@@ -133,18 +134,19 @@ func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input P
 		Overwrite: input.Overwrite, TableauRequestID: download.TableauRequestID,
 	}
 	var artifact PullArtifactResult
+	var writeErr error
 	if dependenciesAcquired {
-		artifact, err = writer.WriteBundle(ctx, workbookArtifact, datasourceArtifacts)
+		artifact, writeErr = writer.WriteBundle(ctx, workbookArtifact, datasourceArtifacts)
 	} else {
-		artifact, err = writer.WriteWorkbook(ctx, workbookArtifact)
+		artifact, writeErr = writer.WriteWorkbook(ctx, workbookArtifact)
 	}
-	if err != nil {
-		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Resolve local artifact conflicts, then retry the complete workbook pull.")
-		failure := &errs.Error{ID: "workbook.pull.write", Kind: errs.KindOperation, Operation: "workbook.pull", Resource: workbook.LUID, Environment: input.Environment, Site: input.Site, Summary: "Workbook artifact transaction failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: download.TableauRequestID}
+	if writeErr != nil && (!dependenciesAcquired || artifact.Path == "") {
+		retryable, correctiveAction := errs.CompleteRetryAdvice(writeErr, "Resolve local artifact conflicts, then retry the complete workbook pull.")
+		failure := &errs.Error{ID: "workbook.pull.write", Kind: errs.KindOperation, Operation: "workbook.pull", Resource: workbook.LUID, Environment: input.Environment, Site: input.Site, Summary: "Workbook artifact transaction failed.", Cause: writeErr, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: download.TableauRequestID}
 		if denied, ok := errors.AsType[interface {
 			error
 			NotAttempted() bool
-		}](err); ok && denied.NotAttempted() {
+		}](writeErr); ok && denied.NotAttempted() {
 			failure.Phase, failure.Outcome = errs.PhaseSetup, errs.OutcomeNotAttempted
 		}
 		return PullOutput{}, failure
@@ -210,7 +212,18 @@ func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input P
 	}
 	warnings = append(warnings, artifact.Warnings...)
 	compactWarnings = append(compactWarnings, artifact.Warnings...)
-	return PullOutput{Source: &value.SourceContext{Environment: input.Environment, Site: input.Site}, Workspace: input.WorkspaceName, Status: "pulled", Workbook: workbook, Artifact: artifact, Warnings: warnings, compactWarnings: compactWarnings, RequestID: download.TableauRequestID, Help: []string{commandhint.SourceUpdate(input.Environment, input.WorkspaceName, "workbook", workbook.LUID, workbook.ProjectLUID)}}, nil
+	out := PullOutput{Source: &value.SourceContext{Environment: input.Environment, Site: input.Site}, Workspace: input.WorkspaceName, Status: "pulled", Workbook: workbook, Artifact: artifact, Warnings: warnings, compactWarnings: compactWarnings, RequestID: download.TableauRequestID, Help: []string{commandhint.SourceUpdate(input.Environment, input.WorkspaceName, "workbook", workbook.LUID, workbook.ProjectLUID)}}
+	if writeErr != nil {
+		out.Help = nil
+		return out, &errs.Error{
+			ID: "workbook.pull.write", Kind: errs.KindOperation, Operation: "workbook.pull",
+			Resource: workbook.LUID, Environment: input.Environment, Site: input.Site, TableauRequestID: download.TableauRequestID,
+			Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed, Retryable: new(false),
+			Summary: "The workbook bundle was installed, but its durability could not be confirmed.", Cause: writeErr,
+			CorrectiveAction: "Check local storage and inspect the installed workbook and datasource files before making further changes.",
+		}
+	}
+	return out, nil
 }
 
 func pullCaptureAutomaticLineage(ctx context.Context, reader PullReader, workbookLUID string) (LineageCapture, bool, string, []string) {

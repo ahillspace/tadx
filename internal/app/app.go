@@ -677,9 +677,9 @@ func (w artifactWriter) WriteBundle(ctx context.Context, workbook workbookops.Pu
 	for index, item := range datasources {
 		bundle.Datasources[index] = artifact.DatasourcePull{Workspace: item.Workspace, Filename: item.Filename, PayloadPath: item.Path, Overwrite: item.Overwrite, Metadata: artifact.DatasourceMetadata{Kind: "datasource", Name: item.Name, TableauID: item.TableauID, SourceServerOrigin: item.ServerOrigin, SourceSiteLUID: item.SiteLUID, SourceEnvironment: item.Environment, SourceSite: item.Site, SourceProjectName: item.ProjectName, SourceProjectID: item.ProjectID}}
 	}
-	result, err := w.bundles.Pull(ctx, bundle)
-	if err != nil {
-		return workbookops.PullArtifactResult{}, err
+	result, pullErr := w.bundles.Pull(ctx, bundle)
+	if pullErr != nil && result.Workbook.ArtifactPath == "" {
+		return workbookops.PullArtifactResult{}, pullErr
 	}
 	dependencies := make([]workbookops.DependencyArtifactResult, len(result.Datasources))
 	pathByLUID := make(map[string]string, len(result.Datasources))
@@ -712,7 +712,7 @@ func (w artifactWriter) WriteBundle(ctx context.Context, workbook workbookops.Pu
 			return workbookops.PullArtifactResult{}, err
 		}
 	}
-	return workbookops.PullArtifactResult{Path: path, CanonicalPath: canonicalPath, LineagePath: lineagePath, LineageStatus: result.Workbook.LineageStatus, BaselineFingerprint: result.Workbook.BaselineFingerprint, Portability: workbook.Portability, PublishedDatasources: outputReferences, DependenciesAcquired: true, Dependencies: dependencies, Warnings: result.Workbook.Warnings}, nil
+	return workbookops.PullArtifactResult{Path: path, CanonicalPath: canonicalPath, LineagePath: lineagePath, LineageStatus: result.Workbook.LineageStatus, BaselineFingerprint: result.Workbook.BaselineFingerprint, Portability: workbook.Portability, PublishedDatasources: outputReferences, DependenciesAcquired: true, Dependencies: dependencies, Warnings: result.Workbook.Warnings}, pullErr
 }
 
 func workbookLineageDocument(input workbookops.LineageCapture) artifact.LineageDocument {
