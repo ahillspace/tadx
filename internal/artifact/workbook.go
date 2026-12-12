@@ -1241,27 +1241,28 @@ func windowsReservedComponent(value string) bool {
 }
 
 func workbookView(metadata WorkbookMetadata) string {
-	view := fmt.Sprintf("# %s\n\n- Kind: workbook\n- Tableau LUID: `%s`\n- Source server origin: `%s`\n- Source site LUID: `%s`\n- Source environment: `%s`\n- Source site: `%s`\n- Source project: `%s`\n- Pulled at: `%s`\n- Canonical payload: `%s`\n", metadata.Name, metadata.TableauID, metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.SourceEnvironment, metadata.SourceSite, metadata.SourceProjectName, metadata.PulledAt, metadata.CanonicalPayload)
+	var view strings.Builder
+	fmt.Fprintf(&view, "# %s\n\n- Kind: workbook\n- Tableau LUID: `%s`\n- Source server origin: `%s`\n- Source site LUID: `%s`\n- Source environment: `%s`\n- Source site: `%s`\n- Source project: `%s`\n- Pulled at: `%s`\n- Canonical payload: `%s`\n", metadata.Name, metadata.TableauID, metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.SourceEnvironment, metadata.SourceSite, metadata.SourceProjectName, metadata.PulledAt, metadata.CanonicalPayload)
 	if metadata.Portability != "" {
-		view += fmt.Sprintf("- Portability: `%s`\n", metadata.Portability)
+		fmt.Fprintf(&view, "- Portability: `%s`\n", metadata.Portability)
 	}
-	view += fmt.Sprintf("- Dependencies acquired: `%t`\n", metadata.DependenciesAcquired)
+	fmt.Fprintf(&view, "- Dependencies acquired: `%t`\n", metadata.DependenciesAcquired)
 	if metadata.lineagePresent {
-		view += fmt.Sprintf("- Lineage: `%s` (`%s`, depth `%d`)\n", metadata.LineageStatus, metadata.LineageDirection, metadata.LineageDepth)
+		fmt.Fprintf(&view, "- Lineage: `%s` (`%s`, depth `%d`)\n", metadata.LineageStatus, metadata.LineageDirection, metadata.LineageDepth)
 	}
 	if len(metadata.PublishedDatasources) > 0 {
-		view += "\n## Published datasource references\n\n"
+		view.WriteString("\n## Published datasource references\n\n")
 		for _, reference := range metadata.PublishedDatasources {
-			view += fmt.Sprintf("- `%s` %s", reference.LUID, reference.Name)
+			fmt.Fprintf(&view, "- `%s` %s", reference.LUID, reference.Name)
 			if reference.ContentURL != "" {
-				view += fmt.Sprintf(", content URL `%s`", reference.ContentURL)
+				fmt.Fprintf(&view, ", content URL `%s`", reference.ContentURL)
 			}
-			view += fmt.Sprintf(" (source site `%s`)", reference.SourceSite)
+			fmt.Fprintf(&view, " (source site `%s`)", reference.SourceSite)
 			if reference.LocalArtifactPath != "" {
-				view += fmt.Sprintf(" -> `%s`", reference.LocalArtifactPath)
+				fmt.Fprintf(&view, " -> `%s`", reference.LocalArtifactPath)
 			}
-			view += "\n"
+			view.WriteByte('\n')
 		}
 	}
-	return view
+	return view.String()
 }
