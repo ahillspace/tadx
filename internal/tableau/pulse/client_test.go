@@ -135,7 +135,7 @@ func TestCreateDefinitionUsesProvenMediaTypesAndResolvesExplicitDefaultMetric(t 
 				t.Fatalf("poll=%s %s", request.Method, request.URL.Path)
 			}
 			writer.Header().Set("X-Tableau-Request-Id", "poll-request")
-			_, _ = io.WriteString(writer, `{"metrics":[{"id":"metric-scoped","is_default":false},{"metadata":{"id":"metric-default","name":"default"},"definition_id":"definition-1","is_default":true}],"next_page_token":"more"}`)
+			_, _ = io.WriteString(writer, `{"metrics":[{"id":"metric-scoped","is_default":false},{"id":"metric-default","metadata":{"id":"metric-default","name":"default"},"definition_id":"definition-1","specification_reference":{"definition_id":"definition-1"},"site_id":"site-1","site":{"id":"site-1"},"is_default":true}],"next_page_token":"more"}`)
 		default:
 			t.Fatalf("unexpected request %d", requests)
 		}
@@ -165,6 +165,7 @@ func TestCreateDefinitionWaitsForOwnedDefaultOrCompleteSingleton(t *testing.T) {
 		`{"metrics":[{"id":"foreign-default","definition_id":"other","is_default":true}]}`,
 		`{"metrics":[{"id":"foreign-singleton","definition_id":"other"}]}`,
 		`{"metrics":[{"id":"partial"}],"next_page_token":"more"}`,
+		`{"metrics":[{"id":"unknown-a"},{"id":"unknown-b"}]}`,
 		`{"metrics":[{"id":"variant","is_default":false}]}`,
 		`{"metrics":[{"id":"only-metric"}]}`,
 	}
@@ -191,6 +192,41 @@ func TestCreateDefinitionWaitsForOwnedDefaultOrCompleteSingleton(t *testing.T) {
 	result, err := client.CreateDefinition(t.Context(), createRequest())
 	if err != nil || result.DefinitionLUID != "definition-1" || result.DefaultMetricLUID != "only-metric" || result.DefaultMetricStatus != "resolved" {
 		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
+func TestCreateDefinitionRejectsContradictoryDefaultEvidence(t *testing.T) {
+	for name, page := range map[string]string{
+		"metric IDs":           `{"metrics":[{"metadata":{"id":"m"},"id":"other"}]}`,
+		"definition reference": `{"metrics":[{"id":"m","definition_id":"definition-1","specification_reference":{"definition_id":"other"},"is_default":true}]}`,
+		"nested definition":    `{"metrics":[{"id":"m","specification_reference":{"definition_id":"definition-1"},"definition":{"metadata":{"id":"other"}}}]}`,
+		"site IDs":             `{"metrics":[{"id":"m","site_id":"site-1","site":{"id":"other"}}]}`,
+		"foreign singleton":    `{"metrics":[{"id":"m","site":{"id":"other"}}]}`,
+		"foreign default":      `{"metrics":[{"id":"m","site_id":"other","is_default":true}]}`,
+		"multiple defaults":    `{"metrics":[{"id":"a","is_default":true},{"id":"b","is_default":true}],"next_page_token":"more"}`,
+		"opposite flags":       `{"metrics":[{"id":"m","is_default":false},{"id":"m","is_default":true}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			polls := 0
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.Header().Set("X-Tableau-Request-Id", "create-request")
+					w.WriteHeader(http.StatusCreated)
+					_, _ = io.WriteString(w, `{"definition":{"metadata":{"id":"definition-1"}}}`)
+					return
+				}
+				polls++
+				w.Header().Set("X-Tableau-Request-Id", "poll-request")
+				_, _ = io.WriteString(w, page)
+			}))
+			client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			client.SetPollPolicy(time.Millisecond, time.Second)
+			result, err := client.CreateDefinition(t.Context(), createRequest())
+			server.Close()
+			if err == nil || polls != 1 || result.DefinitionLUID != "definition-1" || result.TableauRequestID != "create-request" || result.PollRequestID != "poll-request" || result.DefaultMetricLUID != "" || result.DefaultMetricStatus != "pending" {
+				t.Fatalf("polls=%d result=%#v err=%v", polls, result, err)
+			}
+		})
 	}
 }
 

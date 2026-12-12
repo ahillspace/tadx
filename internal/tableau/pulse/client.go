@@ -463,16 +463,14 @@ func (c *Client) createDefinitionDocument(ctx context.Context, body []byte) (Cre
 		page, pollErr := c.ListMetrics(pollCtx, result.DefinitionLUID, PageRequest{PageSize: 100})
 		if pollErr == nil {
 			result.PollRequestID = page.TableauRequestID
-			soleMetric := len(page.Metrics) == 1 && page.NextPageToken == ""
-			for _, metric := range page.Metrics {
-				if metric.DefinitionLUID != result.DefinitionLUID {
-					continue
-				}
-				if metric.IsDefault || (soleMetric && !metric.DefaultKnown) {
-					result.DefaultMetricLUID = metric.LUID
-					result.DefaultMetricStatus = "resolved"
-					return result, nil
-				}
+			luid, err := defaultMetricLUID(page, result.DefinitionLUID, strings.TrimSpace(c.session.SiteLUID()))
+			if err != nil {
+				return result, err
+			}
+			if luid != "" {
+				result.DefaultMetricLUID = luid
+				result.DefaultMetricStatus = "resolved"
+				return result, nil
 			}
 		} else {
 			if id := tableau.RequestID(pollErr); id != "" {
@@ -489,6 +487,32 @@ func (c *Client) createDefinitionDocument(ctx context.Context, body []byte) (Cre
 		case <-time.After(c.pollInterval):
 		}
 	}
+}
+
+func defaultMetricLUID(page MetricPage, definition, site string) (string, error) {
+	soleMetric := len(page.Metrics) == 1 && page.NextPageToken == ""
+	var candidate string
+	for _, metric := range page.Metrics {
+		if metric.DefinitionLUID != definition {
+			continue
+		}
+		if metric.SiteLUID != "" && metric.SiteLUID != site {
+			return "", errors.New("Pulse metric site ownership mismatch")
+		}
+		if metric.IsDefault || (soleMetric && !metric.DefaultKnown) {
+			if candidate != "" && candidate != metric.LUID {
+				return "", errors.New("multiple default Pulse metrics for the created definition")
+			}
+			candidate = metric.LUID
+		}
+	}
+	// A repeated LUID must not contradict the selected metric in either order.
+	for _, metric := range page.Metrics {
+		if metric.LUID == candidate && (metric.DefinitionLUID != definition || (metric.DefaultKnown && !metric.IsDefault)) {
+			return "", errors.New("conflicting default Pulse metric records")
+		}
+	}
+	return candidate, nil
 }
 
 func (c *Client) do(ctx context.Context, request tableau.Request) (tableau.Response, error) {
@@ -553,6 +577,21 @@ func decodeDefinition(raw json.RawMessage, requestID string) (Definition, error)
 	return Definition{LUID: value.Metadata.ID, Name: value.Metadata.Name, Description: value.Metadata.Description, DatasourceLUID: value.Specification.Datasource.ID, MeasureField: value.Specification.Basic.Measure.Field, Aggregation: value.Specification.Basic.Measure.Aggregation, TimeDimension: value.Specification.Basic.Time.Field, RunningTotal: value.Specification.RunningTotal, Temporality: value.Specification.Temporality, AllowedDimensions: value.Extension.Dimensions, AllowedGranularities: value.Extension.Granularities, FixedFilters: fixedFilters, FixedFiltersKnown: known, Configuration: configuration, TableauRequestID: requestID}, nil
 }
 
+func metricIdentity(field string, aliases ...string) (string, error) {
+	var luid string
+	for _, alias := range aliases {
+		id := strings.TrimSpace(alias)
+		if id == "" {
+			continue
+		}
+		if luid != "" && luid != id {
+			return "", fmt.Errorf("conflicting Pulse metric %s IDs", field)
+		}
+		luid = id
+	}
+	return luid, nil
+}
+
 func decodeMetric(raw json.RawMessage, requestID string) (Metric, error) {
 	var value struct {
 		ID, Name               string
@@ -582,15 +621,26 @@ func decodeMetric(raw json.RawMessage, requestID string) (Metric, error) {
 	if err := decoder.Decode(&value); err != nil {
 		return Metric{}, fmt.Errorf("decode Pulse metric: %w", err)
 	}
-	luid := first(value.Metadata.ID, value.ID)
+	luid, err := metricIdentity("object", value.Metadata.ID, value.ID)
+	if err != nil {
+		return Metric{}, err
+	}
 	if luid == "" {
 		return Metric{}, errors.New("Pulse metric omitted identity")
+	}
+	definition, err := metricIdentity("definition", value.DefinitionLUID, value.SpecificationReference.DefinitionLUID, value.Definition.Metadata.ID)
+	if err != nil {
+		return Metric{}, err
+	}
+	site, err := metricIdentity("site", value.SiteLUID, value.Site.ID)
+	if err != nil {
+		return Metric{}, err
 	}
 	specification := value.Specification
 	if specification == nil {
 		specification = value.MetricSpecification
 	}
-	return Metric{LUID: luid, Name: first(value.Metadata.Name, value.Name), DefinitionLUID: first(value.DefinitionLUID, value.SpecificationReference.DefinitionLUID, value.Definition.Metadata.ID), SiteLUID: first(value.SiteLUID, value.Site.ID), IsDefault: value.IsDefault != nil && *value.IsDefault, DefaultKnown: value.IsDefault != nil, Specification: specification, Configuration: append(json.RawMessage(nil), raw...), TableauRequestID: requestID}, nil
+	return Metric{LUID: luid, Name: first(value.Metadata.Name, value.Name), DefinitionLUID: definition, SiteLUID: site, IsDefault: value.IsDefault != nil && *value.IsDefault, DefaultKnown: value.IsDefault != nil, Specification: specification, Configuration: append(json.RawMessage(nil), raw...), TableauRequestID: requestID}, nil
 }
 
 func subscriptionRecords(body []byte) ([]json.RawMessage, error) {
