@@ -186,7 +186,13 @@ func (m *WorkbookBundleManager) Pull(ctx context.Context, input WorkbookBundlePu
 	}
 	input.Workbook.Metadata.PublishedDatasources = references
 	input.Workbook.Metadata.DependenciesAcquired = true
-	workbookPrepared, workbookResult, err := m.prepareWorkbook(ctx, workspace, workbookRoot, input.Workbook, operations)
+	if strings.TrimSpace(input.Workbook.Metadata.TableauID) == "" || strings.TrimSpace(input.Workbook.Metadata.Name) == "" {
+		return WorkbookBundlePullResult{}, errors.New("workbook artifact requires Tableau ID and name")
+	}
+	if err := normalizeWorkbookPull(&input.Workbook); err != nil {
+		return WorkbookBundlePullResult{}, err
+	}
+	workbookPrepared, workbookResult, err := prepareWorkbook(ctx, workbookRoot, input.Workbook, m.now, operations)
 	if err != nil {
 		return WorkbookBundlePullResult{}, err
 	}
@@ -327,127 +333,6 @@ func inspectDatasourceTarget(root, target, origin, siteLUID, tableauID string) (
 	}
 	if err := validateManagedDatasource(target, metadata); err != nil {
 		return nil, fmt.Errorf("artifact path %q is not a managed datasource artifact: %w", target, err)
-	}
-	return &metadata, nil
-}
-
-func (m *WorkbookBundleManager) prepareWorkbook(ctx context.Context, workspace, root string, input WorkbookPull, operations directoryOperations) (preparedDirectory, WorkbookPullResult, error) {
-	if strings.TrimSpace(input.Metadata.TableauID) == "" || strings.TrimSpace(input.Metadata.Name) == "" {
-		return preparedDirectory{}, WorkbookPullResult{}, errors.New("workbook artifact requires Tableau ID and name")
-	}
-	origin, err := NormalizeServerOrigin(input.Metadata.SourceServerOrigin)
-	if err != nil {
-		return preparedDirectory{}, WorkbookPullResult{}, err
-	}
-	input.Metadata.SourceServerOrigin = origin
-	input.Metadata.SourceSiteLUID = strings.TrimSpace(input.Metadata.SourceSiteLUID)
-	if input.Metadata.SourceSiteLUID == "" {
-		return preparedDirectory{}, WorkbookPullResult{}, errors.New("workbook artifact metadata requires source_site_luid")
-	}
-	nativeName := filepath.Base(input.Filename)
-	nativeExtension := filepath.Ext(nativeName)
-	extension := strings.ToLower(nativeExtension)
-	if extension != ".twb" && extension != ".twbx" {
-		return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("unsupported workbook artifact filename %q", input.Filename)
-	}
-	filename := portableComponent(strings.TrimSuffix(nativeName, nativeExtension), "workbook", maxPortableComponentBytes-len(nativeExtension)) + nativeExtension
-	target, existing, err := findBySourceIdentity(root, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
-	if err != nil {
-		return preparedDirectory{}, WorkbookPullResult{}, err
-	}
-	if target == "" {
-		target = filepath.Join(root, identityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID))
-		existing, err = inspectWorkbookTarget(root, target, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
-		if err != nil {
-			return preparedDirectory{}, WorkbookPullResult{}, err
-		}
-	}
-	var warnings []string
-	var original string
-	if existing != nil {
-		canonical, pathErr := canonicalWorkbookPath(target, existing.CanonicalPayload)
-		if pathErr != nil {
-			return preparedDirectory{}, WorkbookPullResult{}, pathErr
-		}
-		var dirty bool
-		original, dirty, err = pullSnapshot(ctx, canonical, existing.LineageSidecar, existing.LocalBaselineFingerprint)
-		if err != nil {
-			return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("snapshot existing workbook artifact: %w", err)
-		}
-		if dirty && !input.Overwrite {
-			return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("workbook artifact %q is dirty; use --overwrite to replace local edits", target)
-		}
-		if dirty {
-			warnings = append(warnings, "dirty workbook artifact replaced because --overwrite was provided")
-		} else {
-			warnings = append(warnings, "clean workbook artifact refreshed from Tableau")
-		}
-	}
-	baseline, err := fingerprintFile(ctx, input.PayloadPath)
-	if err != nil {
-		return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("fingerprint downloaded workbook: %w", err)
-	}
-	metadata := input.Metadata
-	metadata.Kind = "workbook"
-	metadata.PulledAt = m.now().UTC().Format(time.RFC3339Nano)
-	metadata.CanonicalPayload = filename
-	metadata.LocalBaselineFingerprint = baseline
-	metadata.sourceSitePresent = true
-	lineage, err := applyWorkbookLineageMetadata(&metadata, input.Lineage, input.LineageCountsKnown)
-	if err != nil {
-		return preparedDirectory{}, WorkbookPullResult{}, err
-	}
-	if err := validateWorkbookMetadata(metadata); err != nil {
-		return preparedDirectory{}, WorkbookPullResult{}, err
-	}
-	metadataBytes, err := encodeWorkbookMetadata(metadata)
-	if err != nil {
-		return preparedDirectory{}, WorkbookPullResult{}, err
-	}
-	lineageBytes, err := encodeWorkbookLineage(lineage)
-	if err != nil {
-		return preparedDirectory{}, WorkbookPullResult{}, err
-	}
-	staging, err := os.MkdirTemp(root, ".tadx-workbook-stage-")
-	if err != nil {
-		return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("create artifact staging directory: %w", err)
-	}
-	if err := stagePayload(staging, filename, input.PayloadPath, operations); err != nil {
-		_ = operations.removeAll(staging)
-		return preparedDirectory{}, WorkbookPullResult{}, err
-	}
-	if err := writeStagedArtifact(staging, map[string][]byte{"metadata.json": metadataBytes, "lineage.json": lineageBytes, "view.md": []byte(workbookView(metadata))}, operations); err != nil {
-		_ = operations.removeAll(staging)
-		return preparedDirectory{}, WorkbookPullResult{}, err
-	}
-	return preparedDirectory{target: target, staging: staging, backupPrefix: backupPrefix, original: original}, WorkbookPullResult{
-		ArtifactPath: target, CanonicalPath: filepath.Join(target, filename), LineagePath: filepath.Join(target, "lineage.json"), LineageStatus: metadata.LineageStatus, BaselineFingerprint: baseline, Warnings: warnings,
-	}, nil
-}
-
-func inspectWorkbookTarget(root, target, origin, siteLUID, tableauID string) (*WorkbookMetadata, error) {
-	info, err := os.Lstat(target)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := validateContainedPath(root, target); err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("artifact path %q is not a managed workbook directory", target)
-	}
-	metadata, err := readMetadata(target)
-	if err != nil {
-		return nil, fmt.Errorf("artifact path %q is not a managed workbook artifact: %w", target, err)
-	}
-	if !sameSourceIdentity(metadata, origin, siteLUID, tableauID) {
-		return nil, fmt.Errorf("artifact path %q belongs to a different Tableau source identity", target)
-	}
-	if err := validateManagedWorkbook(target, metadata); err != nil {
-		return nil, fmt.Errorf("artifact path %q is not a managed workbook artifact: %w", target, err)
 	}
 	return &metadata, nil
 }
