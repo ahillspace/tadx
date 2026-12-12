@@ -184,3 +184,94 @@ func TestWorkbookRefreshRetainsFailedRestore(t *testing.T) {
 	}
 	assertFileContent(t, saved, "saved")
 }
+
+func TestWorkbookRemovalAfterRefresh(t *testing.T) {
+	for _, operation := range []string{"move", "delete"} {
+		for _, state := range []string{"committed", "pending", "cleanup denied"} {
+			t.Run(operation+"/"+state, func(t *testing.T) {
+				workspace := createMoveTestWorkspace(t, "source")
+				manager := NewWorkbookManager(nil)
+				input := standaloneWorkbook(t, workspace)
+				first, err := manager.Pull(t.Context(), input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next := standaloneWorkbook(t, createMoveTestWorkspace(t, "stage"))
+				next.PayloadPath = PayloadFile(t, []byte("refresh"))
+				staged, err := manager.Pull(t.Context(), next)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var backup string
+				warnings, err := replaceTestDirectory(t, staged.ArtifactPath, first.ArtifactPath, directoryOperations{
+					removeAll: func(path string) error {
+						backup = path
+						return errors.New("busy")
+					},
+					rename: func(from, to string) error {
+						if from == backup {
+							if state == "pending" {
+								return errors.New("mark denied")
+							}
+							backup = to
+						}
+						return os.Rename(from, to)
+					},
+				})
+				if err != nil || len(warnings) == 0 || backup == "" {
+					t.Fatalf("refresh warnings = %v, error = %v", warnings, err)
+				}
+				selector := Selector{Kind: "workbook", LUID: input.Metadata.TableauID}
+				expected, err := Resolve(t.Context(), workspace, selector)
+				if err != nil {
+					t.Fatal(err)
+				}
+				destination := createMoveTestWorkspace(t, "destination")
+				request := MoveRequest{SourceWorkspace: workspace, DestinationWorkspace: destination, Selector: selector}
+				if operation == "move" {
+					_, err = PreviewMove(t.Context(), request)
+				} else {
+					_, err = ResolveRemovalSource(t.Context(), workspace, selector)
+				}
+				if (err != nil) != (state == "pending") {
+					t.Errorf("preview error = %v", err)
+				}
+				saved := filepath.Join(backup, input.Filename)
+				assertFileContent(t, saved, "workbook-v1")
+				remove := func(path string) error {
+					if path == backup && state == "cleanup denied" {
+						return errors.New("cleanup denied")
+					}
+					return os.RemoveAll(path)
+				}
+				if operation == "move" {
+					_, err = moveWithOperations(t.Context(), request, moveOperations{removeAll: remove})
+				} else {
+					_, err = deleteWithOperations(t.Context(), DeleteRequest{Workspace: workspace, Expected: expected}, deleteOperations{removeAll: remove})
+				}
+				if state != "committed" {
+					if err == nil || !strings.Contains(err.Error(), filepath.Base(backup)) {
+						t.Errorf("unresolved backup error = %v", err)
+					}
+					assertFileContent(t, saved, "workbook-v1")
+					assertFileContent(t, first.CanonicalPath, "refresh")
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				other := standaloneWorkbook(t, workspace)
+				other.Metadata.TableauID = "wb-2"
+				if _, err := manager.Pull(t.Context(), other); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(first.ArtifactPath); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("source reappeared after %s: %v", operation, err)
+				}
+				if operation == "move" {
+					assertFileContent(t, filepath.Join(destination, filepath.FromSlash(expected.CanonicalPath)), "refresh")
+				}
+			})
+		}
+	}
+}

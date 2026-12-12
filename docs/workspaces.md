@@ -56,8 +56,8 @@ The move fails on a destination collision or any concurrent payload, metadata, o
 
 A move or deletion can select an artifact by its workspace-relative path, or by kind and Tableau LUID.
 Use `--preview` to inspect the exact local change before applying it.
-Before removing a datasource from its workspace, TADX clears any completed refresh backups for the same server, site and datasource so a later pull cannot restore an older copy.
-An unconfirmed backup or a cleanup failure blocks the move or deletion and leaves the current datasource in place.
+Before removing a workbook or datasource from its workspace, TADX clears any completed refresh backups for the same server, site and artifact so a later pull cannot restore an older copy.
+An unconfirmed backup or a cleanup failure blocks the move or deletion and leaves the current artifact in place.
 
 `tadx workspace artifact delete` removes one exact local artifact.
 Deletion requires `--force` for changed payloads or unrecognized files and directories inside the artifact.

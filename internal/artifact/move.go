@@ -65,7 +65,7 @@ func PreviewMove(ctx context.Context, request MoveRequest) (_ Item, err error) {
 	if err != nil {
 		return Item{}, err
 	}
-	if _, err := datasourceRemovalBackups(ctx, sourceRoot, source); err != nil {
+	if _, err := removalBackups(ctx, sourceRoot, source); err != nil {
 		return Item{}, err
 	}
 	if _, err := moveDestination(ctx, destinationRoot, source); err != nil {
@@ -164,7 +164,7 @@ func moveWithOperations(ctx context.Context, request MoveRequest, operations mov
 	if err != nil {
 		return Item{}, err
 	}
-	if err := retireDatasourceBackups(ctx, sourceRoot, source, operations.removeAll); err != nil {
+	if err := retireRefreshBackups(ctx, sourceRoot, source, operations.removeAll); err != nil {
 		return Item{}, err
 	}
 	destinationParent := filepath.Dir(destinationPath)

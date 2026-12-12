@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/ahillspace/tadx/internal/commitguard"
-	"github.com/ahillspace/tadx/internal/fsreplace"
 )
 
 const (
@@ -784,63 +783,6 @@ func restoreDatasourceDirectory(backup, target string, operations directoryOpera
 		return fmt.Errorf("%w; sync datasource artifact root after rollback: %w", cause, err)
 	}
 	return cause
-}
-
-// Recovery treats a backup without a live source as an interrupted refresh.
-// Resolve every matching backup while the current generation is still present.
-// An unconfirmed backup may contain an edit that was never installed.
-func datasourceRemovalBackups(ctx context.Context, workspace string, source Item) ([]string, error) {
-	if source.Kind != "datasource" {
-		return nil, nil
-	}
-	root := filepath.Join(workspace, "artifacts", "datasource")
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil, err
-	}
-	var backups []string
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if !strings.HasPrefix(entry.Name(), datasourceBackupPrefix) || !isRealDirectory(entry) {
-			continue
-		}
-		backup := filepath.Join(root, entry.Name())
-		metadata, err := readDatasourceMetadata(backup)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("inspect datasource backup %q: %w", entry.Name(), err)
-		}
-		if !sameDatasourceSourceIdentity(metadata, source.ServerOrigin, source.SiteLUID, source.LUID) {
-			continue
-		}
-		if strings.HasSuffix(entry.Name(), datasourcePendingSuffix) {
-			return nil, fmt.Errorf("unconfirmed datasource backup %q conflicts with this artifact. Complete recovery before moving or deleting it", entry.Name())
-		}
-		backups = append(backups, backup)
-	}
-	return backups, nil
-}
-
-// The caller holds the source workspace lock. Persist cleanup before removing
-// the live source so a later pull cannot restore an obsolete generation.
-func retireDatasourceBackups(ctx context.Context, workspace string, source Item, removeAll func(string) error) error {
-	backups, err := datasourceRemovalBackups(ctx, workspace, source)
-	if err != nil || len(backups) == 0 {
-		return err
-	}
-	for _, backup := range backups {
-		if err := removeAll(backup); err != nil {
-			return fmt.Errorf("remove committed datasource backup %q: %w", filepath.Base(backup), err)
-		}
-	}
-	if err := fsreplace.SyncDir(filepath.Dir(backups[0])); err != nil {
-		return fmt.Errorf("sync datasource backup cleanup: %w", err)
-	}
-	return nil
 }
 
 func recoverDatasourceRoot(root string, operations directoryOperations) ([]string, error) {
