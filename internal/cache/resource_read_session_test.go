@@ -130,3 +130,62 @@ func TestResourceReadSessionPreservesImmutablePartialInventoryContinuation(t *te
 		t.Fatalf("one-shot and session readers differ: %+v / %+v, %v", oneShot, second, err)
 	}
 }
+
+func TestResourceReadSessionKeepsAbsentSnapshot(t *testing.T) {
+	store := NewStore(t.TempDir(), nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reader, err := store.OpenResourceRead(ctx, "fixture", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	query := ResourceQuery{Environment: "fixture", Site: "fixture", Kind: "workbook", Limit: 1}
+	if err := store.UpsertResources(t.Context(), []ResourceEntry{{Environment: "fixture", Site: "fixture", Kind: "workbook", LUID: "a", Name: "Alpha", Coverage: "detail", ObservedAt: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ReadResources(t.Context(), query); !errors.Is(err, uninitializedError{}) {
+		t.Fatalf("missing snapshot after publication: %v", err)
+	}
+	current, err := store.OpenResourceRead(ctx, "fixture", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	if result, err := current.ReadResources(t.Context(), query); err != nil || result.Total != 1 {
+		t.Fatalf("new snapshot: %+v, %v", result, err)
+	}
+
+	// Neither snapshot has datasource or project coverage.
+	query.Kind = "datasource"
+	for _, test := range []struct {
+		query ResourceQuery
+		want  error
+	}{
+		{ResourceQuery{}, uninitializedError{}},
+		{ResourceQuery{ProjectName: "Sales"}, projectFilterUnavailableError{}},
+		{ResourceQuery{Name: "Revenue", ProjectPath: "Sales"}, unavailableScopeError{"projects"}},
+		{ResourceQuery{Cursor: PartialInventoryCursor("missing", query)}, invalidCursorError{}},
+	} {
+		q := test.query
+		q.Environment, q.Site, q.Kind, q.Limit = query.Environment, query.Site, query.Kind, query.Limit
+		for _, session := range []*ResourceReadSession{reader, current} {
+			if _, err := session.ReadResources(t.Context(), q); !errors.Is(err, test.want) {
+				t.Errorf("query %+v: got %v, want %v", q, err, test.want)
+			}
+		}
+	}
+
+	cancel()
+	for _, session := range []*ResourceReadSession{reader, current} {
+		if _, err := session.ReadResources(t.Context(), query); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled session: %v", err)
+		}
+		if err := session.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := session.ReadResources(t.Context(), query); !errors.Is(err, sql.ErrTxDone) {
+			t.Fatalf("closed session: %v", err)
+		}
+	}
+}

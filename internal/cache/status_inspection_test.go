@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,10 @@ func TestStatusInspectsExistingCatalogWithoutInitialization(t *testing.T) {
 	}
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	query := cache.ResourceQuery{Environment: sel.Environment, Site: sel.Site, Kind: "project", Limit: 1}
+	if _, err := store.ReadResources(t.Context(), query); err == nil {
+		t.Fatal("resource read accepted an existing file with no schema")
 	}
 	if _, err := store.Status(t.Context(), sel); err == nil {
 		t.Fatal("status accepted an existing file with no schema")
@@ -56,5 +61,29 @@ func TestStatusSeesCommittedWAL(t *testing.T) {
 	status, err := store.Status(t.Context(), cache.Selection{Environment: "production", Site: "marketing", SiteSelected: true})
 	if err != nil || status.GenerationID != "in-wal" {
 		t.Fatalf("generation = %q, err = %v", status.GenerationID, err)
+	}
+}
+
+func TestFirstInventoryReadsLeaveCatalogAbsent(t *testing.T) {
+	root := t.TempDir()
+	store := cache.NewTargetStore(root, "https://unused.example", "marketing", nil)
+	sel := cache.Selection{Environment: "production", Site: "marketing", SiteSelected: true}
+	var reads sync.WaitGroup
+	for _, kind := range []string{"project", "workbook", "datasource", "flow"} {
+		reads.Go(func() {
+			_, err := store.ReadResources(t.Context(), cache.ResourceQuery{Environment: sel.Environment, Site: sel.Site, Kind: kind, Limit: 25})
+			var missing interface{ CacheUninitialized() bool }
+			if !errors.As(err, &missing) || !missing.CacheUninitialized() {
+				t.Errorf("%s: %v", kind, err)
+			}
+		})
+	}
+	status, err := store.Status(t.Context(), sel)
+	reads.Wait()
+	if err != nil || status.GenerationID != "" || status.Path != store.RelativePath() {
+		t.Fatalf("status = %+v, err = %v", status, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, store.RelativePath())); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected absent catalog, got %v", err)
 	}
 }

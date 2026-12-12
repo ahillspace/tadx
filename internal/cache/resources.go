@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -84,6 +85,7 @@ func (s *Store) ReadResources(ctx context.Context, query ResourceQuery) (Resourc
 // Other commands may continue publishing cache generations through SQLite WAL.
 type ResourceReadSession struct {
 	store             *Store
+	owner             context.Context
 	db                *sql.DB
 	tx                *sql.Tx
 	environment, site string
@@ -104,7 +106,12 @@ func (s *Store) OpenResourceRead(ctx context.Context, environment, site string) 
 	if environment == "" {
 		return nil, errors.New("cache resource read requires environment")
 	}
-	db, err := s.open(ctx)
+	session := &ResourceReadSession{owner: ctx, store: s, environment: environment, site: site}
+	db, err := s.connect(ctx, true)
+	if errors.Is(err, os.ErrNotExist) {
+		// Search needs a consistent missing snapshot to report each unavailable scope.
+		return session, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -113,12 +120,22 @@ func (s *Store) OpenResourceRead(ctx context.Context, environment, site string) 
 		_ = db.Close()
 		return nil, err
 	}
-	return &ResourceReadSession{store: s, db: db, tx: tx, environment: environment, site: site, plans: make(map[ResourceQuery]resourceReadPlan)}, nil
+	session.db, session.tx = db, tx
+	if err := validateSchema(ctx, tx); err != nil {
+		_ = session.Close()
+		return nil, err
+	}
+	session.plans = make(map[ResourceQuery]resourceReadPlan)
+	return session, nil
 }
 
 // Close releases the read transaction and its database connections.
 func (s *ResourceReadSession) Close() error {
-	if s == nil || s.tx == nil {
+	if s == nil {
+		return nil
+	}
+	s.owner = nil
+	if s.tx == nil {
 		return nil
 	}
 	err := s.tx.Rollback()
@@ -151,16 +168,32 @@ func normalizedResourceQuery(query ResourceQuery) (ResourceQuery, error) {
 }
 
 func (s *ResourceReadSession) readResources(ctx context.Context, query ResourceQuery) (ResourceResult, error) {
-	if s == nil || s.tx == nil {
+	if s == nil || s.owner == nil {
 		return ResourceResult{}, sql.ErrTxDone
 	}
 	if err := ctx.Err(); err != nil {
 		return ResourceResult{}, err
 	}
+	if err := s.owner.Err(); err != nil {
+		return ResourceResult{}, err
+	}
 	if query.Environment != s.environment || query.Site != s.site {
 		return ResourceResult{}, errors.New("cache read session target does not match query")
 	}
-	if strings.HasPrefix(query.Cursor, partialInventoryCursorPrefix) {
+	partialInventory := strings.HasPrefix(query.Cursor, partialInventoryCursorPrefix)
+	if s.tx == nil {
+		switch {
+		case partialInventory:
+			return ResourceResult{}, invalidCursorError{}
+		case query.needsProjectPath():
+			return ResourceResult{}, unavailableScopeError{"projects"}
+		case query.ProjectName != "":
+			return ResourceResult{}, projectFilterUnavailableError{}
+		default:
+			return ResourceResult{}, uninitializedError{}
+		}
+	}
+	if partialInventory {
 		return s.readPartialInventory(ctx, query)
 	}
 	key := query
@@ -231,6 +264,10 @@ func (s *ResourceReadSession) readResources(ctx context.Context, query ResourceQ
 	return result, nil
 }
 
+func (query ResourceQuery) needsProjectPath() bool {
+	return query.LUID == "" && query.Name != "" && query.ProjectPath != "" && (query.Kind == "workbook" || query.Kind == "datasource" || query.Kind == "flow")
+}
+
 func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) (resourceReadPlan, error) {
 	tx := s.tx
 	snapshot, snapshotErr := currentResourceScopeSnapshot(ctx, tx, query.Environment, query.Site, query.Kind)
@@ -241,7 +278,7 @@ func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) 
 	if metaErr != nil && !errors.Is(metaErr, sql.ErrNoRows) {
 		return resourceReadPlan{}, metaErr
 	}
-	if query.LUID == "" && query.Name != "" && query.ProjectPath != "" && (query.Kind == "workbook" || query.Kind == "datasource" || query.Kind == "flow") {
+	if query.needsProjectPath() {
 		if err := bindCachedProjectPath(ctx, tx, &query, meta); err != nil {
 			return resourceReadPlan{}, err
 		}
