@@ -66,10 +66,11 @@ type ManifestWorkspace struct {
 type Manager struct {
 	configPath string
 	random     io.Reader
-	// update and updateWithRollback replace the configuration transaction in
+	// These hooks replace the configuration transaction in
 	// tests that need its rare installed-but-not-durable outcome.
 	update             func(string, bool, func(config.Config) (config.Config, error)) (config.Config, error)
 	updateWithRollback func(string, bool, func(config.Config) (config.Config, func() error, error)) (config.Config, error)
+	updateWithPostSave func(string, bool, func(config.Config) (config.Config, func() error, error)) (config.Config, error)
 }
 
 func (m *Manager) updateConfig(createIfMissing bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
@@ -91,11 +92,11 @@ func NewManager(configPath string, random io.Reader) *Manager {
 	if random == nil {
 		random = rand.Reader
 	}
-	return &Manager{configPath: configPath, random: random}
+	return &Manager{configPath: configPath, random: random, updateWithPostSave: config.UpdateWithPostSave}
 }
 
 // Create creates and registers one explicit named workspace.
-func (m *Manager) Create(ctx context.Context, name, root string) (record Record, resultErr error) {
+func (m *Manager) Create(ctx context.Context, name, root string) (Record, error) {
 	if err := ctx.Err(); err != nil {
 		return Record{}, err
 	}
@@ -121,29 +122,25 @@ func (m *Manager) Create(ctx context.Context, name, root string) (record Record,
 		return Record{}, fmt.Errorf("generate workspace identity: %w", err)
 	}
 	manifest := Manifest{Version: manifestVersion, Workspace: ManifestWorkspace{ID: id, Name: name}}
-	cleanup, err := createRoot(resolvedRoot, manifest)
-	if err != nil {
-		return Record{}, err
-	}
-	rollback := true
-	defer func() {
-		resultErr = errors.Join(resultErr, cleanup(rollback))
-	}()
-	// Register under the interprocess configuration lock so the name/root
-	// collision checks and the write are one atomic transaction; a concurrent
-	// tadx process cannot slip a colliding registration between the check and
-	// the save.
-	updated, err := m.updateConfig(true, func(configuration config.Config) (config.Config, error) {
+	// Keep creation and rollback under the same lock as Register so another
+	// process cannot adopt a manifest we might still remove.
+	var cleanup func(bool) error
+	updated, err := m.updateConfigWithRollback(true, func(configuration config.Config) (config.Config, func() error, error) {
 		if err := ctx.Err(); err != nil {
-			return config.Config{}, err
+			return config.Config{}, nil, err
 		}
-		return applyRegistration(configuration, name, id, storedRoot)
+		finish, err := createRoot(resolvedRoot, manifest)
+		if err != nil {
+			return config.Config{}, nil, err
+		}
+		cleanup = finish
+		next, err := applyRegistration(configuration, name, id, storedRoot)
+		return next, func() error { return finish(true) }, err
 	})
 	if err != nil && !registrationInstalled(err) {
 		return Record{}, err
 	}
-	// An installed registration must keep the workspace it names.
-	rollback = false
+	err = errors.Join(err, cleanup(false))
 	return Record{Name: name, ID: id, Root: storedRoot, Default: strings.EqualFold(updated.DefaultWorkspace, name), Available: true, ManifestValid: true}, err
 }
 
@@ -579,24 +576,55 @@ func (m *Manager) Clone(ctx context.Context, request CloneRequest) (Record, erro
 		return Record{}, fmt.Errorf("generate workspace identity: %w", err)
 	}
 	manifest := Manifest{Version: manifestVersion, Workspace: ManifestWorkspace{ID: id, Name: newName}}
-	if err := cloneRoot(ctx, sourceRecord.Root, resolvedRoot, manifest); err != nil {
+	// Copy before taking the configuration lock, but expose the destination
+	// only after saving. Rollback must never recursively remove a public root.
+	if _, err := os.Lstat(resolvedRoot); err == nil {
+		return Record{}, fmt.Errorf("workspace root %q already exists", resolvedRoot)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return Record{}, err
 	}
-	rollback := true
-	defer func() {
-		if rollback {
-			_ = os.RemoveAll(resolvedRoot)
+	parent := filepath.Dir(resolvedRoot)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return Record{}, err
+	}
+	stage, err := os.MkdirTemp(parent, ".tadx-workspace-stage-")
+	if err != nil {
+		return Record{}, err
+	}
+	if err := stageClone(ctx, sourceRecord.Root, stage, manifest); err != nil {
+		return Record{}, errors.Join(err, os.RemoveAll(stage))
+	}
+	updated, err := m.updateWithPostSave(m.configPath, true, func(configuration config.Config) (config.Config, func() error, error) {
+		if err := ctx.Err(); err != nil {
+			return config.Config{}, nil, err
 		}
-	}()
-	updated, err := m.updateConfig(true, func(configuration config.Config) (config.Config, error) {
-		return applyRegistration(configuration, newName, id, storedRoot)
+		next, err := planRegistration(configuration, newName, id, storedRoot)
+		if err != nil {
+			return config.Config{}, nil, err
+		}
+		return next, func() error {
+			current, err := CanonicalRoot(storedRoot)
+			if err != nil || current != resolvedRoot {
+				return errors.New("clone destination changed before registration")
+			}
+			if staged, err := ReadManifest(stage); err != nil || staged != manifest {
+				return errors.New("workspace manifest changed before registration")
+			}
+			if err := fsreplace.Rename(stage, resolvedRoot); err != nil {
+				return fmt.Errorf("install workspace root: %w", err)
+			}
+			return nil
+		}, nil
 	})
-	if err != nil && !registrationInstalled(err) {
-		return Record{}, err
+	var installed *config.InstalledError
+	if err != nil && (!errors.As(err, &installed) || installed.ExternalErr != nil) {
+		err = errors.Join(err, os.RemoveAll(stage))
+		if installed == nil {
+			return Record{}, err
+		}
 	}
-	// An installed registration must keep the workspace it names.
-	rollback = false
-	return Record{Name: newName, ID: id, Root: storedRoot, Default: strings.EqualFold(updated.DefaultWorkspace, newName), Available: true, ManifestValid: true}, err
+	available := installed == nil || installed.ExternalErr == nil
+	return Record{Name: newName, ID: id, Root: storedRoot, Default: strings.EqualFold(updated.DefaultWorkspace, newName), Available: available, ManifestValid: available}, err
 }
 
 // registrationInstalled reports a configuration failure after the new
@@ -988,25 +1016,8 @@ func (m *Manager) newID() (string, error) {
 	return "ws_" + hex.EncodeToString(value), nil
 }
 
-// cloneRoot builds a fresh workspace root from an existing source using
-// atomic staged-then-renamed construction, copying only the source
-// artifacts tree (rejecting symbolic links) and writing a fresh manifest and an
-// empty local-state directory.
-func cloneRoot(ctx context.Context, sourceRoot, root string, manifest Manifest) error {
-	if _, err := os.Lstat(root); err == nil {
-		return fmt.Errorf("workspace root %q already exists", root)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	parent := filepath.Dir(root)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return err
-	}
-	stage, err := os.MkdirTemp(parent, ".tadx-workspace-stage-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
+// stageClone copies the managed artifacts and initializes fresh local state.
+func stageClone(ctx context.Context, sourceRoot, stage string, manifest Manifest) error {
 	stagedArtifacts := filepath.Join(stage, "artifacts")
 	if err := os.MkdirAll(stagedArtifacts, 0o700); err != nil {
 		return err
@@ -1021,13 +1032,7 @@ func cloneRoot(ctx context.Context, sourceRoot, root string, manifest Manifest) 
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(stage, config.WorkspaceConfigName), data, 0o600); err != nil {
-		return err
-	}
-	if err := fsreplace.Rename(stage, root); err != nil {
-		return fmt.Errorf("install workspace root: %w", err)
-	}
-	return nil
+	return os.WriteFile(filepath.Join(stage, config.WorkspaceConfigName), data, 0o600)
 }
 
 func validateCloneRoots(source, destination string) error {

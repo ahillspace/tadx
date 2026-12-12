@@ -22,6 +22,13 @@ func installedUpdates(m *Manager) {
 		}
 		return next, &config.InstalledError{Err: errors.New("sync failed")}
 	}
+	m.updateWithPostSave = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+		next, err := config.UpdateWithPostSave(path, create, mutate)
+		if err != nil {
+			return next, err
+		}
+		return next, &config.InstalledError{Err: errors.New("sync failed")}
+	}
 	m.updateWithRollback = func(path string, createIfMissing bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
 		next, err := config.UpdateWithRollback(path, createIfMissing, func(current config.Config) (config.Config, func() error, error) {
 			next, _, err := mutate(current)
@@ -37,8 +44,15 @@ func installedUpdates(m *Manager) {
 // restoredUpdates reports a durability failure after the prior configuration
 // was reinstalled, so nothing was registered.
 func restoredUpdates(m *Manager) {
-	m.update = func(string, bool, func(config.Config) (config.Config, error)) (config.Config, error) {
-		return config.Config{}, errors.Join(&fsreplace.DurabilityError{Dir: "config", Err: errors.New("sync failed")}, errors.New("the prior configuration was reinstalled"))
+	restored := errors.Join(&fsreplace.DurabilityError{Dir: "config", Err: errors.New("sync failed")}, errors.New("the prior configuration was reinstalled"))
+	m.updateWithRollback = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+		return config.UpdateWithRollback(path, create, func(current config.Config) (config.Config, func() error, error) {
+			next, rollback, err := mutate(current)
+			return next, rollback, errors.Join(err, restored)
+		})
+	}
+	m.updateWithPostSave = func(string, bool, func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+		return config.Config{}, restored
 	}
 }
 
@@ -148,6 +162,9 @@ func TestCloneRemovesDestinationWhenPriorConfigurationWasRestored(t *testing.T) 
 	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("clone destination after restored configuration: %v, want removed", err)
 	}
+	if entries, err := os.ReadDir(filepath.Dir(destination)); err != nil || len(entries) != 0 {
+		t.Fatalf("failed clone left staged files: %v, %v", entries, err)
+	}
 	assertSourceUnchanged(t, source, manifest)
 }
 
@@ -180,5 +197,52 @@ func TestDeleteFinishesWhenUnregistrationStaysInstalled(t *testing.T) {
 	m.update, m.updateWithRollback = nil, nil
 	if _, err := m.Resolve(context.Background(), "doomed", ""); err == nil {
 		t.Fatalf("workspace %s is still registered", created.ID)
+	}
+}
+
+func TestWorkspaceNotExposedBeforeRegistrationLock(t *testing.T) {
+	for _, operation := range []string{"create", "clone"} {
+		t.Run(operation, func(t *testing.T) {
+			m, path := installedTestManager(t)
+			cloneSource(t, m)
+			root := filepath.Join(t.TempDir(), "copy")
+			other := NewManager(path, nil)
+			file := filepath.Join(root, "notes")
+			beforeLock := func() {
+				if err := os.MkdirAll(root, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := other.Register(t.Context(), "adopted", root); err == nil {
+					t.Error("workspace exposed for adoption before registration")
+				}
+			}
+			m.updateWithRollback = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+				beforeLock()
+				return config.UpdateWithRollback(path, create, mutate)
+			}
+			m.updateWithPostSave = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+				beforeLock()
+				return config.UpdateWithPostSave(path, create, mutate)
+			}
+			var err error
+			if operation == "clone" {
+				_, err = m.Clone(t.Context(), CloneRequest{Source: "source", Name: "copy", Root: root, Reconcile: fixtureInternalReconcile})
+			} else {
+				_, err = m.Create(t.Context(), "copy", root)
+			}
+			if err == nil {
+				t.Fatal("accepted occupied destination")
+			}
+			if data, err := os.ReadFile(file); err != nil || string(data) != "keep" {
+				t.Errorf("concurrent work lost: %q, %v", data, err)
+			}
+			cfg, err := config.Load(path)
+			if err != nil || len(cfg.Workspaces) != 1 {
+				t.Fatalf("unexpected registrations: %v, %v", cfg.Workspaces, err)
+			}
+		})
 	}
 }
