@@ -44,6 +44,16 @@ func ValidateListInput(input ListInput) error {
 	return err
 }
 
+// ListUsesCache validates the request before choosing a reader. Legacy snapshot
+// tokens and the live owner lookup marker share the same cursor field.
+func ListUsesCache(input ListInput) (bool, error) {
+	selected, err := parseInput(input)
+	if err != nil {
+		return false, err
+	}
+	return input.Cache || (selected.snapshot != "" && selected.snapshot != ownerLUIDCursor), nil
+}
+
 type selection struct {
 	fingerprint string
 	pageNumber  int

@@ -250,3 +250,15 @@ func TestFullProjectOutputIsBoundedToCurrentPage(t *testing.T) {
 		t.Fatalf("full projects = %d", got)
 	}
 }
+
+func TestProjectListUsesCacheForLegacySnapshot(t *testing.T) {
+	input := projectops.ListInput{Environment: "dev", Limit: 1}
+	first, err := projectops.NewList(&reader{page: projectops.Page{Number: 1, Size: 1, Total: 2, SnapshotCursor: "snapshot"}}).Execute(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Cursor = first.Page.NextCursor
+	if cached, err := projectops.ListUsesCache(input); err != nil || !cached {
+		t.Fatalf("legacy snapshot cached=%v err=%v", cached, err)
+	}
+}

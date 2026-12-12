@@ -124,7 +124,8 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 		}
 		input.Environment, input.Site = environment.Alias, environment.SiteContentURL
 	}
-	if err := projectops.ValidateListInput(input); err != nil {
+	useCache, err := projectops.ListUsesCache(input)
+	if err != nil {
 		return projectops.ListOutput{}, err
 	}
 	defer func() {
@@ -132,7 +133,7 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 			resultErr = validateInventoryAll(input.All, result.Source)
 		}
 	}()
-	if input.Cache || legacyInventorySnapshot(input.Cursor) {
+	if useCache {
 		environment, site, err := c.resolveCacheTarget(input.Environment)
 		if err != nil {
 			return projectops.ListOutput{}, err

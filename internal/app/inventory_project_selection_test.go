@@ -159,3 +159,24 @@ func TestProjectOwnerSelectionRequiresCompleteNameMiss(t *testing.T) {
 		t.Fatalf("live=%+v source=%+v err=%v", out, out.Source, err)
 	}
 }
+
+func TestProjectOwnerLUIDContinuationStaysLive(t *testing.T) {
+	const owner = "10000000-0000-0000-0000-000000000001"
+	runtime := projectSelectionFixture(t, func(filter string) string {
+		if filter == "ownerName:eq:"+owner {
+			return ""
+		}
+		return `<project id="a" name="Alpha"><owner id="` + owner + `"/></project><project id="b" name="Beta"><owner id="` + owner + `"/></project>`
+	})
+	commands := newRemoteContentCommands(runtime)
+	input := projectops.ListInput{Environment: "production", OwnerName: owner, Limit: 1}
+	first, err := commands.ListProjects(t.Context(), input)
+	if err != nil || len(first.Projects) != 1 || first.Projects[0].LUID != "a" || first.Page.NextCursor == "" {
+		t.Fatalf("first page=%+v err=%v", first, err)
+	}
+	input.Cursor = first.Page.NextCursor
+	second, err := commands.ListProjects(t.Context(), input)
+	if err != nil || len(second.Projects) != 1 || second.Projects[0].LUID != "b" || second.Page.MoreAvailable || second.Source == nil || second.Source.Mode != readsource.Tableau {
+		t.Fatalf("second page=%+v err=%v", second, err)
+	}
+}
