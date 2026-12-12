@@ -310,6 +310,7 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 	if deps.Pulse != nil && selection.Wants("pulse") {
 		pulse := *deps.Pulse
 		pulse.Renderer = deps.Renderer
+		pulse.BatchTargets = deps.BatchTargets
 		root.AddCommand(pulsecli.New(pulse, selected...))
 	}
 	if deps.Version != nil && selection.Wants("version") {

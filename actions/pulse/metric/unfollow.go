@@ -24,7 +24,9 @@ func Unfollow(ctx context.Context, reader UnfollowReader, deleter UnfollowDelete
 	input.GroupLUID = strings.TrimSpace(input.GroupLUID)
 	relation := input.SubscriptionLUID == "" && input.MetricLUID != "" && (input.UserLUID != "") != (input.GroupLUID != "")
 	plan := UnfollowPlan{Mode: "preview", Operation: "pulse.metric.unfollow", Environment: input.Environment, Site: input.Site, SubscriptionLUID: input.SubscriptionLUID}
-	if relation {
+	if relation && input.Prepared != nil {
+		plan = *input.Prepared
+	} else if relation {
 		sub, err := unfollowResolve(ctx, reader, input)
 		if err != nil {
 			return UnfollowOutput{}, err
@@ -108,6 +110,8 @@ func unfollowFirst(values ...string) string {
 }
 
 type UnfollowInput struct {
+	// Prepared pins the batch preview for revalidation immediately before deletion.
+	Prepared         *UnfollowPlan
 	Environment      string
 	Site             string
 	SubscriptionLUID string

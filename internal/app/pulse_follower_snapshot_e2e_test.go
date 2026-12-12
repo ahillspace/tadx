@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -165,5 +167,67 @@ func TestPulseUnfollowRejectsMismatchedSubscriptionThroughCLI(t *testing.T) {
 		if code == 0 || reads != 1 || !strings.Contains(output.String(), "pulse.metric.unfollow.resolve") {
 			t.Errorf("mismatch accepted: code=%d reads=%d output=%s", code, reads, output.String())
 		}
+	}
+}
+
+func TestPulseUnfollowBatchUsesResolvedSubscription(t *testing.T) {
+	const direct = `{"subscription-id":"sub-1"}`
+	const relation = `{"id":"metric-1","user-id":"u"}`
+	for _, tc := range []struct {
+		name, rows, failure string
+		preview, changed    bool
+		reads               int
+		deleted             []string
+	}{
+		{name: "duplicate", rows: direct + "," + relation, failure: "batch item 2 duplicates batch item 1", reads: 1},
+		{name: "reverse preview", rows: relation + "," + direct, preview: true, failure: "batch item 2 duplicates batch item 1", reads: 1},
+		{name: "same relationship changes during preparation", rows: relation + "," + relation, changed: true, failure: "batch item 2 duplicates batch item 1", reads: 2},
+		{name: "distinct", rows: `{"subscription-id":"sub-2"},` + relation, reads: 2, deleted: []string{"sub-1", "sub-2"}},
+		{name: "distinct preview", rows: `{"subscription-id":"sub-2"},` + relation, preview: true, reads: 1},
+		{name: "changed before deletion", rows: `{"subscription-id":"sub-2"},` + relation, changed: true, failure: "pulse.metric.unfollow.changed", reads: 2, deleted: []string{"sub-2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var deleted []string
+			reads := 0
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if diagnosticSignIn(w, r) {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				const path = "/api/-/pulse/subscriptions"
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == path:
+					reads++
+					id := "sub-1"
+					if tc.changed && reads > 1 {
+						id = "sub-2"
+					}
+					_, _ = io.WriteString(w, `{"subscriptions":[{"id":"`+id+`","follower":{"user_id":"u"}}]}`)
+				case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, path+"/"):
+					deleted = append(deleted, strings.TrimPrefix(r.URL.Path, path+"/"))
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			file := filepath.Join(t.TempDir(), "batch.json")
+			if err := os.WriteFile(file, []byte(`{"items":[`+tc.rows+`]}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"pulse", "metric", "unfollow", "--environment", "test", "--batch-file", file, "--json"}
+			if tc.preview {
+				args = append(args, "--preview")
+			}
+			var output bytes.Buffer
+			code := app.Run(t.Context(), args, &output, pulseEfficiencyOptions(t, server))
+			server.Close()
+			slices.Sort(deleted)
+			if (code == 0) != (tc.failure == "") || !strings.Contains(output.String(), tc.failure) || reads != tc.reads || !slices.Equal(deleted, tc.deleted) {
+				t.Fatalf("code=%d reads=%d deleted=%v output=%s", code, reads, deleted, output.String())
+			}
+		})
 	}
 }

@@ -120,14 +120,13 @@ var canonicalBatchOptions = sync.OnceValue(func() map[string]batchspec.Options {
 		"project.create", "project.update", "project.move", "admin.user.update", "admin.user.delete", "content.label.update",
 		"admin.group.member.add", "admin.group.member.remove",
 		"admin.permission.create", "admin.permission.delete", "workspace.move", "workspace.artifact.delete",
-		"lineage.pull", "pulse.definition.pull", "pulse.definition.create", "pulse.definition.publish",
+		"lineage.pull", "pulse.definition.pull", "pulse.definition.create", "pulse.definition.publish", "pulse.metric.unfollow",
 	} {
 		options := result[id]
 		options.ResolveTargets = true
 		result[id] = options
 	}
 	identity("pulse.metric.follow", "id", "user-id", "group-id")
-	identity("pulse.metric.unfollow", "subscription-id", "id", "user-id", "group-id")
 	identity("pulse.metric.fork", "id", "period", "days", "filter", "exclude-filter")
 	identity("workspace.clean", "workspace", "class")
 	// Read-only repetitions preserve their complete request semantics. Read

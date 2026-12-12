@@ -99,6 +99,7 @@ type SubscriptionLister interface {
 
 // Dependencies contains Pulse command wiring.
 type Dependencies struct {
+	BatchTargets        batchinput.Resolver
 	DefinitionLister    DefinitionLister
 	DefinitionInspector DefinitionInspector
 	DefinitionPuller    DefinitionPuller
@@ -542,6 +543,7 @@ func newMetricFollow(deps Dependencies) *cobra.Command {
 
 func newMetricUnfollow(deps Dependencies) *cobra.Command {
 	var input pulsemetric.UnfollowInput
+	var prepared *pulsemetric.UnfollowOutput
 	var preview bool
 	command := &cobra.Command{
 		Use:   "unfollow",
@@ -562,9 +564,37 @@ func newMetricUnfollow(deps Dependencies) *cobra.Command {
 			if !direct && !relation {
 				return usage("pulse.metric.unfollow", "use either --subscription-id or --id with exactly one of --user-id or --group-id")
 			}
-			return pulsemetric.UnfollowValidateInput(input)
+			if err := pulsemetric.UnfollowValidateInput(input); err != nil {
+				return err
+			}
+			ctx := command.Context()
+			batchinput.AfterValidation(ctx, func() error {
+				if direct {
+					batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-subscription", ResourceID: strings.TrimSpace(input.SubscriptionLUID)})
+					return nil
+				}
+				if err := batchinput.Authorize(ctx, deps.BatchTargets, input.Environment); err != nil {
+					return err
+				}
+				out, err := deps.MetricUnfollower.UnfollowPulseMetric(ctx, input, true)
+				if err != nil {
+					return err
+				}
+				if preview {
+					prepared = &out
+				} else {
+					input.Prepared = &out.Plan
+				}
+				batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-subscription", ResourceID: out.Plan.SubscriptionLUID})
+				batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-metric", ResourceID: out.Plan.MetricLUID, PrincipalType: out.Plan.FollowerType, PrincipalID: out.Plan.FollowerLUID})
+				return nil
+			})
+			return nil
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
+			if prepared != nil {
+				return deps.Renderer.Render(*prepared)
+			}
 			result, err := deps.MetricUnfollower.UnfollowPulseMetric(command.Context(), input, preview)
 			if err != nil {
 				return clierr.WithOutput(result, err)
