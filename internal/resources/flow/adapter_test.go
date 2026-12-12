@@ -139,6 +139,31 @@ func TestAdapterRejectsChangingFlowPagination(t *testing.T) {
 	}
 }
 
+func TestFlowLookupPaginationErrorPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		size, total, count int
+		want               string
+	}{
+		{"changed total", 1, 4, 0, "pagination total changed from 3 to 4"},
+		{"changed size", 2, 3, 0, "pagination size changed from 1 to 2"},
+		{"short page", 1, 3, 0, "flow pagination ended before the reported total"},
+		{"over page size", 1, 4, 2, "inconsistent pagination"},
+		{"over remaining total", 2, 3, 2, "inconsistent pagination"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &flowClient{pages: map[int]tableauflow.Page{
+				1: {Number: 1, Size: 1, Total: 3, Items: []tableauflow.Flow{{LUID: "f-1", Name: "Daily", ProjectLUID: "p-1"}}},
+				2: {Number: 2, Size: tc.size, Total: tc.total, Items: make([]tableauflow.Flow, tc.count)},
+			}}
+			items, err := resourceflow.NewAdapter(client, nil).FindFlows(t.Context(), "Daily", "p-1")
+			if len(items) != 0 || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("items = %v, error = %v, want %q", items, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestFlowLookupsRequireCompletePages(t *testing.T) {
 	for _, name := range []string{"Sales, Ops", "Sales & Ops"} {
 		t.Run(name, func(t *testing.T) {
@@ -175,6 +200,7 @@ func TestListFlowsRequiresCompleteDistinctPage(t *testing.T) {
 		invalid       bool
 	}{
 		{"short final", 1, 2, []tableauflow.Flow{first}, true},
+		{"overfull final", 1, 1, []tableauflow.Flow{first, second}, true},
 		{"short with continuation", 1, 3, []tableauflow.Flow{first}, true},
 		{"repeated LUID", 1, 2, []tableauflow.Flow{first, first}, true},
 		{"distinct same name", 1, 3, []tableauflow.Flow{first, second}, false},

@@ -63,8 +63,12 @@ func (a *Adapter) ListFlows(ctx context.Context, input tableauflow.ListRequest) 
 	if err != nil {
 		return Page{}, err
 	}
-	if err := validatePage(page, input.PageNumber, input.PageSize); err != nil {
+	complete, err := validatePage(page, input.PageNumber, input.PageSize)
+	if err != nil {
 		return Page{}, err
+	}
+	if !complete {
+		return Page{}, errors.New("flow list returned inconsistent pagination")
 	}
 	items := make([]Flow, len(page.Items))
 	seen := make(map[string]struct{}, len(page.Items))
@@ -221,7 +225,8 @@ func (a *Adapter) scanFlows(ctx context.Context, request tableauflow.ListRequest
 		if err != nil {
 			return err
 		}
-		if err := validatePage(page, number, resolutionPageSize); err != nil {
+		complete, err := validatePage(page, number, resolutionPageSize)
+		if err != nil {
 			return err
 		}
 		if expectedTotal < 0 {
@@ -233,6 +238,9 @@ func (a *Adapter) scanFlows(ctx context.Context, request tableauflow.ListRequest
 		}
 		if page.Total > maxPages*page.Size {
 			break
+		}
+		if !complete {
+			return errors.New("flow pagination ended before the reported total")
 		}
 		for _, item := range page.Items {
 			if err := recordFlow(seen, item); err != nil {
@@ -267,14 +275,16 @@ func recordFlow(seen map[string]struct{}, item tableauflow.Flow) error {
 	return nil
 }
 
-func validatePage(page tableauflow.Page, number, size int) error {
+// validatePage reports short pages separately so lookups can check drift and bounds first.
+func validatePage(page tableauflow.Page, number, size int) (bool, error) {
 	if number <= 0 || size <= 0 || page.Number != number || page.Size <= 0 || page.Size > size || page.Total < 0 || number-1 > page.Total/page.Size {
-		return errors.New("flow list returned inconsistent pagination")
+		return false, errors.New("flow list returned inconsistent pagination")
 	}
-	if len(page.Items) != min(page.Size, page.Total-(number-1)*page.Size) {
-		return errors.New("flow list returned inconsistent pagination")
+	expected := min(page.Size, page.Total-(number-1)*page.Size)
+	if len(page.Items) > expected {
+		return false, errors.New("flow list returned inconsistent pagination")
 	}
-	return nil
+	return len(page.Items) == expected, nil
 }
 
 func normalize(item tableauflow.Flow, path string) Flow {
