@@ -13,13 +13,13 @@ import (
 func TestContentCacheListFreshness(t *testing.T) {
 	server, requests := cacheRecoveryServer(t, "project")
 	defer server.Close()
-	options := diagnosticOptions(t, server)
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
-	options.Now = func() time.Time { return now }
-	store := targetCacheFixture(t, options.ConfigPath, options.Now)
 	recent, old := now.Add(-time.Hour), now.Add(-48*time.Hour)
 	for _, kind := range []string{"project", "workbook", "datasource", "flow"} {
 		t.Run(kind, func(t *testing.T) {
+			options := diagnosticOptions(t, server)
+			options.Now = func() time.Time { return now }
+			store := targetCacheFixture(t, options.ConfigPath, options.Now)
 			entries := make([]cache.ResourceEntry, 1002)
 			for i := range entries {
 				id := fmt.Sprintf("item-%04d", i)
@@ -46,9 +46,12 @@ func TestContentCacheListFreshness(t *testing.T) {
 				t.Fatal(err)
 			}
 			check([]string{"--limit", "1001"}, 1001, true, recent)
+			// The next window needs an older last row, so seed a separate cache.
+			options.ConfigPath = diagnosticOptions(t, server).ConfigPath
+			store = targetCacheFixture(t, options.ConfigPath, options.Now)
 			entries[0].ObservedAt = now
 			entries[1001].ObservedAt = old
-			if err := store.UpsertResources(t.Context(), []cache.ResourceEntry{entries[0], entries[1001]}); err != nil {
+			if err := store.UpsertResources(t.Context(), entries); err != nil {
 				t.Fatal(err)
 			}
 			check([]string{"--limit", "1001"}, 1001, false, now)

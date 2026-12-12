@@ -50,9 +50,6 @@ func TestAdminListCacheWindow(t *testing.T) {
 				w.WriteHeader(500)
 			}))
 			defer server.Close()
-			options := diagnosticOptions(t, server)
-			options.Now = func() time.Time { return now }
-			store := targetCacheFixture(t, options.ConfigPath, options.Now)
 			entries := make([]cache.ResourceEntry, 102)
 			for i := range entries {
 				id := fmt.Sprintf("item-%03d", i)
@@ -68,6 +65,9 @@ func TestAdminListCacheWindow(t *testing.T) {
 				{"stale generation", now, now, true, true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
+					options := diagnosticOptions(t, server)
+					options.Now = func() time.Time { return now }
+					store := targetCacheFixture(t, options.ConfigPath, options.Now)
 					entries[0].ObservedAt, entries[101].ObservedAt = tc.first, tc.last
 					if tc.complete {
 						if _, err := store.ReplaceResourceScope(t.Context(), cache.ResourceScopeReplacement{Environment: "test", Kind: kind, Source: "fixture", GeneratedAt: old, Entries: entries}); err != nil {

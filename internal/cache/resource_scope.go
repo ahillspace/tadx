@@ -101,14 +101,21 @@ func (s *Store) ReplaceResourceScope(ctx context.Context, replacement ResourceSc
 // Compare in the transaction that will replace the rows, including empty lists.
 func checkResourceScopeOrder(ctx context.Context, tx *sql.Tx, environment, site, kind string, generatedAt time.Time) error {
 	current, err := currentResourceScopeSnapshot(ctx, tx, environment, site, kind)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if current.generatedAt.After(generatedAt) {
 		return fmt.Errorf("cache %s inventory superseded by a newer snapshot", kind)
+	}
+	// A filtered observation can advance rows without publishing a snapshot.
+	var newer bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM resource_entries
+		WHERE environment=? AND site=? AND kind=? AND observed_at>?)`,
+		environment, site, kind, generatedAt.UTC().Format(generationTimeLayout)).Scan(&newer); err != nil {
+		return err
+	}
+	if newer {
+		return fmt.Errorf("cache %s inventory superseded by a newer observation", kind)
 	}
 	return nil
 }

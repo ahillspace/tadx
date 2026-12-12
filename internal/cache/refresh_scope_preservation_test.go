@@ -90,3 +90,50 @@ func TestOlderCollectionsCannotReplaceNewerCompleteList(t *testing.T) {
 		t.Errorf("project inventory regressed: %#v", rows)
 	}
 }
+
+func TestFilteredCollectionOrder(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	older := now.Add(-time.Nanosecond)
+	query := ResourceQuery{Environment: "dev", Kind: "project", Limit: 10}
+	entry := ResourceEntry{Environment: "dev", Kind: "project", LUID: "a", Name: "New", Coverage: "summary", ObservedAt: now}
+	list := ResourceScopeReplacement{Environment: "dev", Kind: "project", GeneratedAt: now, Source: "tableau-rest"}
+	t.Run("removed by empty list", func(t *testing.T) {
+		store := NewStore(t.TempDir(), nil)
+		published, err := store.ReplaceResourceScope(ctx, list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale := entry
+		stale.ObservedAt = older
+		if err := store.UpsertResources(ctx, []ResourceEntry{stale}); err == nil {
+			t.Error("older filtered list reported success")
+		}
+		rows, err := store.ReadResources(ctx, query)
+		if err != nil || rows.GenerationID != published.GenerationID || rows.Coverage != "complete" || rows.Total != 0 {
+			t.Fatalf("empty snapshot changed: %+v, %v", rows, err)
+		}
+	})
+	t.Run("newer filtered row", func(t *testing.T) {
+		store := NewStore(t.TempDir(), nil)
+		if err := store.UpsertResources(ctx, []ResourceEntry{entry}); err != nil {
+			t.Fatal(err)
+		}
+		stale := entry
+		stale.ObservedAt, stale.Name = older, "Old"
+		extra := stale
+		extra.LUID = "b"
+		if err := store.UpsertResources(ctx, []ResourceEntry{extra, stale}); err == nil {
+			t.Error("older filtered list reported success")
+		}
+		complete := list
+		complete.GeneratedAt = older
+		if _, err := store.ReplaceResourceScope(ctx, complete); err == nil {
+			t.Error("older complete list reported success")
+		}
+		rows, err := store.ReadResources(ctx, query)
+		if err != nil || rows.Coverage != "partial" || len(rows.Entries) != 1 || rows.Entries[0].Name != "New" {
+			t.Fatalf("filtered inventory changed: %+v, %v", rows, err)
+		}
+	})
+}

@@ -55,6 +55,7 @@ func (c *remoteContentCommands) ListWorkbooks(ctx context.Context, input workboo
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 
 	if input.ProjectLUID != "" && (input.All || input.Limit > 1000) {
+		observedAt := c.runtime.now().UTC()
 		request.PageSize = projectSnapshotSize(input.Limit)
 		snapshot, err := connection.workbooks.CollectProjectWorkbooks(ctx, request)
 		if err != nil {
@@ -68,7 +69,6 @@ func (c *remoteContentCommands) ListWorkbooks(ctx context.Context, input workboo
 			return output, err
 		}
 		if input.All {
-			observedAt := c.runtime.now().UTC()
 			entries := make([]cache.ResourceEntry, len(output.Workbooks))
 			for i, item := range output.Workbooks {
 				entries[i], err = resourceEntry(input.Environment, input.Site, "workbook", item.LUID, item.Name, item.ProjectPath, item.OwnerLUID, "summary", observedAt, item)

@@ -30,10 +30,13 @@ func (s *Store) UpsertResources(ctx context.Context, entries []ResourceEntry) er
 	}
 	defer tx.Rollback()
 	statement, err := tx.PrepareContext(ctx, `INSERT INTO resource_entries(environment,site,kind,luid,name,project_path,project_luid,owner,payload,coverage,observed_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11
+		WHERE NOT EXISTS (SELECT 1 FROM resource_scope_snapshots
+			WHERE environment=?1 AND site=?2 AND kind=?3 AND generated_at>?11)
 		ON CONFLICT(environment,site,kind,luid) DO UPDATE SET
 		name=excluded.name,project_path=excluded.project_path,project_luid=excluded.project_luid,owner=excluded.owner,
-		payload=excluded.payload,coverage=excluded.coverage,observed_at=excluded.observed_at`)
+		payload=excluded.payload,coverage=excluded.coverage,observed_at=excluded.observed_at
+		WHERE resource_entries.observed_at<=excluded.observed_at`)
 	if err != nil {
 		return err
 	}
@@ -53,8 +56,14 @@ func (s *Store) UpsertResources(ctx context.Context, entries []ResourceEntry) er
 		if entry.Payload == nil {
 			entry.Payload = []byte{}
 		}
-		if _, err := statement.ExecContext(ctx, entry.Environment, entry.Site, entry.Kind, entry.LUID, entry.Name, entry.ProjectPath, entry.ProjectLUID, entry.Owner, entry.Payload, entry.Coverage, entry.ObservedAt.UTC().Format(generationTimeLayout)); err != nil {
+		result, err := statement.ExecContext(ctx, entry.Environment, entry.Site, entry.Kind, entry.LUID, entry.Name, entry.ProjectPath, entry.ProjectLUID, entry.Owner, entry.Payload, entry.Coverage, entry.ObservedAt.UTC().Format(generationTimeLayout))
+		if err != nil {
 			return fmt.Errorf("upsert cache resource entry %d: %w", index, err)
+		}
+		if count, err := result.RowsAffected(); err != nil {
+			return err
+		} else if count == 0 {
+			return fmt.Errorf("cache %s inventory superseded by a newer observation", entry.Kind)
 		}
 		touched[[3]string{entry.Environment, entry.Site, entry.Kind}] = struct{}{}
 	}

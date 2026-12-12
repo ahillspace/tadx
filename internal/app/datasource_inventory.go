@@ -54,6 +54,7 @@ func (c *remoteContentCommands) ListDatasources(ctx context.Context, input datas
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 
 	if input.ProjectLUID != "" && (input.All || input.Limit > 1000) {
+		observedAt := c.runtime.now().UTC()
 		request.PageSize = projectSnapshotSize(input.Limit)
 		snapshot, err := connection.datasources.CollectProjectDatasources(ctx, request)
 		if err != nil {
@@ -67,7 +68,6 @@ func (c *remoteContentCommands) ListDatasources(ctx context.Context, input datas
 			return output, err
 		}
 		if input.All {
-			observedAt := c.runtime.now().UTC()
 			entries := make([]cache.ResourceEntry, len(output.Datasources))
 			for i, item := range output.Datasources {
 				entries[i], err = resourceEntry(input.Environment, input.Site, "datasource", item.LUID, item.Name, item.ProjectPath, item.OwnerLUID, "summary", observedAt, item)
