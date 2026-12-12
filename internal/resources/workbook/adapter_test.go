@@ -123,6 +123,44 @@ func TestWorkbookListsRejectMissingProjectWithoutPersonalSpace(t *testing.T) {
 	}
 }
 
+func TestWorkbookListIdentityChecksBeforeProjectFiltering(t *testing.T) {
+	first := tableauworkbook.Workbook{LUID: "wb-1", Name: "Ops", ProjectLUID: "other"}
+	conflict := first
+	conflict.Name = "Changed"
+	const conflictErr = `Tableau workbook list returned conflicting records for LUID "wb-1"`
+	for _, tc := range []struct {
+		name, project string
+		second        tableauworkbook.Workbook
+		wantErr       string
+	}{
+		{"page keeps equivalent rows", "", first, ""},
+		{"page rejects conflicts", "", conflict, conflictErr},
+		{"scan rejects conflicts", "target", conflict, conflictErr},
+		{"scan rejects equivalent rows", "target", first, `Tableau workbook list returned repeated LUID "wb-1"`},
+		{"missing project precedes conflict", "target", tableauworkbook.Workbook{LUID: "wb-1", Name: "Ops"}, `workbook "Ops" with LUID "wb-1" omitted its authoritative project LUID`},
+		{"missing workbook precedes project", "", tableauworkbook.Workbook{Name: "Ops"}, `workbook "Ops" omitted its authoritative LUID`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &inventoryClient{page: tableauworkbook.WorkbookPage{
+				Page:  tableauworkbook.Page{Number: 1, Size: 2, Total: 2},
+				Items: []tableauworkbook.Workbook{first, tc.second},
+			}}
+			paths := &batchedProjectPaths{projectPaths: projectPaths{"other": "Other"}}
+			adapter := resource.NewAdapterWithProjectResolver(c, paths)
+			page, err := adapter.ListWorkbooks(t.Context(), tableauworkbook.ListRequest{PageNumber: 1, PageSize: 2, ProjectLUID: tc.project})
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr || paths.calls != 0 {
+					t.Fatalf("error = %v, want %q before path resolution, calls = %d", err, tc.wantErr, paths.calls)
+				}
+				return
+			}
+			if err != nil || page.Total != 2 || len(page.Items) != 2 {
+				t.Fatalf("page = %#v, error = %v", page, err)
+			}
+		})
+	}
+}
+
 func TestAdapterListsWorkbookPageWithOneProjectHierarchyResolution(t *testing.T) {
 	c := &inventoryClient{page: tableauworkbook.WorkbookPage{
 		Page: tableauworkbook.Page{Number: 1, Size: 25, Total: 2},

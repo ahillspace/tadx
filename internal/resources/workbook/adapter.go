@@ -125,6 +125,12 @@ func (a *Adapter) listWorkbooksPage(ctx context.Context, input tableauworkbook.L
 	if err := validateWorkbookPage(page, input.PageNumber, input.PageSize); err != nil {
 		return Page{}, err
 	}
+	seen := make(map[string]tableauworkbook.Workbook, len(page.Items))
+	for _, item := range page.Items {
+		if err := recordListedWorkbook(seen, item); err != nil {
+			return Page{}, err
+		}
+	}
 	items, err := a.normalizeWorkbookItems(ctx, page.Items)
 	if err != nil {
 		return Page{}, err
@@ -188,11 +194,8 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 		}
 		requestID = page.TableauRequestID
 		for _, item := range page.Items {
-			if err := validateListedWorkbook(item); err != nil {
-				return Page{}, err
-			}
 			_, alreadySeen := seen[item.LUID]
-			if err := recordWorkbookIdentity(seen, item); err != nil {
+			if err := recordListedWorkbook(seen, item); err != nil {
 				return Page{}, err
 			}
 			if alreadySeen {
@@ -228,27 +231,20 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 	return Page{Number: input.PageNumber, Size: input.PageSize, Total: total, Items: items, RequestID: requestID}, nil
 }
 
-func validateListedWorkbook(item tableauworkbook.Workbook) error {
+func recordListedWorkbook(seen map[string]tableauworkbook.Workbook, item tableauworkbook.Workbook) error {
 	if item.LUID == "" {
 		return fmt.Errorf("workbook %q omitted its authoritative LUID", item.Name)
 	}
 	if item.ProjectLUID == "" && !item.PersonalSpace {
 		return fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", item.Name, item.LUID)
 	}
-	return nil
+	return recordWorkbookIdentity(seen, item)
 }
 
 func (a *Adapter) normalizeWorkbookItems(ctx context.Context, rawItems []tableauworkbook.Workbook) ([]Workbook, error) {
 	items := make([]Workbook, len(rawItems))
-	seen := make(map[string]tableauworkbook.Workbook, len(rawItems))
 	projectLUIDs := make([]string, 0, len(rawItems))
 	for _, item := range rawItems {
-		if err := validateListedWorkbook(item); err != nil {
-			return nil, err
-		}
-		if err := recordWorkbookIdentity(seen, item); err != nil {
-			return nil, err
-		}
 		if !item.PersonalSpace {
 			projectLUIDs = append(projectLUIDs, item.ProjectLUID)
 		}
