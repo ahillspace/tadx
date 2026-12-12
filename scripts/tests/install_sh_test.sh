@@ -374,6 +374,68 @@ HOME="$lookup_home" sh "${repository_root}/scripts/install.sh" uninstall --insta
 [ ! -e "$lookup_home/missing" ]
 [ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
 
+# Finish a first install after ls observes absence, before uninstall gets that result.
+TADX_TEST_REAL_LS=$(command -v ls)
+export TADX_TEST_REAL_LS
+export TADX_TEST_INSTALLER="${repository_root}/scripts/install.sh"
+cat > "${fake_bin}/ls" <<'EOF'
+#!/bin/sh
+if "$TADX_TEST_REAL_LS" "$@"; then exit 0; else status=$?; fi
+if [ -f "$HOME/defer-install" ]; then
+    rm "$HOME/defer-install"
+else
+    sh "$TADX_TEST_INSTALLER" --version 1.2.3 --install-dir "$2" >"$HOME/attempt" 2>&1
+fi
+exit "$status"
+EOF
+chmod 0755 "${fake_bin}/ls"
+first_install="$lookup_home/missing/bin"
+if HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >"${test_root}/overlap" 2>&1; then
+    printf '%s\n' 'Uninstall reported success after a concurrent first install.' >&2
+    exit 1
+fi
+grep -Fq 'appeared during uninstall' "${test_root}/overlap"
+[ -x "$first_install/tadx" ]
+grep -Fq '# tadx-installer-path' "$lookup_home/.bashrc"
+grep -Fq '# tadx-installer-completion' "$lookup_home/.bashrc"
+HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >/dev/null
+[ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
+
+# If the first install starts after the second lookup, it must respect the profile lock.
+cp "${test_root}/lookup-before" "$lookup_home/.bashrc"
+touch "$lookup_home/defer-install"
+HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >/dev/null
+rm "${fake_bin}/ls"
+grep -Fq 'Another installer is using this directory' "$lookup_home/attempt"
+[ ! -e "$first_install/tadx" ]
+[ ! -e "$first_install/.tadx-install.lock" ]
+[ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
+HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" --version 1.2.3 --install-dir "$first_install" >/dev/null
+[ -x "$first_install/tadx" ]
+
+# Neither action needs to write beside an unmarked profile when PATH is set
+# and the shell has no completion hook.
+(
+    HOME="${test_root}/read-only-home"
+    SHELL=/bin/sh
+    bin="${test_root}/on-path"
+    PATH="${bin}:$PATH"
+    mkdir "$HOME"
+    printf '%s\n' '# user configuration' > "$HOME/.profile"
+    trap 'chmod 0700 "$HOME"' EXIT
+    chmod 0555 "$HOME"
+    if [ ! -w "$HOME" ]; then
+        sh "$TADX_TEST_INSTALLER" --install-dir "$bin" >"${test_root}/skip-output"
+        grep -Fq 'Completion setup skipped' "${test_root}/skip-output"
+        [ -x "$bin/tadx" ]
+        sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$bin" >/dev/null
+        [ ! -e "$bin/tadx" ]
+        [ "$(cat "$HOME/.profile")" = '# user configuration' ]
+    else
+        printf '%s\n' 'Permission check skipped: this account can write to mode 0555 directories.'
+    fi
+)
+
 # Uninstall with completion disabled must leave even an installer-marked profile byte-for-byte intact.
 no_completion_home="${test_root}/no-completion-home"
 no_completion_install_directory="${no_completion_home}/install space"
@@ -389,6 +451,7 @@ touch -t 200001010000 "$no_completion_profile"
 cp "$no_completion_profile" "${test_root}/no-completion-profile.original"
 no_completion_mtime=$(file_mtime "$no_completion_profile")
 [ ! -e "${no_completion_profile}.tadx-backup" ]
+mkdir "${no_completion_profile}.tadx-install.lock"
 sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$no_completion_install_directory" --no-modify-path --no-completion >/dev/null
 cmp "$no_completion_profile" "${test_root}/no-completion-profile.original"
 [ "$(file_mtime "$no_completion_profile")" = "$no_completion_mtime" ]
@@ -397,6 +460,8 @@ cmp "$no_completion_profile" "${test_root}/no-completion-profile.original"
 [ ! -d "$no_completion_install_directory" ]
 sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$no_completion_install_directory" --no-modify-path --no-completion >/dev/null
 [ ! -d "$no_completion_install_directory" ]
+
+rmdir "${no_completion_profile}.tadx-install.lock"
 
 missing_profile_home="${test_root}/no-completion-missing-home"
 mkdir -p "$missing_profile_home"
@@ -491,7 +556,6 @@ sh "${repository_root}/scripts/install.sh" --version 1.2.3 --install-dir "$lock_
 real_mv=$(command -v mv)
 real_rm=$(command -v rm)
 export TADX_TEST_REAL_MV="$real_mv" TADX_TEST_REAL_RM="$real_rm"
-export TADX_TEST_INSTALLER="${repository_root}/scripts/install.sh"
 cat > "${test_root}/tadx" <<'EOF'
 #!/bin/sh
 if [ "${1:-}" = agent ] && [ "${TADX_TEST_INTERRUPT_SETUP:-0}" = 1 ]; then
