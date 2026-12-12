@@ -104,9 +104,10 @@ type Artifact struct {
 
 // ArtifactResult identifies one materialized metadata-only artifact.
 type ArtifactResult struct {
-	Path        string `json:"path"`
-	LineagePath string `json:"lineage_path"`
-	Fingerprint string `json:"fingerprint"`
+	Path        string   `json:"path"`
+	LineagePath string   `json:"lineage_path"`
+	Fingerprint string   `json:"fingerprint"`
+	Warnings    []string `json:"-"`
 }
 
 // Provenance identifies the source without conflating REST and Metadata IDs.

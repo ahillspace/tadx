@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -457,5 +458,45 @@ func TestPartialFlowLineageThroughCLIAndArtifact(t *testing.T) {
 	}
 	if mutations.Load() != 0 {
 		t.Fatalf("lineage made %d remote mutations", mutations.Load())
+	}
+}
+
+func TestLineagePullReportsRetainedBackup(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires POSIX directory permissions enforced for a non-root user")
+	}
+	server, _ := newGroupOneTableauServer(t)
+	defer server.Close()
+	config := writePhaseOneConfigWithSite(t, server.URL, "team-site")
+	workspace := createNamedWorkspace(t, config, "operations")
+	t.Setenv("PROD_PAT_NAME", "fixture-name")
+	t.Setenv("PROD_PAT_SECRET", "fixture-secret")
+	options := app.Options{ConfigPath: config, HTTPClient: server.Client()}
+	args := []string{"catalog", "lineage", "pull", "--workspace", "operations", "--kind", "flow", "--id", "flow-1"}
+	if out := runGroupOneCLI(t, options, args...); strings.Contains(out, "could not be removed") {
+		t.Fatalf("unexpected cleanup warning on creation: %s", out)
+	}
+	root := filepath.Join(workspace, "artifacts", "lineage", "flow")
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries=%v err=%v", entries, err)
+	}
+	dir := filepath.Join(root, entries[0].Name())
+	previous, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer previous.Close()
+	if err := previous.Chmod(0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer previous.Chmod(0o700)
+	out := runGroupOneCLI(t, options, args...)
+	backups, err := filepath.Glob(filepath.Join(root, ".tadx-*-backup-*"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("backups=%v err=%v", backups, err)
+	}
+	if !strings.Contains(out, "status: pulled") || !strings.Contains(out, filepath.Base(backups[0])) || !strings.Contains(out, "could not be removed") || strings.Contains(out, workspace) {
+		t.Fatalf("committed replacement should report the retained backup without absolute paths: %s", out)
 	}
 }

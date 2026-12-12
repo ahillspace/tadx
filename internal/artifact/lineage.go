@@ -55,6 +55,7 @@ type LineagePullResult struct {
 	Path        string
 	LineagePath string
 	Fingerprint string
+	Warnings    []string
 }
 
 // LineageManager owns metadata-only lineage persistence.
@@ -188,7 +189,8 @@ func (m *LineageManager) Pull(ctx context.Context, input LineagePull) (_ Lineage
 	if err := writeStagedArtifact(staging, files, m.operations); err != nil {
 		return LineagePullResult{}, err
 	}
-	if _, err := replaceDirectory(ctx, staging, target, original, m.operations); err != nil {
+	warnings, err := replaceDirectory(ctx, staging, target, original, m.operations)
+	if err != nil {
 		return LineagePullResult{}, err
 	}
 	relative, err := filepath.Rel(workspace, target)
@@ -196,7 +198,7 @@ func (m *LineageManager) Pull(ctx context.Context, input LineagePull) (_ Lineage
 		return LineagePullResult{}, err
 	}
 	path := filepath.ToSlash(relative)
-	return LineagePullResult{Path: path, LineagePath: filepath.ToSlash(filepath.Join(relative, "lineage.json")), Fingerprint: fingerprintValue}, nil
+	return LineagePullResult{Path: path, LineagePath: filepath.ToSlash(filepath.Join(relative, "lineage.json")), Fingerprint: fingerprintValue, Warnings: warnings}, nil
 }
 
 // isLineageResourceKind reports whether kind is a supported standalone lineage
