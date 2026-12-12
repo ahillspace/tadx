@@ -280,6 +280,7 @@ A preview or discovery result does not authorize a write.
 ## Pulse authoring and portable bundles
 
 Batch preparation resolves Pulse definition destinations from exact definition metadata and the existing artifact preview.
+Pulse pull and preview reject multiple local copies with the same server origin, site LUID, and definition LUID, even with `--overwrite`.
 Execution and explicit `--preview` requests acquire and validate the complete metric bundle, with fresh definition metadata.
 Each nonempty metric inventory page uses one exact-ID batch detail read.
 Pull validates complete membership, unique identities, definition ownership, inventory order, and the 32 MiB portable bundle bound.

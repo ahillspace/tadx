@@ -218,3 +218,50 @@ func previewTree(t *testing.T, root string) map[string]string {
 	}
 	return result
 }
+
+func TestPulseDefinitionPullRequiresUniqueSourceIdentity(t *testing.T) {
+	preview := PullPreview{Workspace: newLineageWorkspace(t), Kind: "pulse-definition", Name: "Example", LUID: "item-1", ServerOrigin: "https://tableau.example.test", SiteLUID: "site-1"}
+	first := filepath.Dir(createPreviewArtifact(t, preview))
+	root := filepath.Dir(first)
+	duplicate := filepath.Join(root, "Backup")
+	if err := os.CopyFS(duplicate, os.DirFS(first)); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewPulseDefinitionManager(nil)
+	input := PulseDefinitionPull{
+		Workspace:     preview.Workspace,
+		Configuration: []byte(`{"metadata":{"id":"item-1","name":"Example"},"specification":{"datasource":{"id":"datasource-1"}},"updated":true}`),
+		Metadata:      PulseDefinitionMetadata{Name: preview.Name, TableauID: preview.LUID, DatasourceLUID: "datasource-1", SourceServerOrigin: preview.ServerOrigin, SourceSiteLUID: preview.SiteLUID, SourceEnvironment: "dev", SourceSite: "test"},
+	}
+	before := previewTree(t, root)
+	for _, overwrite := range []bool{false, true} {
+		input.Overwrite, preview.Overwrite = overwrite, overwrite
+		const conflict = "multiple local Pulse definition artifacts"
+		if _, err := PreviewPull(t.Context(), preview); err == nil || !strings.Contains(err.Error(), conflict) {
+			t.Errorf("preview overwrite=%t error=%v", overwrite, err)
+		}
+		if _, err := manager.Pull(t.Context(), input); err == nil || !strings.Contains(err.Error(), conflict) {
+			t.Errorf("pull overwrite=%t error=%v", overwrite, err)
+		}
+		if !reflect.DeepEqual(before, previewTree(t, root)) {
+			t.Errorf("ambiguous pull changed an artifact with overwrite=%t", overwrite)
+		}
+	}
+
+	input.Overwrite, preview.Overwrite = false, false
+	input.Metadata.SourceSiteLUID, preview.SiteLUID = "site-2", "site-2"
+	other, err := manager.Pull(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan, err := PreviewPull(t.Context(), preview); err != nil || !plan.Exists || plan.Path != other.WorkspaceRelativePath || other.ArtifactPath == first {
+		t.Fatalf("other site preview=%#v error=%v", plan, err)
+	}
+	if err := os.Rename(duplicate, filepath.Join(root, ".hidden")); err != nil {
+		t.Fatal(err)
+	}
+	preview.SiteLUID = "site-1"
+	if plan, err := PreviewPull(t.Context(), preview); err != nil || !plan.Exists || filepath.Base(plan.Path) != filepath.Base(first) {
+		t.Fatalf("hidden copy prevented exact selection: plan=%#v err=%v", plan, err)
+	}
+}

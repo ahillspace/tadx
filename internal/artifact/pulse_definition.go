@@ -332,6 +332,8 @@ func findPulseDefinition(root, origin, site, luid string) (string, *PulseDefinit
 	if err != nil {
 		return "", nil, err
 	}
+	var target string
+	var found *PulseDefinitionMetadata
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || hiddenArtifactEntry(entry.Name()) {
 			continue
@@ -342,10 +344,13 @@ func findPulseDefinition(root, origin, site, luid string) (string, *PulseDefinit
 			return "", nil, err
 		}
 		if metadata.SourceServerOrigin == origin && metadata.SourceSiteLUID == site && metadata.TableauID == luid {
-			return path, &metadata, nil
+			if found != nil {
+				return "", nil, errors.New("multiple local Pulse definition artifacts claim one Tableau source identity")
+			}
+			target, found = path, &metadata
 		}
 	}
-	return "", nil, nil
+	return target, found, nil
 }
 
 func readPulseDefinitionMetadata(path string) (PulseDefinitionMetadata, error) {
