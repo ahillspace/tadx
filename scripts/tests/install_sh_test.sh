@@ -342,6 +342,14 @@ if [ -L "$linked_home/.bashrc" ]; then
     done
     [ "$(cat "$linked_source")" = '# managed configuration' ]
     cmp "$linked_source" "$linked_home/.bashrc.tadx-backup"
+
+    # An existing link chain may point to a profile the installer must create.
+    rm "$linked_source"
+    ln -s "$linked_home/new profile" "$linked_source"
+    HOME="$linked_home" sh "${repository_root}/scripts/install.sh" --install-dir "$install_directory" >/dev/null
+    [ -L "$linked_home/.bashrc" ]
+    [ -L "$linked_source" ]
+    grep -Fq '# tadx-installer-path' "$linked_home/new profile"
 else
     printf '%s\n' 'Profile link check skipped: this shell copies link targets instead of creating native links.'
 fi
@@ -384,6 +392,7 @@ if "$TADX_TEST_REAL_LS" "$@"; then exit 0; else status=$?; fi
 if [ -f "$HOME/defer-install" ]; then
     rm "$HOME/defer-install"
 else
+    if [ -L "$HOME/.zshrc" ]; then export SHELL=/bin/zsh ZDOTDIR="$HOME"; fi
     sh "$TADX_TEST_INSTALLER" --version 1.2.3 --install-dir "$2" >"$HOME/attempt" 2>&1
 fi
 exit "$status"
@@ -402,16 +411,32 @@ HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_in
 [ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
 
 # If the first install starts after the second lookup, it must respect the profile lock.
-cp "${test_root}/lookup-before" "$lookup_home/.bashrc"
-touch "$lookup_home/defer-install"
-HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >/dev/null
+check_profile_contention() {
+    cp "${test_root}/lookup-before" "$lookup_home/.bashrc"
+    rm -f "$lookup_home/attempt"
+    touch "$lookup_home/defer-install"
+    HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >/dev/null
+    if ! grep -Fq 'Another installer is using this directory' "$lookup_home/attempt"; then
+        cat "$lookup_home/attempt" >&2
+        exit 1
+    fi
+    [ ! -e "$first_install/tadx" ]
+    [ ! -e "$first_install/.tadx-install.lock" ]
+    [ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
+    HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" --version 1.2.3 --install-dir "$first_install" >/dev/null
+    [ -x "$first_install/tadx" ]
+    HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >/dev/null
+    [ ! -e "$first_install" ]
+}
+check_profile_contention
+# A different shell can reach that same profile through a relative link.
+(cd "$lookup_home" && ln -s .bashrc .zshrc)
+if [ -L "$lookup_home/.zshrc" ]; then
+    check_profile_contention
+else
+    printf '%s\n' 'Linked profile contention check skipped: this shell copies link targets.'
+fi
 rm "${fake_bin}/ls"
-grep -Fq 'Another installer is using this directory' "$lookup_home/attempt"
-[ ! -e "$first_install/tadx" ]
-[ ! -e "$first_install/.tadx-install.lock" ]
-[ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
-HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" --version 1.2.3 --install-dir "$first_install" >/dev/null
-[ -x "$first_install/tadx" ]
 
 # Neither action needs to write beside an unmarked profile when PATH is set
 # and the shell has no completion hook.

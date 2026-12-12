@@ -121,9 +121,30 @@ profile_path() {
     esac
 }
 
+# Lock and edit the same file, retaining the selected name for backups and messages.
+resolve_profile_target() {
+    # Resolve one hop at a time for systems without readlink -f.
+    link_count=0
+    while [ -L "$profile" ]; do
+        # Install can create a missing target, so bound traversal independently of existence.
+        link_count=$((link_count + 1))
+        [ "$link_count" -le 64 ] || fail "Too many links in shell profile '$profile_name'."
+        # Preserve trailing newlines in the name by stripping only readlink's newline and sentinel.
+        link=$(readlink "$profile" && printf .) || fail "Could not resolve linked shell profile '$profile_name'."
+        link=${link%??}
+        case "$link" in
+            /*) profile=$link ;;
+            *) profile=${profile%/*}/$link ;;
+        esac
+    done
+    if [ "$action" = uninstall ] || [ -e "$profile" ]; then
+        [ -f "$profile" ] || fail "Could not resolve linked shell profile '$profile_name'."
+    fi
+}
+
 prepare_profile() {
-    if [ -f "$profile" ] && [ ! -e "${profile}.tadx-backup" ]; then
-        cp -p "$profile" "${profile}.tadx-backup"
+    if [ -f "$profile" ] && [ ! -e "${profile_name}.tadx-backup" ]; then
+        cp -p "$profile" "${profile_name}.tadx-backup"
     fi
     if [ ! -e "$profile" ]; then
         (umask 077; : > "$profile")
@@ -140,23 +161,10 @@ profile_has_marker() {
 remove_managed_lines() {
     profile_has_marker "$1" || return 0
     prepare_profile
-    # Append follows a symlink, but rename would replace the link itself.
-    profile_target=$profile
-    # Resolve one hop at a time for systems without readlink -f.
-    while [ -L "$profile_target" ]; do
-        # Preserve trailing newlines in the name by stripping only readlink's newline and sentinel.
-        link=$(readlink "$profile_target" && printf .) || fail "Could not resolve linked shell profile '$profile'."
-        link=${link%??}
-        case "$link" in
-            /*) profile_target=$link ;;
-            *) profile_target=${profile_target%/*}/$link ;;
-        esac
-        [ -f "$profile_target" ] || fail "Could not resolve linked shell profile '$profile'."
-    done
-    temporary_profile=$(mktemp "${profile_target}.tadx.XXXXXXXX")
-    cp -p "$profile_target" "$temporary_profile"
-    awk -v marker="$1" 'substr($0, length($0)-length(marker)+1) != marker' "$profile_target" > "$temporary_profile"
-    mv -f "$temporary_profile" "$profile_target"
+    temporary_profile=$(mktemp "${profile}.tadx.XXXXXXXX")
+    cp -p "$profile" "$temporary_profile"
+    awk -v marker="$1" 'substr($0, length($0)-length(marker)+1) != marker' "$profile" > "$temporary_profile"
+    mv -f "$temporary_profile" "$profile"
 }
 
 add_managed_completion() {
@@ -171,7 +179,7 @@ add_managed_completion() {
             printf "if test -x '%s'; '%s' completion fish | source; end %s\n" "$escaped_binary" "$escaped_binary" "$completion_marker" >> "$profile"
             ;;
     esac
-    printf 'Completion is enabled in %s. Open a new shell to load it.\n' "$profile"
+    printf 'Completion is enabled in %s. Open a new shell to load it.\n' "$profile_name"
 }
 
 add_managed_path() {
@@ -274,7 +282,8 @@ lock_profile() {
     edit_path=0
     edit_completion=0
     [ "$modify_path" -eq 1 ] || [ "$completion" -eq 1 ] || return 0
-    profile=$(profile_path)
+    profile_name=$(profile_path)
+    profile=$profile_name
     if [ "$modify_path" -eq 1 ]; then
         if profile_has_marker "$path_marker"; then
             edit_path=1
@@ -295,7 +304,8 @@ lock_profile() {
         fi
     fi
     [ "$edit_path" -eq 1 ] || [ "$edit_completion" -eq 1 ] || return 0
-    if [ "$action" = install ]; then mkdir -p "$(dirname "$profile")"; fi
+    if [ "$action" = install ]; then mkdir -p "$(dirname "$profile_name")"; fi
+    resolve_profile_target
     acquire_lock "${profile}.tadx-install.lock"
 }
 
