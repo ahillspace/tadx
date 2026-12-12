@@ -25,6 +25,9 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, input
 	if err := updateValidate(input); err != nil {
 		return UpdateOutput{}, err
 	}
+	if input.OwnerLUID != nil {
+		input.OwnerLUID = new(strings.TrimSpace(*input.OwnerLUID))
+	}
 	target, err := resolver.ResolveWorkbook(beginProjectResolution(ctx, resolver), input.Selector)
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("workbook.update.resolve", input, "", "Workbook resolution failed.", "Review the exact workbook selector, then retry.", err)
