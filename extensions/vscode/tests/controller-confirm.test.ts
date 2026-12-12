@@ -58,3 +58,63 @@ for (const event of ['no change', 'Activity selection', 'late inspection', 'pane
     assert.deepEqual(errors, []);
   });
 }
+
+for (const [choice, expected] of [
+  ['decline changes', ['preview', 'include changes']],
+  ['cancel pending consent', ['preview', 'include changes']],
+  ['cancel run', ['preview', 'include changes', 'forced preview', 'confirm']],
+  ['run', ['preview', 'include changes', 'forced preview', 'confirm', 'forced delete']],
+  ['clean', ['preview', 'confirm', 'delete']],
+] as const) {
+  test(`delete checks the CLI preview for extra files despite clean inventory: ${choice}`, async t => {
+    const workspace = { name: 'work', default: true, available: true, manifestValid: true };
+    const artifact = 'artifacts/workbook/Book';
+    const dirty = choice !== 'clean';
+    const calls: string[] = [];
+    let include!: () => void;
+    const { controller, command, operationPanel, errors } = controllerHost({
+      client: {
+        workspaces: async () => [workspace],
+        workspaceInventory: async () => ({ workspace, scanComplete: true, moreAvailable: false, warnings: [],
+          artifacts: [{ id: 'book', kind: 'workbook', name: 'Book', state: 'clean', path: artifact }] }),
+        previewDelete: async request => {
+          calls.push(request.force ? 'forced preview' : 'preview');
+          return { plan: { dirty, force: !!request.force } };
+        },
+        deleteArtifact: async request => {
+          calls.push(request.force ? 'forced delete' : 'delete');
+          assert.deepEqual(request, { workspace: workspace.name, artifact, force: dirty });
+          return { status: 'deleted' };
+        },
+      },
+      window: {
+        showWarningMessage(message: string, first: unknown) {
+          if (first !== 'Run') {
+            calls.push('include changes');
+            if (choice === 'cancel pending consent') return new Promise(resolve => { include = () => resolve('Include local changes'); });
+            return choice === 'decline changes' ? undefined : 'Include local changes';
+          }
+          calls.push('confirm');
+          assert.equal(message.includes('Local changes are also removed.'), dirty);
+          assert.deepEqual(JSON.parse(operationPanel.displayed!.details!), { plan: { dirty, force: dirty } });
+          return choice === 'cancel run' ? 'Cancel' : 'Run';
+        },
+      },
+    });
+    t.after(() => controller.dispose());
+    await controller.ready;
+    const deletion = command('delete', controller.getSnapshot().artifacts[0]!.key);
+    if (choice === 'cancel pending consent') {
+      await setImmediate();
+      controller.operations.cancel();
+      await setImmediate();
+      assert.equal(controller.operations.busy, false);
+      include();
+      await setImmediate();
+    }
+    await deletion;
+    assert.deepEqual(calls, expected);
+    assert.deepEqual(errors, []);
+    assert.equal(controller.operations.busy, false);
+  });
+}

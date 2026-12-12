@@ -43,6 +43,10 @@ export class Controller implements vscode.Disposable {
     this.sites = new InventoryTree(this.inventory, 'sites');
     this.workspaces = new InventoryTree(this.inventory, 'workspaces');
     this.operations = new Operations(this.client, {
+      includeLocalChanges: async () => {
+        const answer = await vscode.window.showWarningMessage('This artifact contains local changes.', { modal: true, detail: 'Deleting it also removes those local changes. A deletion preview follows.' }, 'Include local changes');
+        return answer === 'Include local changes';
+      },
       confirm: async (title, preview) => {
         const result = await vscode.window.showWarningMessage(`${title}\n${preview.summary}\nReview the preview in the editor, then select Run.`, 'Run', 'Cancel');
         if (result !== 'Run' || this.disposed) return false;
@@ -401,13 +405,7 @@ export class Controller implements vscode.Disposable {
       const ran = await this.operations.move({ workspace: selection.workspace.name, destination: destination.name, artifact: selection.artifact.path });
       if (ran) await Promise.all([this.inventory.loadWorkspace(selection.workspace.name, true), this.inventory.loadWorkspace(destination.name, true)]);
     } else {
-      let force = false;
-      if (selection.artifact.state === 'dirty') {
-        const answer = await vscode.window.showWarningMessage('This artifact contains local changes.', { modal: true, detail: 'Deleting it also removes those local changes. A deletion preview follows.' }, 'Include local changes');
-        if (answer !== 'Include local changes') return;
-        force = true;
-      }
-      const ran = await this.operations.delete({ workspace: selection.workspace.name, artifact: selection.artifact.path, force });
+      const ran = await this.operations.delete({ workspace: selection.workspace.name, artifact: selection.artifact.path }, selection.artifact.state === 'dirty');
       if (ran) await this.inventory.loadWorkspace(selection.workspace.name, true);
     }
   }

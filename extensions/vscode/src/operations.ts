@@ -14,6 +14,7 @@ export interface ActivityEntry {
   result?: OperationResult;
 }
 export interface OperationUI {
+  includeLocalChanges?(): Promise<boolean>;
   confirm(title: string, preview: PanelOperation): Promise<boolean>;
   display(operation: PanelOperation): void;
   afterDownloadAttempt?(workspace: string): Promise<void>;
@@ -133,24 +134,36 @@ export class Operations {
   private async confirm(title: string, summary: string, preview: OperationResult, signal: AbortSignal): Promise<boolean> {
     const operation: PanelOperation = { title: `${title} preview`, state: 'preview', summary, details: JSON.stringify(preview, null, 2) };
     this.ui.display(operation);
-    if (signal.aborted) return false;
+    return this.awaitChoice(signal, () => this.ui.confirm(title, operation));
+  }
+  private async awaitChoice(signal: AbortSignal, choose?: () => Promise<boolean>): Promise<boolean> {
+    if (!choose || signal.aborted) return false;
     let onAbort!: () => void;
     const canceled = new Promise<boolean>(resolve => { onAbort = () => resolve(false); signal.addEventListener('abort', onAbort, { once: true }); });
-    try { return await Promise.race([this.ui.confirm(title, operation), canceled]) && !signal.aborted; }
+    try { return await Promise.race([choose(), canceled]) && !signal.aborted; }
     finally { signal.removeEventListener('abort', onAbort); }
   }
   move(request: MoveRequest): Promise<boolean> {
     request = { ...request };
-    return this.perform('Move local artifact', `${request.artifact}\n${request.workspace} → ${request.destination}`,
+    return this.perform('Move local artifact', () => `${request.artifact}\n${request.workspace} → ${request.destination}`,
       signal => this.client.previewMove(request, signal), signal => this.client.move(request, signal));
   }
-  delete(request: DeleteRequest): Promise<boolean> {
-    request = { ...request };
-    return this.perform('Delete local artifact', `${request.workspace} / ${request.artifact}\nThis removes the managed artifact files.${request.force ? '\nLocal changes are also removed.' : ''}`,
-      signal => this.client.previewDelete(request, signal), signal => this.client.deleteArtifact(request, signal));
+  delete(target: Omit<DeleteRequest, 'force'>, dirty = false): Promise<boolean> {
+    let request = { ...target, force: false };
+    const summary = () => `${request.workspace} / ${request.artifact}\nThis removes the managed artifact files.${request.force ? '\nLocal changes are also removed.' : ''}`;
+    return this.perform('Delete local artifact', summary, async signal => {
+      if (!dirty) {
+        // The delete plan also checks for extra files outside the managed payload.
+        const preview = await this.client.previewDelete(request, signal);
+        if (!object(preview.plan) || preview.plan.dirty !== true) return preview;
+      }
+      if (!await this.awaitChoice(signal, this.ui.includeLocalChanges)) return;
+      request = { ...request, force: true };
+      return this.client.previewDelete(request, signal);
+    }, signal => this.client.deleteArtifact(request, signal));
   }
 
-  private async perform(title: string, summary: string, preview: (signal: AbortSignal) => Promise<OperationResult>, run: (signal: AbortSignal) => Promise<OperationResult>): Promise<boolean> {
+  private async perform(title: string, summary: () => string, preview: (signal: AbortSignal) => Promise<OperationResult | undefined>, run: (signal: AbortSignal) => Promise<OperationResult>): Promise<boolean> {
     if (this.busy) throw new Error('Finish or cancel the current action before starting another.');
     this.busy = true;
     this.controller = new AbortController();
@@ -158,12 +171,12 @@ export class Operations {
     let executing = false;
     try {
       const plan = await preview(this.controller.signal);
-      if (this.controller.signal.aborted) return false;
+      if (!plan || this.controller.signal.aborted) return false;
       const signal = this.controller.signal;
-      if (!await this.confirm(title, summary, plan, signal)) return false;
+      if (!await this.confirm(title, summary(), plan, signal)) return false;
       executing = true;
       const result = await run(this.controller.signal);
-      this.record(title, summary, result);
+      this.record(title, summary(), result);
       return true;
     } catch (error) {
       const result = error instanceof TadxError ? error.document : undefined;
@@ -172,7 +185,7 @@ export class Operations {
       const recovery = state === 'unknown' && !findOperationId(result)
         ? '\nThe outcome is unknown. Run Reload Inventory and check the artifact path in each listed workspace before retrying.'
         : '';
-      this.record(executing ? title : `${title} preview`, summary, result, { state, message: message + recovery });
+      this.record(executing ? title : `${title} preview`, summary(), result, { state, message: message + recovery });
       throw error;
     } finally {
       this.busy = false;
