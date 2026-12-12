@@ -29,17 +29,11 @@ import (
 	"github.com/ahillspace/tadx/internal/readsource"
 	resourceadmin "github.com/ahillspace/tadx/internal/resources/admin"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
-	resourceflow "github.com/ahillspace/tadx/internal/resources/flow"
-	resourceproject "github.com/ahillspace/tadx/internal/resources/project"
 	resourcesearch "github.com/ahillspace/tadx/internal/resources/search"
-	resourceworkbook "github.com/ahillspace/tadx/internal/resources/workbook"
 	tableauadmin "github.com/ahillspace/tadx/internal/tableau/admin"
 	tableaudatasource "github.com/ahillspace/tadx/internal/tableau/datasource"
-	tableauflow "github.com/ahillspace/tadx/internal/tableau/flow"
-	tableauproject "github.com/ahillspace/tadx/internal/tableau/project"
 	tableaupulse "github.com/ahillspace/tadx/internal/tableau/pulse"
 	tableausearch "github.com/ahillspace/tadx/internal/tableau/search"
-	tableauworkbook "github.com/ahillspace/tadx/internal/tableau/workbook"
 )
 
 // searchCommands composes the live-first global search action.
@@ -738,10 +732,6 @@ func completeListSearchPage(items []resourcesearch.Item, total int, nextCursor s
 type liveSearchLister struct {
 	environment, site    string
 	terms                string
-	workbooks            workbookops.ListReader
-	datasources          datasourceops.ListReader
-	flows                flowops.ListReader
-	projects             projectops.Reader
 	users                userops.ListReader
 	groups               groupops.ListReader
 	pulse                *tableaupulse.Client
@@ -758,10 +748,6 @@ type definitionSearchPage struct {
 }
 
 func newLiveSearchLister(connection authenticatedTableau, checks ...func(string) error) (*liveSearchLister, error) {
-	projectClient := tableauproject.NewClient(connection.transport, connection.session, connection.environment.URL)
-	projects := resourceproject.NewAdapter(projectClient)
-	datasourceClient := tableaudatasource.NewClient(connection.transport, connection.session, connection.environment.URL)
-	flowClient := tableauflow.NewClient(connection.transport, connection.session, connection.environment.URL)
 	adminClient := tableauadmin.NewClient(connection.transport, connection.session, connection.environment.URL)
 	pulseClient, err := tableaupulse.NewClient(connection.transport, connection.session, connection.environment.URL)
 	if err != nil {
@@ -770,10 +756,6 @@ func newLiveSearchLister(connection authenticatedTableau, checks ...func(string)
 	return &liveSearchLister{
 		environment:     connection.environment.Alias,
 		site:            connection.environment.SiteContentURL,
-		workbooks:       workbookListReader{adapter: resourceworkbook.NewAdapterWithProjectResolver(tableauworkbook.NewClient(connection.transport, connection.session, connection.environment.URL), projects)},
-		datasources:     datasourceListReader{adapter: resourcedatasource.NewAdapterWithProjectResolver(datasourceClient, projects), projects: resourceproject.NewDiscoveryPaths(projects)},
-		flows:           flowListReader{adapter: resourceflow.NewAdapter(flowClient, projects)},
-		projects:        projectListReader{adapter: projects},
 		users:           adminUserAdapter{Adapter: resourceadmin.NewAdapter(adminClient, checks...)},
 		groups:          adminGroupAdapter{Adapter: resourceadmin.NewAdapter(adminClient, checks...)},
 		pulse:           pulseClient,
@@ -790,34 +772,6 @@ func (s *liveSearchLister) List(ctx context.Context, resourceType, cursor string
 		s.definitionSearchPage = nil
 	}
 	switch resourceType {
-	case "workbook":
-		out, err := workbookops.List(ctx, s.workbooks, workbookops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit})
-		items := make([]resourcesearch.Item, len(out.Workbooks))
-		for i, item := range out.Workbooks {
-			items[i] = resourcesearch.Item{LUID: item.LUID, Type: resourceType, Name: item.Name, ProjectPath: item.ProjectPath, Owner: item.OwnerLUID, ModifiedAt: item.UpdatedAt}
-		}
-		return resourcesearch.Page{Items: items, NextCursor: out.Page.NextCursor, MoreAvailable: out.Page.MoreAvailable, Total: out.Page.Total}, err
-	case "datasource":
-		out, err := datasourceops.List(ctx, s.datasources, datasourceops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit})
-		items := make([]resourcesearch.Item, len(out.Datasources))
-		for i, item := range out.Datasources {
-			items[i] = resourcesearch.Item{LUID: item.LUID, Type: resourceType, Name: item.Name, Owner: item.OwnerLUID, ModifiedAt: item.UpdatedAt}
-		}
-		return resourcesearch.Page{Items: items, NextCursor: out.Page.NextCursor, MoreAvailable: out.Page.MoreAvailable, Total: out.Page.Total}, err
-	case "flow":
-		out, err := flowops.List(ctx, s.flows, flowops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit})
-		items := make([]resourcesearch.Item, len(out.Flows))
-		for i, item := range out.Flows {
-			items[i] = resourcesearch.Item{LUID: item.LUID, Type: resourceType, Name: item.Name, Owner: item.OwnerLUID, ModifiedAt: item.UpdatedAt}
-		}
-		return resourcesearch.Page{Items: items, NextCursor: out.Page.NextCursor, MoreAvailable: out.Page.MoreAvailable, Total: out.Page.Total}, err
-	case "project":
-		out, err := projectops.NewList(s.projects).Execute(ctx, projectops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit})
-		items := make([]resourcesearch.Item, len(out.Projects))
-		for i, item := range out.Projects {
-			items[i] = resourcesearch.Item{LUID: item.LUID, Type: resourceType, Name: item.Name, Owner: item.OwnerLUID, ModifiedAt: item.UpdatedAt}
-		}
-		return resourcesearch.Page{Items: items, NextCursor: out.Page.NextCursor, MoreAvailable: out.Page.MoreAvailable, Total: out.Page.Total}, err
 	case "user":
 		input := userops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit}
 		if err := userops.ValidateListInput(&input); err != nil {
