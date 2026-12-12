@@ -14,6 +14,7 @@ import (
 	"time"
 
 	jobactions "github.com/ahillspace/tadx/actions/job"
+	workbookops "github.com/ahillspace/tadx/actions/workbook"
 	"github.com/ahillspace/tadx/internal/jobmonitor"
 	"github.com/ahillspace/tadx/internal/operationrun"
 )
@@ -282,5 +283,62 @@ func checkMixedWorkbookRecovery(t *testing.T, returned *jobmonitor.ReturnedDesti
 		if item := result.Operation.Items[0]; item.Verification != tc.want {
 			t.Fatalf("recheck %s, want %s, got %+v", tc.response, tc.want, item)
 		}
+	}
+}
+
+func TestWorkbookPublishIncompleteDestination(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "Sales.twb")
+	if err := os.WriteFile(file, []byte("<workbook/>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ label, response, name, project string }{
+		{"missing project", `<workbook id="created" name="Sales"/>`, "Sales", ""},
+		{"missing name", `<workbook id="created"><project id="project-1"/></workbook>`, "", "project-1"},
+		{"missing both", `<workbook id="created"/>`, "", ""},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			var fixture publicationStatusFixture
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/validateWorkbook"):
+					_, _ = io.WriteString(w, `{"errors":[],"warnings":[]}`)
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/workbooks"):
+					fixture.publishes.Add(1)
+					w.WriteHeader(http.StatusCreated)
+					_, _ = fmt.Fprintf(w, "<tsResponse>%s</tsResponse>", tc.response)
+				default:
+					fixture.handle(w, r)
+				}
+			}))
+			defer server.Close()
+			runtime, _ := datasourceLifecycleRuntime(t, server)
+			opts := withSiteMutationConsent(t, Options{ConfigPath: runtime.configPath, HTTPClient: server.Client(), JobDirectory: runtime.jobDirectory}, true)
+			args := []string{"content", "workbook", "publish", "--file", file, "--environment", "production", "--project-id", "project-1", "--json", "--full"}
+			var out strings.Builder
+			if exit := Run(t.Context(), args, &out, opts); exit != 1 || fixture.publishes.Load() != 1 {
+				t.Fatalf("exit=%d posts=%d output=%s", exit, fixture.publishes.Load(), out.String())
+			}
+			var got struct {
+				Error struct {
+					ID, Phase, Outcome string
+					Retryable          *bool
+				}
+				Output workbookops.PublishOutput
+			}
+			if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+				t.Fatal(err)
+			}
+			result := got.Output.Result
+			if got.Error.ID != "workbook.publish.destination_unavailable" || got.Error.Phase != "verification" || got.Error.Outcome != "confirmed" || got.Error.Retryable == nil || *got.Error.Retryable {
+				t.Errorf("unexpected publish response: %s", out.String())
+			}
+			if result == nil || result.Status != "succeeded" || result.Verification != "destination_unavailable" || result.WorkbookLUID != "created" || result.WorkbookName != tc.name || result.ProjectLUID != tc.project {
+				t.Fatalf("result = %+v", result)
+			}
+			receipt, err := (jobmonitor.Store{Directory: runtime.jobDirectory}).ReadPath(result.ReceiptPath)
+			if err != nil || receipt.Verification != "destination_unavailable" || receipt.Observation.ResourceID != "created" || receipt.Returned == nil || receipt.Returned.Name != tc.name || receipt.Returned.ProjectID != tc.project {
+				t.Fatalf("receipt=%+v err=%v", receipt, err)
+			}
+		})
 	}
 }

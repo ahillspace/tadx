@@ -64,7 +64,7 @@ func (p *publication) record(ctx context.Context, result publicationResult) (str
 	r.Observation.Status, r.Observation.ResourceID = result.status, result.resourceID
 	r.Observation.RequestID = result.requestID
 	r.Verification = result.verification
-	if result.verification == "destination_mismatch" {
+	if result.verification == "destination_mismatch" || result.verification == "destination_unavailable" {
 		r.Returned = &jobmonitor.ReturnedDestination{Name: result.name, ProjectID: result.projectID}
 	}
 	confirmSynchronousFlow(&r)

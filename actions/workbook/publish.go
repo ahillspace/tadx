@@ -283,12 +283,25 @@ func (a *Publisher) Complete(output PublishOutput) (PublishOutput, error) {
 		return output, nil
 	}
 	result, plan := output.Result, output.Plan
-	if result.WorkbookName != plan.WorkbookName || result.ProjectLUID != plan.Target.ProjectLUID {
+	var summary string
+	switch {
+	case (result.WorkbookName != "" && result.WorkbookName != plan.WorkbookName) ||
+		(result.ProjectLUID != "" && result.ProjectLUID != plan.Target.ProjectLUID):
 		result.Verification = "destination_mismatch"
-		return output, &errs.Error{ID: "workbook.publish.destination_mismatch", Kind: errs.KindOperation, Operation: "workbook.publish", Resource: result.WorkbookLUID, Environment: plan.Target.Environment, Site: plan.Target.Site, Summary: "Workbook publication succeeded, but its returned destination differs from the requested target.", Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed, Retryable: new(false), CorrectiveAction: "Inspect the returned exact identity before any further write. Do not repeat publication."}
+		summary = "Workbook publication succeeded, but its returned destination differs from the requested target."
+	case result.WorkbookName == "" || result.ProjectLUID == "":
+		result.Verification = "destination_unavailable"
+		summary = "Workbook publication succeeded, but Tableau omitted the workbook name or project ID needed to verify its destination."
+	default:
+		result.Verification = "confirmed"
+		return output, nil
 	}
-	result.Verification = "confirmed"
-	return output, nil
+	return output, &errs.Error{
+		ID: "workbook.publish." + result.Verification, Kind: errs.KindOperation, Operation: "workbook.publish",
+		Resource: result.WorkbookLUID, Environment: plan.Target.Environment, Site: plan.Target.Site,
+		Summary: summary, Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed, Retryable: new(false),
+		CorrectiveAction: "Inspect the returned exact identity before any further write. Do not repeat publication.",
+	}
 }
 
 func publishUsage(field, message string) error {
