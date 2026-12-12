@@ -129,13 +129,10 @@ func newFlowPublish(deps Dependencies) *cobra.Command {
 			return clierr.Usage("flow.publish", err)
 		}
 		input.ArtifactPath = artifacts[0]
-		if input.Environment != "" && (projectLUID == "") == (projectPath == "") {
-			return clierr.Usage("flow.publish", errors.New("an explicit --environment requires exactly one of --project-id or --project"))
-		}
-		if input.Environment == "" && projectLUID != "" && projectPath != "" {
-			return clierr.Usage("flow.publish", errors.New("use at most one of --project-id or --project"))
-		}
 		input.SetProjectSelector(projectLUID, projectPath)
+		if err := flowops.ValidatePublishInput(input); err != nil {
+			return err
+		}
 		prepared, err = prepareFlowPublications(command, deps, input, artifacts)
 		return err
 	}, RunE: func(command *cobra.Command, _ []string) error {
