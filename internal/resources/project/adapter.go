@@ -302,6 +302,9 @@ func (a *Adapter) NormalizeMutationProject(ctx context.Context, item tableauproj
 	if item.LUID == "" || strings.TrimSpace(item.Name) == "" {
 		return Project{}, errors.New("project mutation returned an incomplete authoritative identity")
 	}
+	if item.MissingParent() {
+		return Project{}, fmt.Errorf("nested project %q omitted its parent identity", item.LUID)
+	}
 	path := item.Name
 	if item.ParentLUID != "" {
 		parentPath, err := a.ResolveProjectPath(ctx, item.ParentLUID)
@@ -408,6 +411,9 @@ func (i *pathIndex) path(luid string, visiting map[string]bool) (string, error) 
 	}
 	if visiting[luid] {
 		return "", fmt.Errorf("project hierarchy contains a cycle at %q", luid)
+	}
+	if item.MissingParent() {
+		return "", fmt.Errorf("nested project %q omitted its parent identity", luid)
 	}
 	visiting[luid] = true
 	path := item.Name

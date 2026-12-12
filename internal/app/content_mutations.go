@@ -24,7 +24,7 @@ const literalSlashProjectPathUnavailable = "project name contains a literal slas
 
 func normalizeProjectMutation(ctx context.Context, projects *resourceproject.Adapter, resolved map[string]resourceproject.Project, item tableauproject.Project) resourceproject.Project {
 	result := resourceproject.Project{LUID: item.LUID, Name: item.Name, ParentLUID: item.ParentLUID, Description: item.Description, ContentPermissions: item.ContentPermissions, ControllingPermissionsProjectID: item.ControllingPermissionsProjectID}
-	if item.Name == "" {
+	if item.Name == "" || item.MissingParent() {
 		return result
 	}
 	if strings.Contains(item.Name, "/") {

@@ -117,3 +117,70 @@ func TestProjectMutationFailureReceiptThroughCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectNestedWithoutParentThroughCLI(t *testing.T) {
+	for _, tc := range []struct {
+		operation string
+		args      []string
+		name      string
+	}{
+		{"create", []string{"--name", "New"}, "New"},
+		{"move", []string{"--project-id", "child", "--top-level"}, "Child"},
+		{"update", []string{"--project-id", "child", "--new-name", "New"}, "New"},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			id := "child"
+			if tc.operation == "create" {
+				id = "created"
+			}
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if diagnosticSignIn(w, r) {
+					return
+				}
+				switch r.Method {
+				case http.MethodGet:
+					fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="2"/><projects><project id="parent" name="Parent"/><project id="child" name="Child" parentProjectId="parent" topLevelProject="false"/></projects></tsResponse>`, r.URL.Query().Get("pageSize"))
+				case http.MethodPost, http.MethodPut:
+					if r.Method == http.MethodPost {
+						w.WriteHeader(http.StatusCreated)
+					}
+					fmt.Fprintf(w, `<tsResponse><project id="%s" name="%s" topLevelProject="false"/></tsResponse>`, id, tc.name)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			args := append([]string{"content", "project", tc.operation, "--environment", "test", "--json", "--full"}, tc.args...)
+			var output strings.Builder
+			code := app.Run(t.Context(), args, &output, diagnosticOptions(t, server))
+			var envelope struct {
+				Output struct {
+					Result struct {
+						Status  string
+						Project struct{ LUID, Name, Path string }
+					}
+					Help []string
+				}
+				Error errs.Payload
+			}
+			var target any = &envelope
+			if code == 0 {
+				target = &envelope.Output
+			}
+			if err := json.Unmarshal([]byte(output.String()), target); err != nil {
+				t.Fatal(err)
+			}
+			result := envelope.Output.Result
+			if result.Project.LUID != id || result.Project.Name != tc.name || result.Project.Path != "" {
+				t.Errorf("incorrect project receipt: %s", output.String())
+			}
+			if tc.operation == "update" {
+				if code != 0 || result.Status != "succeeded" || !strings.Contains(strings.Join(envelope.Output.Help, " "), "canonical hierarchy path") {
+					t.Errorf("expected rename with path warning: %s", output.String())
+				}
+			} else if code == 0 || result.Status != "partial" || envelope.Error.Phase != "verification" || envelope.Error.Outcome != "confirmed" {
+				t.Errorf("expected unverified location: %s", output.String())
+			}
+		})
+	}
+}

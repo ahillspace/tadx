@@ -100,3 +100,16 @@ func BenchmarkProjectHierarchy(b *testing.B) {
 		})
 	}
 }
+
+func TestProjectHierarchyMissingParent(t *testing.T) {
+	item := tableauproject.Project{LUID: "p", Name: "Ops", TopLevel: new(false)}
+	adapter := project.NewAdapter(&projectClient{pages: map[int]tableauproject.Page{
+		1: {Number: 1, Size: 1, Total: 1, Items: []tableauproject.Project{item}},
+	}})
+	if got, err := adapter.ResolveProject(t.Context(), identity.Selector{ProjectPath: "Ops"}); err == nil || got.Path != "" {
+		t.Errorf("resolved nested project as root: %+v err=%v", got, err)
+	}
+	if got, err := adapter.NormalizeMutationProject(t.Context(), item); err == nil || got.Path != "" {
+		t.Errorf("normalized nested project as root: %+v err=%v", got, err)
+	}
+}

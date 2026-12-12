@@ -130,7 +130,7 @@ func (c *Client) Create(ctx context.Context, input CreateRequest) (MutationResul
 		return result, err
 	}
 	result.Status, result.Project = "partial", project
-	if project.Name != input.Name || project.ParentLUID != input.ParentLUID {
+	if project.Name != input.Name || project.ParentLUID != input.ParentLUID || project.MissingParent() {
 		return result, tableau.NewProtocolError(createOperation, response, errors.New("project create response changed the requested name or parent identity"), false)
 	}
 	if input.Description != "" && project.Description != input.Description {
@@ -204,7 +204,7 @@ func (c *Client) Update(ctx context.Context, input UpdateRequest) (MutationResul
 	if input.ContentPermissions != nil && project.ContentPermissions != *input.ContentPermissions {
 		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested content permissions"), false)
 	}
-	if input.ParentLUID != nil && project.ParentLUID != *input.ParentLUID {
+	if input.ParentLUID != nil && (project.ParentLUID != *input.ParentLUID || project.MissingParent()) {
 		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested parent identity"), false)
 	}
 	result.Status = "succeeded"
