@@ -682,7 +682,6 @@ func (w artifactWriter) WriteBundle(ctx context.Context, workbook workbookops.Pu
 		return workbookops.PullArtifactResult{}, pullErr
 	}
 	dependencies := make([]workbookops.DependencyArtifactResult, len(result.Datasources))
-	pathByLUID := make(map[string]string, len(result.Datasources))
 	for index, item := range result.Datasources {
 		source := datasources[index]
 		canonicalPath, err := artifactWorkspaceRelativePath(source.Workspace, item.CanonicalPath, "datasource", "canonical path")
@@ -690,12 +689,6 @@ func (w artifactWriter) WriteBundle(ctx context.Context, workbook workbookops.Pu
 			return workbookops.PullArtifactResult{}, err
 		}
 		dependencies[index] = workbookops.DependencyArtifactResult{LUID: source.TableauID, Name: source.Name, Path: item.WorkspaceRelativePath, CanonicalPath: canonicalPath, BaselineFingerprint: item.BaselineFingerprint, Warnings: item.Warnings}
-		pathByLUID[source.TableauID] = item.WorkspaceRelativePath
-	}
-	outputReferences := make([]workbookops.PublishedDatasourceRef, len(workbook.PublishedDatasources))
-	for index, item := range workbook.PublishedDatasources {
-		item.LocalArtifactPath = pathByLUID[item.LUID]
-		outputReferences[index] = item
 	}
 	path, err := artifactWorkspaceRelativePath(workbook.Workspace, result.Workbook.ArtifactPath, "workbook", "path")
 	if err != nil {
@@ -712,7 +705,7 @@ func (w artifactWriter) WriteBundle(ctx context.Context, workbook workbookops.Pu
 			return workbookops.PullArtifactResult{}, err
 		}
 	}
-	return workbookops.PullArtifactResult{Path: path, CanonicalPath: canonicalPath, LineagePath: lineagePath, LineageStatus: result.Workbook.LineageStatus, BaselineFingerprint: result.Workbook.BaselineFingerprint, Portability: workbook.Portability, PublishedDatasources: outputReferences, DependenciesAcquired: true, Dependencies: dependencies, Warnings: result.Workbook.Warnings}, pullErr
+	return workbookops.PullArtifactResult{Path: path, CanonicalPath: canonicalPath, LineagePath: lineagePath, LineageStatus: result.Workbook.LineageStatus, BaselineFingerprint: result.Workbook.BaselineFingerprint, Dependencies: dependencies, Warnings: result.Workbook.Warnings}, pullErr
 }
 
 func workbookLineageDocument(input workbookops.LineageCapture) artifact.LineageDocument {
