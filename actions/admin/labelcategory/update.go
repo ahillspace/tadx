@@ -106,7 +106,7 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 	}
 	saved, err := writer.UpdateLabelCategory(ctx, in.Name, desired)
 	if err != nil {
-		out.Result = &WriteResult{Status: "unknown", Item: saved}
+		out.Result = &WriteResult{Item: saved}
 		if acknowledged, ok := errors.AsType[interface {
 			error
 			WriteAcknowledged() bool
@@ -115,7 +115,12 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 			out.Result.Completed = []string{"definition_write"}
 			return out, updateFail(in, "verification", errs.OutcomeConfirmed, err)
 		}
-		return out, updateFail(in, "submission", errs.OutcomeUnknown, err)
+		failure := errs.MutationFailure(*updateFail(in, "submission", errs.OutcomeUnknown, err), "")
+		if failure.Outcome == errs.OutcomeNotApplied {
+			failure.CorrectiveAction = "Review the Tableau rejection and correct its cause before retrying the label definition change."
+		}
+		out.Result.Status = string(failure.Outcome)
+		return out, failure
 	}
 	out.Result = &WriteResult{Status: "verification_pending", Item: saved, Completed: []string{"definition_write"}}
 	verified, err := reader.GetLabelCategory(ctx, desired.Name)
