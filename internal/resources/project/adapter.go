@@ -173,12 +173,7 @@ func (a *Adapter) resolveProject(ctx context.Context, selector identity.Selector
 	if err != nil {
 		return Project{}, err
 	}
-	if selector.LUID != "" {
-		item, exists := index.byID[string(selector.LUID)]
-		if !exists {
-			_, err := identity.Resolve(selector, nil)
-			return Project{}, err
-		}
+	if item, exists := index.byID[string(selector.LUID)]; exists {
 		path, err := index.resolvePath(item.LUID)
 		if err != nil {
 			return Project{}, err
@@ -186,6 +181,13 @@ func (a *Adapter) resolveProject(ctx context.Context, selector identity.Selector
 		project := normalize(item, path)
 		project.RequestID = index.requestID
 		return project, nil
+	}
+	if err := index.requireComplete(); err != nil {
+		return Project{}, err
+	}
+	if selector.LUID != "" {
+		_, err := identity.Resolve(selector, nil)
+		return Project{}, err
 	}
 	// Validate paths in LUID order so the first hierarchy error is deterministic.
 	candidates := make([]identity.Candidate, 0, len(index.byID))
@@ -270,6 +272,9 @@ func (a *Adapter) FindProjectCollisions(ctx context.Context, name, parentLUID st
 	if err != nil {
 		return nil, err
 	}
+	if err := index.requireComplete(); err != nil {
+		return nil, err
+	}
 	var ids []string
 	for id, item := range index.byID {
 		if item.ParentLUID == parentLUID && identity.CollisionNameKey(item.Name) == nameKey {
@@ -335,7 +340,7 @@ func (a *Adapter) loadHierarchy(ctx context.Context) (*pathIndex, error) {
 			}
 		}
 		if pageNumber*page.Size >= page.Total {
-			return &pathIndex{byID: byLUID, paths: make(map[string]string), requestID: page.TableauRequestID}, nil
+			return &pathIndex{byID: byLUID, total: expectedTotal, paths: make(map[string]string), requestID: page.TableauRequestID}, nil
 		}
 	}
 	return nil, errors.New("project hierarchy exceeded the 1000-page resolution bound")
@@ -371,7 +376,17 @@ type pathIndex struct {
 	requestID string
 	mu        sync.Mutex
 	byID      map[string]tableauproject.Project
+	total     int
 	paths     map[string]string
+}
+
+// Agreeing duplicates establish a known LUID, but can hide another project
+// when checking for a unique path, a missing ID or an available sibling name.
+func (i *pathIndex) requireComplete() error {
+	if len(i.byID) != i.total {
+		return fmt.Errorf("project hierarchy is incomplete: received %d distinct projects, expected %d", len(i.byID), i.total)
+	}
+	return nil
 }
 
 func (i *pathIndex) resolvePath(luid string) (string, error) {
