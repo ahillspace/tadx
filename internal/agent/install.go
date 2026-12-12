@@ -632,10 +632,19 @@ func readBundle(name string) (map[string][]byte, error) {
 }
 
 func bundleFingerprint(files map[string][]byte) string {
-	var records []string
+	records := make([]string, 0, len(files))
 	for name, data := range files {
-		records = append(records, fmt.Sprintf("%s\x00%x", name, sha256.Sum256(data)))
+		sum := sha256.Sum256(data)
+		records = append(records, fingerprintRecord(name, sum[:]))
 	}
+	return fingerprintRecords(records)
+}
+
+func fingerprintRecord(name string, sum []byte) string {
+	return fmt.Sprintf("%s\x00%x", name, sum)
+}
+
+func fingerprintRecords(records []string) string {
 	// Sort the records independently of embedded or filesystem iteration order.
 	sort.Strings(records)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(records, "\n"))))
@@ -650,7 +659,9 @@ func fingerprint(root *os.Root, directory string) (string, error) {
 		return "", errors.New("skill destination is not a readable real directory")
 	}
 	source := root.FS()
-	files := make(map[string][]byte)
+	var records []string
+	buffer := make([]byte, 16<<10)
+	digest := sha256.New()
 	var total int64
 	entries := 0
 	err = fs.WalkDir(source, directory, func(location string, entry fs.DirEntry, walkErr error) error {
@@ -672,26 +683,28 @@ func fingerprint(root *os.Root, directory string) (string, error) {
 			return errors.New("installed skills must contain regular files")
 		}
 		total += info.Size()
-		if len(files) >= 2048 || total > 16<<20 {
+		if total > 16<<20 {
 			return errors.New("installed skill exceeds inspection bounds")
 		}
 		file, err := root.Open(location)
 		if err != nil {
 			return errors.New("cannot open an installed skill file")
 		}
-		data, readErr := io.ReadAll(io.LimitReader(file, info.Size()+1))
+		digest.Reset()
+		n, readErr := io.CopyBuffer(digest, io.LimitReader(file, info.Size()+1), buffer)
 		closeErr := file.Close()
 		if readErr != nil || closeErr != nil {
 			return errors.New("cannot read an installed skill file")
 		}
-		if int64(len(data)) != info.Size() {
+		if n != info.Size() {
 			return errors.New("installed skill changed during inspection")
 		}
-		files[strings.TrimPrefix(location, directory+"/")] = data
+		name := strings.TrimPrefix(location, directory+"/")
+		records = append(records, fingerprintRecord(name, digest.Sum(buffer[:0])))
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	return bundleFingerprint(files), nil
+	return fingerprintRecords(records), nil
 }
