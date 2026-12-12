@@ -221,11 +221,19 @@ func TestCaptureLineageEmbeddedFieldContinuationUsesSingletonIDLists(t *testing.
 
 func TestCaptureLineageRetainsInlineReferencesAtNodeLimit(t *testing.T) {
 	responses := fieldPagingAssets(t)
-	fields := make([]string, MaxLineageNodes-1)
+	fields := make([]string, MaxLineageNodes)
 	for i := range fields {
 		fields[i] = fmt.Sprintf(`{"id":"field-%d","datasource":{"id":"ds-meta"},"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}`, i)
 	}
-	fields[len(fields)-1] = `{"__typename":"CalculatedField","id":"margin","datasource":{"id":"ds-meta"},
+	// Profit is already known when margin fills the graph. A new field
+	// separates margin from profit's own row on the final page.
+	fields[2] = `{"__typename":"CalculatedField","id":"field-2","datasource":{"id":"ds-meta"},
+		"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},
+		"fieldsConnection":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"profit","datasource":{"id":"ds-meta"}}]}}`
+	fields[len(fields)-1] = `{"__typename":"CalculatedField","id":"profit","datasource":{"id":"ds-meta"},
+		"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},
+		"fieldsConnection":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"field-0","datasource":{"id":"ds-meta"}}]}}`
+	fields[len(fields)-3] = `{"__typename":"CalculatedField","id":"margin","datasource":{"id":"ds-meta"},
 		"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},
 		"fieldsConnection":{"totalCount":4,"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[
 			{"id":"field-0","datasource":{"id":"ds-meta"}},
@@ -246,5 +254,8 @@ func TestCaptureLineageRetainsInlineReferencesAtNodeLimit(t *testing.T) {
 		if !slices.Contains(capture.Edges, Edge{FromMetadataID: id, ToMetadataID: "margin", Relationship: "references"}) {
 			t.Errorf("missing reference from %s to margin", id)
 		}
+	}
+	if !slices.Contains(capture.Edges, Edge{FromMetadataID: "field-0", ToMetadataID: "profit", Relationship: "references"}) {
+		t.Error("missing reference from field-0 to profit")
 	}
 }

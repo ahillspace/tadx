@@ -139,8 +139,7 @@ func (c *Client) readLineageFields(ctx context.Context, request CaptureRequest, 
 		} else if total != *fields.TotalCount {
 			return protocolError(response, "fieldsConnection changed totalCount while paging")
 		}
-		retained := *fields.Nodes
-		for i, raw := range retained {
+		for _, raw := range *fields.Nodes {
 			id := strings.TrimSpace(raw.ID)
 			if id == "" || raw.Datasource == nil || strings.TrimSpace(raw.Datasource.ID) != owner.MetadataID {
 				return protocolError(response, "fieldsConnection returned a field without its owner identity")
@@ -152,6 +151,10 @@ func (c *Client) readLineageFields(ctx context.Context, request CaptureRequest, 
 			if len(seenFields) > total {
 				return protocolError(response, "fieldsConnection returned more nodes than totalCount")
 			}
+			// An earlier page may have retained a later field by reference.
+			if _, known := nodes[id]; !known && len(nodes) >= MaxLineageNodes {
+				continue
+			}
 			field := Node{MetadataID: id, Kind: "field", Name: strings.TrimSpace(raw.Name)}
 			if !addLineageFieldEvidence(field, Edge{FromMetadataID: owner.MetadataID, ToMetadataID: id, Relationship: "contains"}, nodes, restIdentities, edges, capture) {
 				return nil
@@ -160,18 +163,16 @@ func (c *Client) readLineageFields(ctx context.Context, request CaptureRequest, 
 				markLineageFieldBound(capture, len(nodes) >= MaxLineageNodes)
 				return nil
 			}
-			if len(nodes) >= MaxLineageNodes {
-				// Inline links between retained nodes still fit the edge budget.
-				retained = retained[:i+1]
-				break
-			}
 		}
 		// Retain the evidence already returned for every field before a remote
 		// continuation can fail and end this capture.
 		var continuations []*lineageFieldPages
 		var pageErr error
-		for _, raw := range retained {
-			field := nodes[strings.TrimSpace(raw.ID)]
+		for _, raw := range *fields.Nodes {
+			field, retained := nodes[strings.TrimSpace(raw.ID)]
+			if !retained {
+				continue
+			}
 			pages, err := captureLineageFieldRelationships(request, response, raw, field, assetIDs, nodes, restIdentities, edges, capture)
 			continuations = append(continuations, pages...)
 			pageErr = errors.Join(pageErr, err)
