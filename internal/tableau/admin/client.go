@@ -31,22 +31,7 @@ func (c *Client) ListUsers(ctx context.Context, input ListUsersRequest) (UserPag
 	if err != nil {
 		return UserPage{}, err
 	}
-	query, err := pageQuery(input.PageNumber, input.PageSize, filter)
-	if err != nil {
-		return UserPage{}, err
-	}
-	response, err := c.do(ctx, http.MethodGet, "admin.user.list", []string{"users"}, query, nil)
-	if err != nil {
-		return UserPage{}, err
-	}
-	if err := exactStatus("admin.user.list", response, http.StatusOK); err != nil {
-		return UserPage{}, err
-	}
-	var envelope usersEnvelope
-	if err := xml.Unmarshal(response.Body, &envelope); err != nil {
-		return UserPage{}, protocol("admin.user.list", response, err)
-	}
-	return normalizeUserPage("admin.user.list", response, envelope, input.PageNumber, input.PageSize)
+	return c.listUserPage(ctx, "admin.user.list", []string{"users"}, PageRequest{PageNumber: input.PageNumber, PageSize: input.PageSize}, filter)
 }
 
 func (c *Client) GetUser(ctx context.Context, luid string) (User, error) {
@@ -159,22 +144,26 @@ func (c *Client) ListGroupUsers(ctx context.Context, groupLUID string, input Pag
 	if strings.TrimSpace(groupLUID) == "" {
 		return UserPage{}, errors.New("group LUID is required")
 	}
-	query, err := pageQuery(input.PageNumber, input.PageSize, "")
+	return c.listUserPage(ctx, "admin.group.members", []string{"groups", groupLUID, "users"}, input, "")
+}
+
+func (c *Client) listUserPage(ctx context.Context, operation string, parts []string, input PageRequest, filter string) (UserPage, error) {
+	query, err := pageQuery(input.PageNumber, input.PageSize, filter)
 	if err != nil {
 		return UserPage{}, err
 	}
-	response, err := c.do(ctx, http.MethodGet, "admin.group.members", []string{"groups", groupLUID, "users"}, query, nil)
+	response, err := c.do(ctx, http.MethodGet, operation, parts, query, nil)
 	if err != nil {
 		return UserPage{}, err
 	}
-	if err := exactStatus("admin.group.members", response, http.StatusOK); err != nil {
+	if err := exactStatus(operation, response, http.StatusOK); err != nil {
 		return UserPage{}, err
 	}
 	var envelope usersEnvelope
 	if err := xml.Unmarshal(response.Body, &envelope); err != nil {
-		return UserPage{}, protocol("admin.group.members", response, err)
+		return UserPage{}, protocol(operation, response, err)
 	}
-	return normalizeUserPage("admin.group.members", response, envelope, input.PageNumber, input.PageSize)
+	return normalizeUserPage(operation, response, envelope, input.PageNumber, input.PageSize)
 }
 
 func (c *Client) CreateGroup(ctx context.Context, input CreateGroupRequest) (Group, error) {
