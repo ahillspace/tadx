@@ -535,9 +535,15 @@ func (*LockTimeoutError) CorrectiveAction() string {
 // file is returned as an error. A mutator that returns ErrNoChange leaves the
 // file untouched and Update returns the loaded configuration unchanged.
 func Update(path string, createIfMissing bool, mutate func(Config) (Config, error)) (Config, error) {
-	return UpdateWithRollback(path, createIfMissing, func(current Config) (Config, func() error, error) {
+	return UpdateContext(context.Background(), path, createIfMissing, mutate)
+}
+
+// UpdateContext honors cancellation while waiting for the lock and before
+// starting the mutation. Once started, the transaction runs to completion.
+func UpdateContext(ctx context.Context, path string, createIfMissing bool, mutate func(Config) (Config, error)) (Config, error) {
+	return updateTransaction(ctx, path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
 		next, err := mutate(current)
-		return next, nil, err
+		return next, nil, nil, err
 	})
 }
 
@@ -550,7 +556,7 @@ func Update(path string, createIfMissing bool, mutate func(Config) (Config, erro
 // returns an *InstalledError. A successful save commits the staging and does not
 // invoke rollback.
 func UpdateWithRollback(path string, createIfMissing bool, mutate func(Config) (Config, func() error, error)) (result Config, resultErr error) {
-	return updateTransaction(path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
+	return updateTransaction(context.Background(), path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
 		next, rollback, err := mutate(current)
 		return next, rollback, nil, err
 	})
@@ -563,13 +569,13 @@ func UpdateWithRollback(path string, createIfMissing bool, mutate func(Config) (
 // its directory reinstalls the prior configuration and skips the callback; if
 // that also fails, the callback runs and the update returns an *InstalledError.
 func UpdateWithPostSave(path string, createIfMissing bool, mutate func(Config) (Config, func() error, error)) (result Config, resultErr error) {
-	return updateTransaction(path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
+	return updateTransaction(context.Background(), path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
 		next, postSave, err := mutate(current)
 		return next, nil, postSave, err
 	})
 }
 
-func updateTransaction(path string, createIfMissing bool, mutate func(Config) (Config, func() error, func() error, error)) (result Config, resultErr error) {
+func updateTransaction(ctx context.Context, path string, createIfMissing bool, mutate func(Config) (Config, func() error, func() error, error)) (result Config, resultErr error) {
 	if strings.TrimSpace(path) == "" {
 		return Config{}, errors.New("configuration path is required")
 	}
@@ -577,10 +583,10 @@ func updateTransaction(path string, createIfMissing bool, mutate func(Config) (C
 		return Config{}, fmt.Errorf("create configuration directory: %w", err)
 	}
 	wait := lockWait
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	handle, err := lock.AcquireContext(ctx, path+configLockSuffix)
+	lockCtx, cancel := context.WithTimeout(ctx, wait)
+	handle, err := lock.AcquireContext(lockCtx, path+configLockSuffix)
 	cancel()
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		return Config{}, &LockTimeoutError{Wait: wait}
 	}
 	if err != nil {
@@ -610,6 +616,9 @@ func updateTransaction(path string, createIfMissing bool, mutate func(Config) (C
 		}
 		// Re-encoding the loaded model would commit migrations and expand YAML aliases.
 		return saveBytes(path, original)
+	}
+	if err := ctx.Err(); err != nil {
+		return Config{}, err
 	}
 	next, rollback, postSave, err := mutate(cloneConfig(current))
 	if err != nil {

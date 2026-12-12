@@ -30,11 +30,11 @@ type configProfileStore struct {
 	preview bool
 }
 
-func (s configProfileStore) updateConfig(createIfMissing bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
+func (s configProfileStore) updateConfig(ctx context.Context, createIfMissing bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
 	if s.preview {
 		return config.PreviewUpdate(s.runtime.configPath, createIfMissing, mutate)
 	}
-	return config.Update(s.runtime.configPath, createIfMissing, mutate)
+	return config.UpdateContext(ctx, s.runtime.configPath, createIfMissing, mutate)
 }
 
 func (s configProfileStore) PreviewAdd(ctx context.Context, input profile.AddProfile) (profile.AddProfile, error) {
@@ -99,8 +99,8 @@ func (s configProfileStore) Get(_ context.Context, alias string) (profile.Profil
 	return result, nil
 }
 
-func (s configProfileStore) Add(_ context.Context, input profile.AddProfile) (profile.AddProfile, error) {
-	updated, err := s.updateConfig(true, func(configuration config.Config) (config.Config, error) {
+func (s configProfileStore) Add(ctx context.Context, input profile.AddProfile) (profile.AddProfile, error) {
+	updated, err := s.updateConfig(ctx, true, func(configuration config.Config) (config.Config, error) {
 		_, exists := configuration.Environments[input.Alias]
 		_, quarantined := configuration.InvalidEnvironments[input.Alias]
 		if exists || quarantined {
@@ -124,9 +124,9 @@ func (s configProfileStore) Add(_ context.Context, input profile.AddProfile) (pr
 	return profile, nil
 }
 
-func (s configProfileStore) Update(_ context.Context, alias string, patch profile.Patch) (profile.UpdateResult, error) {
+func (s configProfileStore) Update(ctx context.Context, alias string, patch profile.Patch) (profile.UpdateResult, error) {
 	var changed []string
-	updated, err := s.updateConfig(false, func(configuration config.Config) (config.Config, error) {
+	updated, err := s.updateConfig(ctx, false, func(configuration config.Config) (config.Config, error) {
 		environment, err := configuration.EnvironmentForRepair(alias)
 		if err != nil {
 			return config.Config{}, err
@@ -172,8 +172,8 @@ func (s configProfileStore) Update(_ context.Context, alias string, patch profil
 	return profile.UpdateResult{Profile: profile.UpdateProfile{Alias: effective.Alias, Default: effective.Alias == updated.DefaultEnvironment, ServerURL: effective.URL, SiteContentURL: effective.SiteContentURL, AuthType: effective.Auth.Type, PATNameEnv: effective.Auth.PATNameEnv, PATSecretEnv: effective.Auth.PATSecretEnv, DefaultWorkspace: effective.DefaultWorkspace, CacheMaxConcurrency: effective.CacheMaxConcurrency}, ChangedFields: changed}, nil
 }
 
-func (s configProfileStore) Remove(_ context.Context, alias string) error {
-	_, err := s.updateConfig(false, func(configuration config.Config) (config.Config, error) {
+func (s configProfileStore) Remove(ctx context.Context, alias string) error {
+	_, err := s.updateConfig(ctx, false, func(configuration config.Config) (config.Config, error) {
 		isDefault := configuration.DefaultEnvironment == alias
 		if _, valid := configuration.Environments[alias]; isDefault && valid {
 			return config.Config{}, &errs.Error{
@@ -223,9 +223,9 @@ func (e *storedPATProfileError) CorrectiveExplanation() string {
 	return "Log out before " + e.action + "."
 }
 
-func (s configProfileStore) SetDefault(_ context.Context, alias string) (bool, error) {
+func (s configProfileStore) SetDefault(ctx context.Context, alias string) (bool, error) {
 	changed := false
-	_, err := s.updateConfig(false, func(configuration config.Config) (config.Config, error) {
+	_, err := s.updateConfig(ctx, false, func(configuration config.Config) (config.Config, error) {
 		if _, err := configuration.ResolveEnvironment(alias); err != nil {
 			return config.Config{}, err
 		}
