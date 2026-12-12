@@ -720,8 +720,15 @@ func validateMetadata(m GenerationMetadata) error {
 	return nil
 }
 func validateField(name, value string) error {
+	if err := checkFieldSize(value); err != nil {
+		return fmt.Errorf("%s %v", name, err)
+	}
+	return nil
+}
+
+func checkFieldSize(value string) error {
 	if len(value) > maxFieldBytes {
-		return fmt.Errorf("%s exceeds %d-byte limit", name, maxFieldBytes)
+		return fmt.Errorf("exceeds %d-byte limit", maxFieldBytes)
 	}
 	return nil
 }

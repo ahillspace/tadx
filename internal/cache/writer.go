@@ -316,8 +316,8 @@ func (w *GenerationWriter) writeRecords(ctx context.Context, records []Record) e
 			return fmt.Errorf("cache record %d requires LUID, kind, and name", index)
 		}
 		for name, value := range map[string]string{"LUID": r.LUID, "kind": r.Kind, "name": r.Name, "project path": r.ProjectPath, "owner": r.Owner} {
-			if err := validateField(fmt.Sprintf("cache record %d %s", index, name), value); err != nil {
-				return err
+			if err := checkFieldSize(value); err != nil {
+				return fmt.Errorf("cache record %d %s %v", index, name, err)
 			}
 		}
 		if _, err := statement.ExecContext(ctx, w.key, r.LUID, r.Kind, r.Name, r.ProjectPath, r.Owner); err != nil {
@@ -583,8 +583,8 @@ func validateBatchRow(scope string, index int, row []any) error {
 	}
 	for i, value := range row {
 		if text, ok := value.(string); ok {
-			if err := validateField(fmt.Sprintf("cache scope %q row %d column %q", scope, index, batchColumns[scope][i]), text); err != nil {
-				return err
+			if err := checkFieldSize(text); err != nil {
+				return fmt.Errorf("cache scope %q row %d column %q %v", scope, index, batchColumns[scope][i], err)
 			}
 		}
 	}
