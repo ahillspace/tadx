@@ -8,7 +8,6 @@ import (
 	"github.com/ahillspace/tadx/internal/output"
 	"github.com/ahillspace/tadx/internal/paging"
 	"github.com/ahillspace/tadx/internal/value"
-	"reflect"
 	"slices"
 	"strings"
 )
@@ -145,7 +144,7 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 		}
 		cursor := ""
 		seen := map[string]bool{}
-		identities := map[string]Item{}
+		var rows paging.MetadataRows[Item]
 		var coverage paging.MetadataCoverage
 		scanned, kindTotal := 0, 0
 		for pageNumber := 0; pageNumber < 1000; pageNumber++ {
@@ -189,20 +188,13 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 			for _, item := range page.Items {
 				out.Scanned++
 				scanned++
-				key := item.MetadataID
-				if key == "" {
-					key = item.LUID
+				added, err := rows.Add(item.MetadataIdentity, item)
+				if err != nil {
+					return out, failure(in, err)
 				}
-				if key == "" {
-					return out, failure(in, fmt.Errorf("catalog search returned incomplete identity"))
-				}
-				if prior, ok := identities[key]; ok {
-					if !reflect.DeepEqual(prior, item) {
-						return out, failure(in, fmt.Errorf("conflicting duplicate search identity"))
-					}
+				if !added {
 					continue
 				}
-				identities[key] = item
 				if kind == "column" {
 					if !matches(item, in.Query) {
 						continue
@@ -216,7 +208,7 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 				}
 			}
 			out.Page.Returned = len(out.Items)
-			if e := coverage.Page(page.Total, len(identities), page.NextCursor == ""); e != nil {
+			if e := coverage.Page(page.Total, rows.Len(), page.NextCursor == ""); e != nil {
 				return out, failure(in, e)
 			}
 			if kind != "column" {

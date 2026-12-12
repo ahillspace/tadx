@@ -77,6 +77,59 @@ func TestTraversalRetainsPartialEvidence(t *testing.T) {
 	}
 }
 
+type columnPages struct {
+	reader
+	last value.MetadataIdentity
+}
+
+func (r *columnPages) DiscoverColumns(_ context.Context, q value.MetadataQuery) (value.MetadataPage[value.MetadataColumn], error) {
+	r.calls++
+	first := value.MetadataColumn{MetadataIdentity: value.MetadataIdentity{MetadataID: "first", LUID: "one", Name: "sales"}}
+	page := value.MetadataPage[value.MetadataColumn]{Total: 3, NextCursor: "next"}
+	if q.Cursor == "" {
+		page.Items = []value.MetadataColumn{
+			first,
+			{MetadataIdentity: value.MetadataIdentity{MetadataID: "second", LUID: "two", Name: "other"}},
+		}
+	} else {
+		page.Items = []value.MetadataColumn{first, {MetadataIdentity: r.last}}
+		page.NextCursor, page.Complete = "", true
+		page.TableauRequestID, page.ObservedAt = "request-2", "later"
+	}
+	return page, nil
+}
+
+func TestColumnSearchChecksBothIdentitiesBeforeFiltering(t *testing.T) {
+	for _, tc := range []struct {
+		name, metadataID, luid string
+		conflict               bool
+	}{
+		{"shared REST LUID", "third", "two", true},
+		{"shared Metadata ID", "second", "three", true},
+		{"separate namespaces", "two", "first", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &columnPages{last: value.MetadataIdentity{MetadataID: tc.metadataID, LUID: tc.luid, Name: "sales"}}
+			out, err := Execute(t.Context(), r, Input{Query: "sales", Types: []string{"column"}, TableID: "table"})
+			if r.calls != 2 || out.Scanned != 4 || out.RequestID != "request-2" || out.ObservedAt != "later" {
+				t.Fatalf("calls=%d out=%+v", r.calls, out)
+			}
+			if tc.conflict {
+				var failure *errs.Error
+				if !errors.As(err, &failure) || failure.ID != "catalog.search.failed" || out.Status != "partial" || len(out.Items) != 1 || out.Items[0].MetadataID != "first" {
+					t.Fatalf("partial=%+v error=%v", out, err)
+				}
+				checkPage(t, out, 1, -1, true, false)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPage(t, out, 2, 2, false, false)
+		})
+	}
+}
+
 func checkPage(t *testing.T, out Output, returned, total int, more, hint bool) {
 	t.Helper()
 	for _, projection := range []any{out.CompactOutput(), out.FullOutput()} {
