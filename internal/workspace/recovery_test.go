@@ -11,6 +11,29 @@ import (
 	"github.com/ahillspace/tadx/internal/config"
 )
 
+func TestCreateCancellationBeforeMutation(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "config.yaml")
+	manager := NewManager(path, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	manager.updateWithRollback = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+		return config.UpdateWithRollback(path, create, func(cfg config.Config) (config.Config, func() error, error) {
+			cancel()
+			return mutate(cfg)
+		})
+	}
+	parent := filepath.Join(base, "new-parent")
+	if _, err := manager.Create(ctx, "first", filepath.Join(parent, "first")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	for _, target := range []string{parent, path} {
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Errorf("canceled creation left %q: %v", target, err)
+		}
+	}
+}
+
 func TestCreateRollbackPreservesOriginalRoot(t *testing.T) {
 	for _, existed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "missing", true: "empty"}[existed], func(t *testing.T) {
@@ -39,7 +62,7 @@ func TestCreateRollbackPreservesOriginalRoot(t *testing.T) {
 
 func TestCreateRollbackPreservesConcurrentUnrelatedFiles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "workspace")
-	finish, err := createRoot(root, Manifest{Version: 1, Workspace: ManifestWorkspace{ID: "ws_test", Name: "test"}})
+	finish, err := createRoot(root, nil, Manifest{Version: 1, Workspace: ManifestWorkspace{ID: "ws_test", Name: "test"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -79,19 +79,15 @@ func replacementGuidance(configuration config.Config, removed, environment strin
 	return "Select a replacement before removal, for example: " + command + ". Available workspaces: " + strings.Join(names, ", ") + more + "."
 }
 
-// createRoot initializes only a missing or truly empty real directory. The
-// returned finalizer removes only entries created here on rollback and preserves
-// a pre-existing root, along with any files another process subsequently adds.
-func createRoot(root string, manifest Manifest) (finalize func(bool) error, resultErr error) {
+func inspectCreationRoot(root, requestedName string) (os.FileInfo, error) {
 	if filepath.Dir(root) == root {
 		return nil, errors.New("workspace creation target must not be a filesystem root")
 	}
 	info, err := os.Lstat(root)
-	existed := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if existed {
+	if err == nil {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return nil, recoveryError("workspace root must be a real directory", "Choose a new path or an empty real directory for tadx workspace create.")
 		}
@@ -108,15 +104,25 @@ func createRoot(root string, manifest Manifest) (finalize func(bool) error, resu
 				}
 				return nil, recoveryError("workspace root already contains a managed workspace", "Check the selected configuration for this workspace. If it is unregistered, run "+commandhint.Command(args...))
 			}
-			return nil, recoveryError("workspace root is a nonempty directory without a valid workspace manifest", "Keep the existing files and choose a new or empty directory: "+commandhint.Command("workspace", "create", manifest.Workspace.Name, "--path", "<new-or-empty-directory>"))
+			return nil, recoveryError("workspace root is a nonempty directory without a valid workspace manifest", "Keep the existing files and choose a new or empty directory: "+commandhint.Command("workspace", "create", requestedName, "--path", "<new-or-empty-directory>"))
 		}
-	} else {
+	}
+	return info, nil
+}
+
+// createRoot initializes only a missing or truly empty real directory. The
+// returned finalizer removes only entries created here on rollback and preserves
+// a pre-existing root, along with any files another process subsequently adds.
+func createRoot(root string, info os.FileInfo, manifest Manifest) (finalize func(bool) error, resultErr error) {
+	existed := info != nil
+	if !existed {
 		if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
 			return nil, err
 		}
 		if err := os.Mkdir(root, 0o700); err != nil {
 			return nil, err
 		}
+		var err error
 		info, err = os.Lstat(root)
 		if err != nil {
 			return nil, err

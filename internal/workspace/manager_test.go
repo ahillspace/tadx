@@ -2,6 +2,7 @@ package workspace_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -247,16 +248,43 @@ func TestManagerRejectsCaseOnlyNameAndCanonicalRootCollisions(t *testing.T) {
 	if err := config.Save(configPath, config.Config{Version: config.CurrentVersion}); err != nil {
 		t.Fatal(err)
 	}
-	manager := workspace.NewManager(configPath, strings.NewReader(strings.Repeat("b", 32)))
+	manager := workspace.NewManager(configPath, nil)
 	firstRoot := filepath.Join(root, "first")
 	if _, err := manager.Create(context.Background(), "Development", firstRoot); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Create(context.Background(), "development", filepath.Join(root, "second")); err == nil {
-		t.Fatal("Create() accepted a case-only duplicate")
+	parent := filepath.Join(root, "new-parent")
+	if _, err := manager.Create(t.Context(), "development", filepath.Join(parent, "second")); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected case-only name collision, got %v", err)
 	}
-	if _, err := manager.Create(context.Background(), "other", firstRoot); err == nil {
-		t.Fatal("Create() accepted a duplicate canonical root")
+	if _, err := os.Lstat(parent); !os.IsNotExist(err) {
+		t.Fatalf("rejected creation left a parent directory: %v", err)
+	}
+	_, err := manager.Create(t.Context(), "other", firstRoot)
+	var recovery *workspace.RecoveryError
+	if !errors.As(err, &recovery) || !strings.Contains(recovery.CorrectiveAction(), "workspace register Development") {
+		t.Fatalf("expected managed root recovery, got %v", err)
+	}
+}
+
+func TestManagerRejectsMissingRegisteredRootThroughParentAlias(t *testing.T) {
+	base := t.TempDir()
+	manager := workspace.NewManager(filepath.Join(base, "config.yaml"), nil)
+	parent := filepath.Join(base, "parent")
+	if _, err := manager.Create(t.Context(), "first", filepath.Join(parent, "workspace")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(parent, filepath.Join(base, "offline")); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	linkWorkspaceTestDirectory(t, alias, base)
+	_, err := manager.Create(t.Context(), "other", filepath.Join(alias, "parent", "workspace"))
+	if err == nil || !strings.Contains(err.Error(), "already registered") {
+		t.Fatalf("expected registered root collision, got %v", err)
+	}
+	if _, err := os.Lstat(parent); !os.IsNotExist(err) {
+		t.Fatalf("rejected creation restored a missing parent: %v", err)
 	}
 }
 

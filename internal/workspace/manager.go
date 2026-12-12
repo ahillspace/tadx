@@ -122,7 +122,17 @@ func (m *Manager) Create(ctx context.Context, name, root string) (Record, error)
 		if err := ctx.Err(); err != nil {
 			return config.Config{}, nil, err
 		}
-		finish, err := createRoot(resolvedRoot, manifest)
+		// Inspect the destination last so managed roots retain their recovery
+		// guidance. Registration rechecks physical paths after creation.
+		collision := checkRegistration(configuration, name, id, resolvedRoot)
+		info, err := inspectCreationRoot(resolvedRoot, name)
+		if err != nil {
+			return config.Config{}, nil, err
+		}
+		if collision != nil {
+			return config.Config{}, nil, collision
+		}
+		finish, err := createRoot(resolvedRoot, info, manifest)
 		if err != nil {
 			return config.Config{}, nil, err
 		}
