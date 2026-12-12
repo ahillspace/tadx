@@ -81,11 +81,19 @@ type CleanStore interface {
 	Clean(context.Context, CleanInput) (CleanResult, error)
 }
 
-// Clean validates and applies one local cleanup operation.
-func (a *Service) Clean(ctx context.Context, input CleanInput) (CleanOutput, error) {
+// ValidateCleanInput checks the class before any batch row runs.
+func ValidateCleanInput(input CleanInput) error {
 	if !cleanAdmittedClasses[input.Class] {
 		message := "workspace cleanup requires --workspace and --class temporary, cache, logs, or all"
-		return CleanOutput{}, &errs.Error{ID: "workspace.clean.usage", Kind: errs.KindUsage, Operation: "workspace.clean", Summary: message, Cause: errors.New(message), Retryable: errs.Bool(false), CorrectiveAction: "Select one exact workspace and disposable cleanup class."}
+		return &errs.Error{ID: "workspace.clean.usage", Kind: errs.KindUsage, Operation: "workspace.clean", Summary: message, Cause: errors.New(message), Retryable: errs.Bool(false), CorrectiveAction: "Select one exact workspace and disposable cleanup class."}
+	}
+	return nil
+}
+
+// Clean validates and applies one local cleanup operation.
+func (a *Service) Clean(ctx context.Context, input CleanInput) (CleanOutput, error) {
+	if err := ValidateCleanInput(input); err != nil {
+		return CleanOutput{}, err
 	}
 	result, err := a.Cleaner.Clean(ctx, input)
 	nextCommand := commandhint.Command("workspace", "status", "--workspace", input.Workspace)

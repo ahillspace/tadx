@@ -161,7 +161,7 @@ func newClean(deps Dependencies) *cobra.Command {
 			if input.Workspace == "" || input.Class == "" {
 				return clierr.Usage("workspace.clean", errors.New("--workspace and --class are required"))
 			}
-			return nil
+			return workspaceaction.ValidateCleanInput(input)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
 			result, err := deps.Cleaner.Clean(command.Context(), input)
