@@ -610,7 +610,6 @@ func recoverWorkbookRoot(root string, operations directoryOperations) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	live := map[string]bool{}
 	var backups, stages, warnings []string
 	for _, entry := range entries {
 		name := entry.Name()
@@ -621,21 +620,21 @@ func recoverWorkbookRoot(root string, operations directoryOperations) ([]string,
 		switch {
 		case strings.HasPrefix(name, backupPrefix):
 			backups = append(backups, name)
-			continue
 		case strings.HasPrefix(name, stagePrefix):
 			stages = append(stages, name)
-			continue
-		case hiddenArtifactEntry(name):
-			continue
 		}
-		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
-			continue
+	}
+	live := map[string]bool{}
+	if len(backups) > 0 {
+		for _, entry := range entries {
+			if hiddenArtifactEntry(entry.Name()) || entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+				continue
+			}
+			metadata, err := readMetadata(filepath.Join(root, entry.Name()))
+			if err == nil {
+				live[identityKey(metadata)] = true
+			}
 		}
-		metadata, err := readMetadata(filepath.Join(root, name))
-		if err != nil {
-			continue
-		}
-		live[identityKey(metadata)] = true
 	}
 	for _, name := range stages {
 		if err := operations.removeAll(filepath.Join(root, name)); err != nil {
