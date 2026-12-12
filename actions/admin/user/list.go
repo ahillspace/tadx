@@ -126,7 +126,7 @@ func List(ctx context.Context, reader ListReader, input ListInput) (ListOutput, 
 // collectAll follows private bounded pages and fails closed on incomplete inventories.
 func collectAll(ctx context.Context, reader ListReader, input ListInput) (ListOutput, error) {
 	requestID := ""
-	records, err := paging.Collect(ctx, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
+	records, err := paging.CollectAdmin(ctx, input.Cache, func(ctx context.Context, state paging.State) (paging.Page[Record], error) {
 		page, err := reader.ListUsers(ctx, ListPageRequest{PageNumber: state.Number, PageSize: state.Size, SnapshotCursor: state.Token, Name: input.Name, SiteRole: input.SiteRole})
 		requestID = page.RequestID
 		return paging.Page[Record]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Users, Token: page.SnapshotCursor}, err
