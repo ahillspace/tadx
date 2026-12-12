@@ -151,6 +151,9 @@ func newProjectDelete(deps Dependencies) *cobra.Command {
 		if input.Environment == "" || input.ProjectLUID == "" {
 			return clierr.Usage("project.delete", errors.New("--environment and --id are required"))
 		}
+		if batchinput.Active(command.Context()) {
+			return projectops.ValidateDeleteInput(input)
+		}
 		return nil
 	}, func(command *cobra.Command) error {
 		result, err := deps.ProjectDeleter.DeleteProject(command.Context(), input, preview)

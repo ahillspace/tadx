@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,5 +111,24 @@ func TestProjectDeleteStopsIfWarningCannotBeWritten(t *testing.T) {
 		if failure == nil || failure.ID != "project.delete.warning" || failure.Resource != id || failure.Outcome != errs.OutcomeNotAttempted {
 			t.Fatalf("project %s error=%+v", id, failure)
 		}
+	}
+}
+
+func TestProjectDeleteBatchRejectsBlankIDBeforeDispatch(t *testing.T) {
+	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "batch.json")
+	if err := os.WriteFile(path, []byte(`{"items":[{"id":"a"},{"id":"   "}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr strings.Builder
+	opts := diagnosticOptions(t, server)
+	opts.Stderr = &stderr
+	code := app.Run(t.Context(), []string{"content", "project", "delete", "--environment", "test", "--batch-file", path, "--json"}, &stdout, opts)
+	if code != 2 || !strings.Contains(stdout.String(), "batch item 2") || strings.Contains(stderr.String(), project.CascadeWarning) {
+		t.Fatalf("code=%d stdout=%s stderr=%q", code, stdout.String(), stderr.String())
 	}
 }
