@@ -318,9 +318,6 @@ func (c *remoteAdminCommands) InspectAdminGroup(ctx context.Context, input group
 }
 
 func (c *remoteAdminCommands) CreateAdminGroup(ctx context.Context, input groupops.CreateInput, preview bool) (groupops.CreateOutput, error) {
-	if err := groupops.ValidateCreateInput(input); err != nil {
-		return groupops.CreateOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return groupops.CreateOutput{}, remoteSetupError("admin.group.create", input.Environment, input.Site, connection.environment, err)
@@ -332,9 +329,6 @@ func (c *remoteAdminCommands) CreateAdminGroup(ctx context.Context, input groupo
 }
 
 func (c *remoteAdminCommands) UpdateAdminGroup(ctx context.Context, input groupops.UpdateInput, preview bool) (groupops.UpdateOutput, error) {
-	if err := groupops.ValidateUpdateInput(&input); err != nil {
-		return groupops.UpdateOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return groupops.UpdateOutput{}, remoteSetupError("admin.group.update", input.Environment, input.Site, connection.environment, err)
@@ -346,9 +340,6 @@ func (c *remoteAdminCommands) UpdateAdminGroup(ctx context.Context, input groupo
 }
 
 func (c *remoteAdminCommands) DeleteAdminGroup(ctx context.Context, input groupops.DeleteInput, preview bool) (groupops.DeleteOutput, error) {
-	if err := groupops.ValidateDeleteInput(input); err != nil {
-		return groupops.DeleteOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return groupops.DeleteOutput{}, remoteSetupError("admin.group.delete", input.Environment, input.Site, connection.environment, err)

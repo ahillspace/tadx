@@ -401,7 +401,7 @@ func newGroupCreate(deps Dependencies) *cobra.Command {
 		if cmd.Flags().Changed("external-user-enabled") {
 			in.ExternalUserEnabled = &external
 		}
-		return nil
+		return groupops.ValidateCreateInput(in)
 	}, func(cmd *cobra.Command) error {
 		out, err := deps.GroupCreator.CreateAdminGroup(cmd.Context(), in, preview)
 		if err != nil {
@@ -444,7 +444,7 @@ func newGroupUpdate(deps Dependencies) *cobra.Command {
 		if setMembers {
 			in.DesiredMemberLUIDs = append([]string(nil), members...)
 		}
-		return nil
+		return groupops.ValidateUpdateInput(&in)
 	}, func(cmd *cobra.Command) error {
 		out, err := deps.GroupUpdater.UpdateAdminGroup(cmd.Context(), in, preview)
 		if err != nil {
@@ -478,7 +478,7 @@ func newGroupDelete(deps Dependencies) *cobra.Command {
 		if in.GroupLUID == "" {
 			return clierr.Usage("admin.group.delete", errors.New("--id is required"))
 		}
-		return nil
+		return groupops.ValidateDeleteInput(in)
 	}, func(cmd *cobra.Command) error {
 		out, err := deps.GroupDeleter.DeleteAdminGroup(cmd.Context(), in, preview)
 		if err != nil {
