@@ -47,6 +47,7 @@ type packagePlan struct {
 	files     map[string][]byte
 	before    string
 	stage     string
+	withdrawn string
 	backup    string
 	committed bool
 	remove    bool
@@ -365,7 +366,7 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 		}
 	}
 	rollback := func(cause error) (Result, error) {
-		incomplete := errors.New("installation failed and rollback is incomplete; inspect target packages and .tadx-skill-backups")
+		incomplete := false
 		for index := len(plans) - 1; index >= 0; index-- {
 			plan := plans[index]
 			if plan.committed {
@@ -373,7 +374,8 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 				// package still contains only the files we installed.
 				withdrawn, err := removalDestination(root, plan)
 				if err != nil || in.renamePackage(root, plan.skill.Path, withdrawn) != nil {
-					return Result{Status: "partial", Skills: rollbackStates(plans), Warnings: result.Warnings}, incomplete
+					incomplete = true
+					break
 				}
 				current, err := fingerprint(root, withdrawn)
 				if err != nil || current != plan.skill.SHA256 {
@@ -382,17 +384,38 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 						plan.committed = false
 						result.Warnings = append(result.Warnings, "Inspect the retained "+plan.skill.Name+" package at "+withdrawn)
 					}
-					return Result{Status: "partial", Skills: rollbackStates(plans), Warnings: result.Warnings}, incomplete
+					incomplete = true
+					break
 				}
-				plan.stage = withdrawn
+				plan.withdrawn = withdrawn
 				plan.committed = false
 			}
 			if plan.backup != "" {
 				if err := in.renamePackage(root, plan.backup, plan.skill.Path); err != nil {
-					return Result{Status: "partial", Skills: rollbackStates(plans), Warnings: result.Warnings}, incomplete
+					incomplete = true
+					break
 				}
 				plan.backup = ""
 			}
+		}
+		// Open files can still be saved while restoring this or another package.
+		// Recheck each withdrawal just before disposal even if rollback stopped early.
+		for _, plan := range plans {
+			if plan.withdrawn == "" {
+				continue
+			}
+			current, err := fingerprint(root, plan.withdrawn)
+			if err == nil && current == "" {
+				continue
+			}
+			if err == nil && current == plan.skill.SHA256 && root.RemoveAll(plan.withdrawn) == nil {
+				continue
+			}
+			result.Warnings = append(result.Warnings, "Inspect the retained "+plan.skill.Name+" package at "+plan.withdrawn)
+			incomplete = true
+		}
+		if incomplete {
+			return Result{Status: "partial", Skills: rollbackStates(plans), Warnings: result.Warnings}, errors.New("installation failed and rollback is incomplete; inspect target packages and .tadx-skill-backups")
 		}
 		return Result{}, cause
 	}
@@ -445,6 +468,7 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 		if err := in.renamePackage(root, plan.stage, plan.skill.Path); err != nil {
 			return rollback(packageFilesystemError("commit the staged skill package", plan.skill.Name, err))
 		}
+		plan.stage = ""
 		plan.committed = true
 		plan.skill.Status = "installed"
 		if plan.backup != "" {

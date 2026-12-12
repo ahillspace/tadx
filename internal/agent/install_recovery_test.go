@@ -267,3 +267,87 @@ func TestInstallRollbackReportsSavedPackageWhenReturnFails(t *testing.T) {
 		t.Fatalf("saved notes = %q, %v", data, err)
 	}
 }
+
+func TestInstallRollbackChecksWithdrawalsAfterBackupRestore(t *testing.T) {
+	const destination = ".codex/skills/tadx"
+	for _, test := range []struct {
+		name        string
+		edit        string
+		move        bool
+		failRestore bool
+	}{
+		{name: "clean"},
+		{name: "withdrawal moved away", move: true},
+		{name: "withdrawal moved away before restore failure", move: true, failRestore: true},
+		{name: "edited replacement", edit: destination},
+		{name: "earlier withdrawal edited before restore failure", edit: destination + "-pulse", failRestore: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			old := seedOldInstalledSkill(t, home, "codex")
+			in := Installer{Home: func() (string, error) { return home, nil }}
+			in.commitReceipt = func(*os.Root, string, string) error { return errors.New("receipt unavailable") }
+			withdrawn := map[string]string{}
+			in.rename = func(root *os.Root, from, to string) error {
+				if strings.HasPrefix(to, ".codex/.tadx-skill-staging/") {
+					withdrawn[from] = to
+				}
+				if to == destination && strings.Contains(from, ".tadx-skill-backups") {
+					if test.move {
+						if err := root.Rename(withdrawn[destination], "moved"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if test.edit != "" {
+						if err := root.WriteFile(withdrawn[test.edit]+"/SKILL.md", []byte("late save"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if test.failRestore {
+						return errors.New("restore failed")
+					}
+				}
+				return root.Rename(from, to)
+			}
+			result, err := in.Install(t.Context(), "codex", false, false)
+			if err == nil || len(withdrawn) != 2 {
+				t.Fatalf("withdrawals = %v, error = %v", withdrawn, err)
+			}
+			for source, location := range withdrawn {
+				if source != test.edit {
+					if _, err := os.Stat(filepath.Join(home, location)); !os.IsNotExist(err) {
+						t.Errorf("clean withdrawal remains at %s: %v", location, err)
+					}
+					continue
+				}
+				data, err := os.ReadFile(filepath.Join(home, location, "SKILL.md"))
+				if err != nil || string(data) != "late save" {
+					t.Errorf("saved package = %q, %v", data, err)
+				}
+			}
+			if test.edit == "" && len(result.Warnings) != 0 {
+				t.Fatalf("unexpected recovery advice: %v", result.Warnings)
+			}
+			if test.edit == "" && !test.failRestore {
+				if !strings.Contains(err.Error(), "cannot commit skill ownership receipt") || len(result.Skills) != 0 {
+					t.Fatalf("clean rollback = %#v, %v", result, err)
+				}
+				return
+			}
+			if test.edit != "" && (len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], withdrawn[test.edit])) {
+				t.Fatalf("missing recovery advice: %v", result.Warnings)
+			}
+			if result.Status != "partial" || len(result.Skills) != 2 {
+				t.Fatalf("rollback = %#v, %v", result, err)
+			}
+			skill := result.Skills[0]
+			wantStatus := "unchanged"
+			if test.failRestore {
+				wantStatus = "backed-up"
+			}
+			if skill.SHA256 != old || skill.Status != wantStatus || (skill.Backup != "") != test.failRestore || result.Skills[1].Status != "absent" {
+				t.Fatalf("package state = %#v", result.Skills)
+			}
+		})
+	}
+}
