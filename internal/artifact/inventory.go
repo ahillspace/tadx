@@ -60,6 +60,7 @@ type Item struct {
 	BaselineFingerprint string
 	CurrentFingerprint  string
 	TreeFingerprint     string
+	HasUnmanagedEntries bool
 	managedPaths        []string
 	bundleBaseline      string
 	Warnings            []string
@@ -588,7 +589,13 @@ func readArtifactMetadata(ctx context.Context, workspace, kind, directory string
 func inspectArtifactSnapshot(ctx context.Context, workspace string, item Item, maxEntries int) (Item, error) {
 	directory := filepath.Join(workspace, filepath.FromSlash(item.Path))
 	canonical := filepath.Join(workspace, filepath.FromSlash(item.CanonicalPath))
-	tree, current, err := artifactSnapshotFingerprints(ctx, directory, canonical, maxEntries)
+	// Deletion removes the entire snapshot, including any local files outside
+	// the tracked payloads. Record them in the same walk as the tree digest.
+	tree, current, err := artifactSnapshotFingerprints(ctx, directory, canonical, maxEntries, func(name string, isDir bool) {
+		if isDir || !slices.Contains(item.managedPaths, item.Path+"/"+name) {
+			item.HasUnmanagedEntries = true
+		}
+	})
 	item.TreeFingerprint = tree
 	return classifyArtifactState(item, directory, current, err)
 }

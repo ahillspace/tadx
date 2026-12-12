@@ -58,7 +58,9 @@ A move or deletion can select an artifact by its workspace-relative path, or by 
 Use `--preview` to inspect the exact local change before applying it.
 
 `tadx workspace artifact delete` removes one exact local artifact.
-A dirty artifact also requires `--force`, and the artifact is revalidated atomically before removal.
+Deletion requires `--force` for changed payloads or unrecognized files and directories inside the artifact.
+The deletion preview reports `dirty: true` for either case, even when the managed payload is clean or missing.
+TADX revalidates the entire artifact before removal.
 Remote content deletion remains a separate resource action.
 
 ## Unregister, delete, and clean

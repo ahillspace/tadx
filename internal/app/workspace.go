@@ -443,7 +443,7 @@ func moveArtifact(item artifact.Item) workspaceaction.MoveArtifact {
 	return workspaceaction.MoveArtifact{Kind: item.Kind, LUID: item.LUID, Name: item.Name, Path: item.Path, State: item.State, ServerOrigin: item.ServerOrigin, SiteLUID: item.SiteLUID, BaselineFingerprint: item.BaselineFingerprint, CurrentFingerprint: item.CurrentFingerprint, Warnings: append([]string(nil), item.Warnings...)}
 }
 func deleteArtifact(item artifact.Item) workspaceaction.ArtifactTarget {
-	return workspaceaction.ArtifactTarget{Kind: item.Kind, LUID: item.LUID, Name: item.Name, Path: item.Path, State: item.State, CanonicalPath: item.CanonicalPath, ServerOrigin: item.ServerOrigin, SiteLUID: item.SiteLUID, BaselineFingerprint: item.BaselineFingerprint, CurrentFingerprint: item.CurrentFingerprint, TreeFingerprint: item.TreeFingerprint, Warnings: append([]string(nil), item.Warnings...)}
+	return workspaceaction.ArtifactTarget{Kind: item.Kind, LUID: item.LUID, Name: item.Name, Path: item.Path, State: item.State, CanonicalPath: item.CanonicalPath, ServerOrigin: item.ServerOrigin, SiteLUID: item.SiteLUID, BaselineFingerprint: item.BaselineFingerprint, CurrentFingerprint: item.CurrentFingerprint, TreeFingerprint: item.TreeFingerprint, HasUnmanagedEntries: item.HasUnmanagedEntries, Warnings: append([]string(nil), item.Warnings...)}
 }
 
 func workspaceIdentity(item workspacecore.Record) workspaceaction.Workspace {

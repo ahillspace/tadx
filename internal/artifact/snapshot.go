@@ -14,13 +14,13 @@ import (
 )
 
 func artifactTreeFingerprint(ctx context.Context, root string) (string, error) {
-	tree, _, err := artifactSnapshotFingerprints(ctx, root, "", 0)
+	tree, _, err := artifactSnapshotFingerprints(ctx, root, "", 0, nil)
 	return tree, err
 }
 
 // artifactSnapshotFingerprints feeds the canonical file into both digests in
 // the same read. The tree digest retains its existing byte-for-byte format.
-func artifactSnapshotFingerprints(ctx context.Context, root, canonical string, maxEntries int) (string, string, error) {
+func artifactSnapshotFingerprints(ctx context.Context, root, canonical string, maxEntries int, observe func(string, bool)) (string, string, error) {
 	digest := sha256.New()
 	canonicalDigest := sha256.New()
 	canonicalFound := false
@@ -33,6 +33,9 @@ func artifactSnapshotFingerprints(ctx context.Context, root, canonical string, m
 		}
 	}
 	err := walkArtifactTree(ctx, root, maxEntries, func(path string, entry os.DirEntry, name string) error {
+		if observe != nil {
+			observe(name, entry.IsDir())
+		}
 		if err := binary.Write(digest, binary.BigEndian, uint64(len(name))); err != nil {
 			return err
 		}

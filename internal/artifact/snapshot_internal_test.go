@@ -107,7 +107,7 @@ func TestArtifactSnapshotDistinguishesMissingAndNonregularCanonicalPayload(t *te
 					t.Fatal(err)
 				}
 			}
-			tree, current, err := artifactSnapshotFingerprints(t.Context(), root, canonical, 0)
+			tree, current, err := artifactSnapshotFingerprints(t.Context(), root, canonical, 0, nil)
 			switch entry {
 			case "regular":
 				if err != nil || tree == "" || current != fingerprint([]byte("<workbook/>")) {
@@ -241,14 +241,14 @@ func TestSnapshotEntryLimitIncludesRootAndStopsBeforeReadingExcessEntries(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, current, err := artifactSnapshotFingerprints(t.Context(), root, canonical, 2)
+	tree, current, err := artifactSnapshotFingerprints(t.Context(), root, canonical, 2, nil)
 	if err != nil || tree != want || current != fingerprint([]byte("payload")) {
 		t.Fatalf("snapshot at limit = %q, %q, %v", tree, current, err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "sidecar"), []byte("notes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := artifactSnapshotFingerprints(t.Context(), root, canonical, 2); err == nil || !strings.Contains(err.Error(), "exceeds 2 entries") {
+	if _, _, err := artifactSnapshotFingerprints(t.Context(), root, canonical, 2, nil); err == nil || !strings.Contains(err.Error(), "exceeds 2 entries") {
 		t.Fatalf("limit-plus-one error = %v", err)
 	}
 	var visited []string

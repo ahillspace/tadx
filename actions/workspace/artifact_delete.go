@@ -33,6 +33,7 @@ type ArtifactTarget struct {
 	BaselineFingerprint string   `json:"baseline_fingerprint,omitempty"`
 	CurrentFingerprint  string   `json:"current_fingerprint,omitempty"`
 	TreeFingerprint     string   `json:"-"`
+	HasUnmanagedEntries bool     `json:"-"`
 	Warnings            []string `json:"-"`
 }
 
@@ -124,13 +125,13 @@ func (a *Service) planDeleteArtifact(ctx context.Context, input DeleteArtifactIn
 	if artifact.Kind == "" || artifact.LUID == "" || artifact.Path == "" || artifact.TreeFingerprint == "" || (!canonicalOptional && artifact.CurrentFingerprint == "") {
 		return DeleteArtifactPlan{}, deleteArtifactRuntimeError("artifact deletion target has incomplete authoritative identity")
 	}
-	return DeleteArtifactPlan{Mode: "preview", Operation: "workspace.artifact.delete", Workspace: input.Workspace, Artifact: artifact, Dirty: artifact.State == "dirty", Force: input.Force}, nil
+	return DeleteArtifactPlan{Mode: "preview", Operation: "workspace.artifact.delete", Workspace: input.Workspace, Artifact: artifact, Dirty: artifact.State == "dirty" || artifact.HasUnmanagedEntries, Force: input.Force}, nil
 }
 
 // Apply performs only an internally produced exact plan.
 func (a *Service) applyDeleteArtifact(ctx context.Context, plan DeleteArtifactPlan) (DeleteArtifactResult, error) {
 	if plan.Dirty && !plan.Force {
-		return DeleteArtifactResult{}, &errs.Error{ID: "workspace.artifact.delete.dirty", Kind: errs.KindOperation, Operation: "workspace.artifact.delete", Resource: plan.Artifact.LUID, Summary: "Dirty artifact deletion requires explicit force.", Cause: errors.New("a managed artifact file differs from its pulled baseline"), Retryable: errs.Bool(false), CorrectiveAction: "Review local changes, then add --force only when deletion is intended."}
+		return DeleteArtifactResult{}, &errs.Error{ID: "workspace.artifact.delete.dirty", Kind: errs.KindOperation, Operation: "workspace.artifact.delete", Resource: plan.Artifact.LUID, Summary: "Dirty artifact deletion requires explicit force.", Cause: errors.New("the artifact contains changed or unrecognized files"), Retryable: errs.Bool(false), CorrectiveAction: "Review local changes, then add --force only when deletion is intended."}
 	}
 	deleted, err := a.ArtifactStore.DeleteArtifact(ctx, ArtifactDeleteRequest{Workspace: plan.Workspace, Expected: plan.Artifact})
 	if err != nil {

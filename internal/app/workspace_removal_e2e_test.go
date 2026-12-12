@@ -133,3 +133,67 @@ func TestWorkspaceDeletionProtectsUnmanagedArtifactFilesThroughCLI(t *testing.T)
 		})
 	}
 }
+
+func TestArtifactDeletionProtectsUnmanagedFilesThroughCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra string
+		missing     bool
+	}{
+		{"clean", "", false},
+		{"notes", "notes.txt", false},
+		{"nested", "drafts/view.md", false},
+		{"missing payload", ".tadx.lock", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := tc.extra
+			options := app.Options{ConfigPath: filepath.Join(t.TempDir(), "config.yaml")}
+			root := createNamedWorkspace(t, options.ConfigPath, "development")
+			pulled, err := artifact.NewWorkbookManager(nil).Pull(t.Context(), artifact.WorkbookPull{
+				Workspace: root, Filename: "Finance.twb", PayloadPath: app.PayloadFile(t, []byte("<workbook/>")),
+				Metadata: artifact.WorkbookMetadata{Name: "Finance", TableauID: "wb-1", SourceServerOrigin: "https://tableau.example.test", SourceSiteLUID: "site-1", SourceEnvironment: "dev", SourceSite: "sandbox", SourceProjectName: "Ops", SourceProjectID: "project-1"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			note := filepath.Join(pulled.ArtifactPath, filepath.FromSlash(extra))
+			if extra != "" {
+				if err := os.MkdirAll(filepath.Dir(note), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(note, []byte("local work"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if tc.missing {
+					if err := os.Remove(pulled.CanonicalPath); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			run := func(flags ...string) (int, string) {
+				args := []string{"workspace", "artifact", "delete", "--workspace", "development", "--kind", "workbook", "--id", "wb-1"}
+				var out bytes.Buffer
+				code := app.Run(t.Context(), append(args, flags...), &out, options)
+				return code, out.String()
+			}
+			if code, out := run("--preview"); code != 0 || !strings.Contains(out, "dirty: "+strconv.FormatBool(extra != "")) || (extra != "" && !strings.Contains(out, "--force")) {
+				t.Errorf("preview: exit=%d %s", code, out)
+			}
+			if extra != "" {
+				if code, out := run(); code == 0 || !strings.Contains(out, "workspace.artifact.delete.dirty") {
+					t.Errorf("unmanaged files must require force: exit=%d %s", code, out)
+				}
+				if data, err := os.ReadFile(note); err != nil || string(data) != "local work" {
+					t.Fatalf("local work lost: %q, %v", data, err)
+				}
+				if code, out := run("--force"); code != 0 {
+					t.Fatalf("forced deletion: %s", out)
+				}
+			} else if code, out := run(); code != 0 {
+				t.Fatalf("clean deletion: %s", out)
+			}
+			if _, err := os.Stat(pulled.ArtifactPath); !os.IsNotExist(err) {
+				t.Fatalf("deleted artifact still present: %v", err)
+			}
+		})
+	}
+}
