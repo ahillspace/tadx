@@ -151,3 +151,21 @@ func TestOversizedPublicationKeepsCompletedBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactOnlyPublicationDestinationRecovery(t *testing.T) {
+	record := operationrun.Record{ID: "run-test", Operation: "workbook.publish", Phase: operationrun.PhaseCompleted,
+		CompactResult: json.RawMessage(`{"status":"succeeded","result":{"verification":"destination_pending"}}`)}
+	for _, want := range []string{"tadx job inspect --operation-id run-test", ""} {
+		view := operationView(record, false)
+		if view.CheckStatus != want {
+			t.Errorf("operation check_status = %q, want %q", view.CheckStatus, want)
+		}
+		for _, result := range []any{view.Snapshot, view.FullSnapshot} {
+			snapshot := result.(map[string]any)
+			if got, _ := snapshot["check_status"].(string); got != want {
+				t.Errorf("snapshot check_status = %q, want %q", got, want)
+			}
+		}
+		record.CompactResult = json.RawMessage(`{"status":"succeeded","result":{"verification":"confirmed"}}`)
+	}
+}

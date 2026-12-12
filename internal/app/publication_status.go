@@ -146,7 +146,7 @@ func operationView(record operationrun.Record, alive bool) *jobactions.Operation
 		FullSnapshot: publicationSnapshot(record, true, stopped),
 	}
 	view.Environment, view.Site = publicationTarget(record)
-	if record.Phase != operationrun.PhaseCompleted || publicationNeedsDestination(record.FullResult) {
+	if record.Phase != operationrun.PhaseCompleted || publicationDestinationUnresolved(record) {
 		view.CheckStatus = publicationCheckCommand(record)
 	}
 	return view
@@ -869,6 +869,14 @@ func publicationSnapshotStatus(record operationrun.Record) string {
 		}
 	}
 	return ""
+}
+
+func publicationDestinationUnresolved(record operationrun.Record) bool {
+	data := record.FullResult
+	if len(data) == 0 {
+		data = record.CompactResult
+	}
+	return publicationNeedsDestination(data)
 }
 
 func publicationNeedsDestination(data []byte) bool {

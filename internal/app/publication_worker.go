@@ -538,7 +538,7 @@ func publicationSnapshot(record operationrun.Record, full, stopped bool) any {
 		}
 		result["status"] = state
 	}
-	if record.Phase != operationrun.PhaseCompleted || containsUnfinished(record.FullResult) || publicationNeedsDestination(record.FullResult) {
+	if record.Phase != operationrun.PhaseCompleted || containsUnfinished(record.FullResult) || publicationDestinationUnresolved(record) {
 		result["check_status"] = publicationCheckCommand(record)
 	}
 	if stopped {
