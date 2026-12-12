@@ -39,6 +39,7 @@ func TestProjectIDWorkbookListThroughCLI(t *testing.T) {
 				return
 			}
 			workbooks := []string{
+				`<workbook id="wb-draft" name="Draft"><location type="PersonalSpace" id="space-1"/></workbook>`,
 				`<workbook id="wb-other-1" name="A Unrelated Copy"><project id="project-other" name="Other Project"/><owner id="user-1"/></workbook>`,
 				`<workbook id="wb-1" name="Published Copy"><project id="project-1" name="Publish Project"/><owner id="user-1"/></workbook>`,
 				`<workbook id="wb-other-2" name="Z Unrelated Copy"><project id="project-other" name="Other Project"/><owner id="user-1"/></workbook>`,
@@ -59,19 +60,26 @@ func TestProjectIDWorkbookListThroughCLI(t *testing.T) {
 
 	var output strings.Builder
 	exit := app.Run(t.Context(), []string{
+		"content", "workbook", "list", "--environment", "production", "--limit", "4",
+	}, &output, app.Options{ConfigPath: writePhaseOneConfig(t, server.URL), HTTPClient: server.Client()})
+	if exit != 0 || !strings.Contains(output.String(), "wb-draft") || !strings.Contains(output.String(), "wb-1") || strings.Contains(output.String(), "space-1") {
+		t.Errorf("mixed workbook page: exit=%d output=%s", exit, output.String())
+	}
+	output.Reset()
+	exit = app.Run(t.Context(), []string{
 		"content", "workbook", "list", "--environment", "production", "--project-id", "project-1", "--limit", "1",
 	}, &output, app.Options{ConfigPath: writePhaseOneConfig(t, server.URL), HTTPClient: server.Client()})
 	if exit != 0 {
 		t.Fatalf("exit=%d output=%s", exit, output.String())
 	}
-	if strings.Contains(output.String(), "Unknown filter key") || !strings.Contains(output.String(), "project-1") || strings.Contains(output.String(), "project-other") {
+	if strings.Contains(output.String(), "Unknown filter key") || !strings.Contains(output.String(), "project-1") || strings.Contains(output.String(), "project-other") || strings.Contains(output.String(), "wb-draft") {
 		t.Fatalf("project ID lookup was not exact: output=%s", output.String())
 	}
 	output.Reset()
 	exit = app.Run(t.Context(), []string{
 		"content", "workbook", "list", "--environment", "production", "--project-id", "project-1", "--all",
 	}, &output, app.Options{ConfigPath: writePhaseOneConfig(t, server.URL), HTTPClient: server.Client()})
-	if exit != 0 || !strings.Contains(output.String(), "project-1") || strings.Contains(output.String(), "project-other") {
+	if exit != 0 || !strings.Contains(output.String(), "project-1") || strings.Contains(output.String(), "project-other") || strings.Contains(output.String(), "wb-draft") {
 		t.Fatalf("--all project ID lookup was not exact: exit=%d output=%s", exit, output.String())
 	}
 	mu.Lock()

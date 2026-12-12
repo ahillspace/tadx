@@ -188,11 +188,8 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 		}
 		requestID = page.TableauRequestID
 		for _, item := range page.Items {
-			if item.LUID == "" {
-				return Page{}, fmt.Errorf("workbook %q omitted its authoritative LUID", item.Name)
-			}
-			if item.ProjectLUID == "" {
-				return Page{}, fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", item.Name, item.LUID)
+			if err := validateListedWorkbook(item); err != nil {
+				return Page{}, err
 			}
 			_, alreadySeen := seen[item.LUID]
 			if err := recordWorkbookIdentity(seen, item); err != nil {
@@ -231,37 +228,50 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 	return Page{Number: input.PageNumber, Size: input.PageSize, Total: total, Items: items, RequestID: requestID}, nil
 }
 
+func validateListedWorkbook(item tableauworkbook.Workbook) error {
+	if item.LUID == "" {
+		return fmt.Errorf("workbook %q omitted its authoritative LUID", item.Name)
+	}
+	if item.ProjectLUID == "" && !item.PersonalSpace {
+		return fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", item.Name, item.LUID)
+	}
+	return nil
+}
+
 func (a *Adapter) normalizeWorkbookItems(ctx context.Context, rawItems []tableauworkbook.Workbook) ([]Workbook, error) {
 	items := make([]Workbook, len(rawItems))
 	seen := make(map[string]tableauworkbook.Workbook, len(rawItems))
+	projectLUIDs := make([]string, 0, len(rawItems))
+	for _, item := range rawItems {
+		if err := validateListedWorkbook(item); err != nil {
+			return nil, err
+		}
+		if err := recordWorkbookIdentity(seen, item); err != nil {
+			return nil, err
+		}
+		if !item.PersonalSpace {
+			projectLUIDs = append(projectLUIDs, item.ProjectLUID)
+		}
+	}
 	var legacyPaths *projectPathIndex
 	var resolvedPaths map[string]string
 	var err error
-	if a.projects == nil && len(rawItems) > 0 {
+	if a.projects == nil && len(projectLUIDs) > 0 {
 		projects, err := a.allProjects(ctx)
 		if err != nil {
 			return nil, err
 		}
 		legacyPaths = newProjectPathIndex(projects)
-	} else if resolver, ok := a.projects.(projectPathBatchResolver); ok && len(rawItems) > 0 {
-		projectLUIDs := make([]string, 0, len(rawItems))
-		for _, item := range rawItems {
-			projectLUIDs = append(projectLUIDs, item.ProjectLUID)
-		}
+	} else if resolver, ok := a.projects.(projectPathBatchResolver); ok && len(projectLUIDs) > 0 {
 		resolvedPaths, err = resolver.ResolveProjectPaths(ctx, projectLUIDs)
 		if err != nil {
 			return nil, err
 		}
 	}
 	for index, item := range rawItems {
-		if item.LUID == "" {
-			return nil, fmt.Errorf("workbook %q omitted its authoritative LUID", item.Name)
-		}
-		if item.ProjectLUID == "" {
-			return nil, fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", item.Name, item.LUID)
-		}
-		if err := recordWorkbookIdentity(seen, item); err != nil {
-			return nil, err
+		if item.PersonalSpace {
+			items[index] = normalizeWorkbook(item, "")
+			continue
 		}
 		path := resolvedPaths[item.ProjectLUID]
 		if resolvedPaths == nil {

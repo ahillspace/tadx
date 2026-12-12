@@ -109,6 +109,20 @@ func TestAdapterListsOneBoundedWorkbookPage(t *testing.T) {
 	}
 }
 
+func TestWorkbookListsRejectMissingProjectWithoutPersonalSpace(t *testing.T) {
+	c := &inventoryClient{page: tableauworkbook.WorkbookPage{
+		Page:  tableauworkbook.Page{Number: 1, Size: 25, Total: 1},
+		Items: []tableauworkbook.Workbook{{LUID: "wb-1", Name: "Unlocated"}},
+	}}
+	adapter := resource.NewAdapterWithProjectResolver(c, projectPaths{})
+	for _, project := range []string{"", "project-1"} {
+		_, err := adapter.ListWorkbooks(t.Context(), tableauworkbook.ListRequest{PageNumber: 1, PageSize: 25, ProjectLUID: project})
+		if err == nil || !strings.Contains(err.Error(), "authoritative project LUID") {
+			t.Errorf("project %q: error = %v", project, err)
+		}
+	}
+}
+
 func TestAdapterListsWorkbookPageWithOneProjectHierarchyResolution(t *testing.T) {
 	c := &inventoryClient{page: tableauworkbook.WorkbookPage{
 		Page: tableauworkbook.Page{Number: 1, Size: 25, Total: 2},

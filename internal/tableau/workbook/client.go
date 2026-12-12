@@ -37,6 +37,7 @@ type Workbook struct {
 	Name             string
 	ContentURL       string
 	ProjectLUID      string
+	PersonalSpace    bool
 	ProjectName      string
 	OwnerLUID        string
 	Description      string
@@ -322,6 +323,10 @@ func (c *Client) ListWorkbooks(ctx context.Context, input ListRequest) (Workbook
 	items := make([]Workbook, len(envelope.Workbooks))
 	for index, item := range envelope.Workbooks {
 		items[index] = normalizeWorkbook(item)
+		if item.Location.Type == "PersonalSpace" && strings.TrimSpace(item.Project.ID) == "" {
+			items[index].PersonalSpace = true
+			items[index].ProjectLUID = ""
+		}
 		items[index].TableauRequestID = response.TableauRequestID
 	}
 	page, err := normalizePagination(envelope.Pagination, input.PageNumber, input.PageSize, len(items))
@@ -647,7 +652,10 @@ type workbookXML struct {
 	Description *string `xml:"description,attr"`
 	CreatedAt   string  `xml:"createdAt,attr"`
 	UpdatedAt   string  `xml:"updatedAt,attr"`
-	Project     struct {
+	Location    struct {
+		Type string `xml:"type,attr"`
+	} `xml:"location"`
+	Project struct {
 		ID   string `xml:"id,attr"`
 		Name string `xml:"name,attr"`
 	} `xml:"project"`
