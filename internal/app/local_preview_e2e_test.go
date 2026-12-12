@@ -26,6 +26,41 @@ func TestWorkspaceCreatePreviewDoesNotCreateOrRegister(t *testing.T) {
 	}
 }
 
+func TestWorkspaceSetDefaultPreviewDoesNotSuggestStatusBeforeMigration(t *testing.T) {
+	root := t.TempDir()
+	opts := overviewOptions(t, t.TempDir())
+	manager := workspacecore.NewManager(opts.ConfigPath, nil)
+	for _, name := range []string{"current", "legacy"} {
+		if _, err := manager.Create(t.Context(), name, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "legacy", "tadx.yaml"), []byte("version: 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	workspaces := overviewSnapshot(t, root)
+	configuration := overviewSnapshot(t, opts.ConfigPath)
+	code, out := runPreviewCommand(t, []string{"workspace", "set-default", "legacy", "--preview"}, opts)
+	if code != 0 || !strings.Contains(out, "Preview only") || strings.Contains(out, "workspace status") {
+		t.Errorf("preview code=%d output=%s", code, out)
+	}
+	if !reflect.DeepEqual(workspaces, overviewSnapshot(t, root)) || !reflect.DeepEqual(configuration, overviewSnapshot(t, opts.ConfigPath)) {
+		t.Fatal("preview changed workspace files or configuration")
+	}
+	status := []string{"workspace", "status", "--workspace", "legacy"}
+	if code, out := runPreviewCommand(t, status, opts); code == 0 || !strings.Contains(out, "workspace.status.failed") {
+		t.Fatalf("status before selection code=%d output=%s", code, out)
+	}
+	code, out = runPreviewCommand(t, []string{"workspace", "set-default", "legacy"}, opts)
+	if code != 0 || !strings.Contains(out, "workspace status --workspace legacy") {
+		t.Fatalf("selection code=%d output=%s", code, out)
+	}
+	if code, out := runPreviewCommand(t, status, opts); code != 0 {
+		t.Fatalf("status after selection code=%d output=%s", code, out)
+	}
+}
+
 func TestWorkspaceLocalPreviewsPreserveState(t *testing.T) {
 	root := t.TempDir()
 	opts := overviewOptions(t, root)

@@ -48,11 +48,10 @@ func (a *Service) SetDefault(ctx context.Context, input SetDefaultInput) (SetDef
 	if item.Name == "" || item.ID == "" || item.Root == "" {
 		return SetDefaultOutput{}, setDefaultRuntimeError("workspace default selection returned an incomplete identity")
 	}
-	status := "default-set"
 	if input.Preview {
-		status = "preview"
+		return SetDefaultOutput{Status: "preview", Workspace: item, Help: []string{"Preview only. No workspace files or configuration changed."}}, nil
 	}
-	return SetDefaultOutput{Status: status, Workspace: item, Help: []string{commandhint.Command("workspace", "status", "--workspace", item.Name)}}, nil
+	return SetDefaultOutput{Status: "default-set", Workspace: item, Help: []string{commandhint.Command("workspace", "status", "--workspace", item.Name)}}, nil
 }
 
 func setDefaultUsage(message string) error {
