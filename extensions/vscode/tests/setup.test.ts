@@ -417,6 +417,38 @@ function processAlive(pid: number): boolean {
   }
 }
 
+test('POSIX setup follows the client working directory before a managed PATH entry', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tadx-extension-path-'));
+  const previous = process.env.PATH;
+  const cwd = process.cwd();
+  try {
+    const bin = join(root, '.local', 'bin');
+    await mkdir(bin, { recursive: true });
+    const custom = join(root, 'local', 'tadx');
+    await mkdir(join(root, 'local', 'nested'), { recursive: true });
+    await symlink(join(root, 'local', 'nested'), join(root, 'link'));
+    await writeFile(join(bin, 'tadx'), `#!/bin/sh\necho '{"version":"0.9.0"}'\n`, { mode: 0o700 });
+    await writeFile(custom, `#!/bin/sh\necho '{"version":"0.8.0"}'\n`, { mode: 0o700 });
+    for (const directory of ['local', 'link/..', '']) {
+      process.chdir(directory ? root : dirname(custom));
+      process.env.PATH = `${directory}:${bin}`;
+      const service = new SetupService({ extensionPath: root, home: root, environment: { PATH: process.env.PATH } });
+      const { version } = await new TadxClient('tadx').version();
+      assert.equal(version, '0.8.0');
+      assert.deepEqual(await service.inspect('tadx'), { executablePath: await realpath(custom), version, managed: false });
+      await assert.rejects(service.prepareUpdate('tadx', release), /custom or package manager/);
+    }
+    const service = new SetupService({ extensionPath: root, home: root, environment: { Path: bin } });
+    await assert.rejects(service.inspect('tadx'), /choose/i);
+    await assert.rejects(service.prepareUpdate('tadx', release), /choose/i);
+  } finally {
+    process.chdir(cwd);
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('POSIX setup inspection skips non-executable PATH entries like the CLI client', { skip: process.platform === 'win32' }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'tadx-extension-path-'));
   const previous = process.env.PATH;

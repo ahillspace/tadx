@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { access, lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { access, lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { MaintenanceError } from './cli.js';
@@ -264,7 +264,7 @@ export class SetupService {
       || !document.version.trim() || 'error' in document) throw new SetupError('The selected executable did not return a valid TADX version.');
     if (before !== await fingerprint(path)) throw new SetupError('The selected executable changed during inspection. Inspect it again.');
     let managed = false;
-    try { managed = samePath(candidate, path) && samePath(path, await this.standardTarget()); }
+    try { managed = samePath(resolve(candidate), path) && samePath(path, await this.standardTarget()); }
     catch (error) { if (!(error instanceof SetupError)) throw error; }
     return { installation: { executablePath: path, version: document.version, managed }, fingerprint: before };
   }
@@ -351,14 +351,23 @@ export class SetupService {
     if (!value.trim() || value.includes('\0')) throw new SetupError('Choose a TADX executable.');
     const explicit = isAbsolute(value) || value.includes('/') || value.includes('\\');
     const searchPosixPath = !explicit && process.platform !== 'win32';
-    const candidates = explicit ? [resolve(value)]
-      : (Object.entries(this.environment).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '').split(delimiter)
-        .filter(directory => isAbsolute(directory)).map(directory => join(directory, process.platform === 'win32' && !value.toLowerCase().endsWith('.exe') ? `${value}.exe` : value));
+    let candidates: string[];
+    if (explicit) candidates = [resolve(value)];
+    else if (searchPosixPath) {
+      const path = this.environment.PATH;
+      if (path === undefined) throw new SetupError('PATH is unset on this workspace host. Choose a TADX executable.');
+      // Like the client spawn, use the host working directory for relative and empty entries.
+      // Leave '..' for the filesystem to resolve through any directory links.
+      candidates = path.split(delimiter).map(directory => directory ? `${directory}/${value}` : value);
+    } else {
+      const path = Object.entries(this.environment).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
+      candidates = path.split(delimiter).filter(directory => isAbsolute(directory))
+        .map(directory => join(directory, value.toLowerCase().endsWith('.exe') ? value : `${value}.exe`));
+    }
     for (const candidate of candidates) {
       try {
-        if (!(await lstat(await realpath(candidate))).isFile()) continue;
         if (searchPosixPath) await access(candidate, constants.X_OK);
-        return candidate;
+        if ((await stat(candidate)).isFile()) return candidate;
       } catch (error) {
         if (searchPosixPath && error instanceof Error && 'code' in error && error.code === 'EACCES') continue;
         if (!missing(error)) throw error;
