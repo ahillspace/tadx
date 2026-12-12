@@ -331,8 +331,8 @@ func TestContentBatchRejectsDuplicateAndInvalidSelectorsBeforeAnyAction(t *testi
 			{"pull", []string{"--id", "first", "--project", "Ops"}},
 			{"pull", []string{"--id", "first", "--id", ""}},
 			{"pull", []string{"--id", "first", "--id", "second", "--name", "Name"}},
-			{"publish", []string{"--artifact", "artifacts/" + kind + "/valid", "--artifact", "../invalid", "--overwrite"}},
-			{"publish", []string{"--artifact", "artifacts/" + kind + "/first", "--artifact", "artifacts/" + kind + "/second", "--name", "Shared", "--overwrite"}},
+			{"publish", []string{"--artifact", "artifacts/" + kind + "/valid", "--artifact", "../invalid", "--overwrite", "--project-id", "project-1"}},
+			{"publish", []string{"--artifact", "artifacts/" + kind + "/first", "--artifact", "artifacts/" + kind + "/second", "--name", "Shared", "--overwrite", "--project-id", "project-1"}},
 		} {
 			b := &batchCalls{}
 			cmd := batchCommand(kind, tc.verb, b, &batchRenderer{})
