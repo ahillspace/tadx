@@ -185,9 +185,8 @@ func TestWorkflowEvidence(t *testing.T) {
 		t.Fatalf("unsupported workflow %q; use workbook.pull or all", workflow)
 	}
 
-	selection, trace, summary, selectionRules, limitations := workbookPullSelection(t, root)
-	allGoFiles := allRepositoryGoFiles(t, root)
-	packageFiles, packagePaths := packageIndexes(t, root, allGoFiles)
+	allGoFiles, packageFiles, packagePaths := packageIndexes(t, root)
+	selection, trace, summary, selectionRules, limitations := workbookPullSelection(t, root, allGoFiles)
 	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packagePaths)
 	compiledTargets, diagnostics := compiledTargetIndex(t, root)
 
@@ -325,7 +324,7 @@ func evidenceDisplayPath(root, path string) string {
 	return filepath.ToSlash(filepath.Join(relativeRootLabel(root), relative))
 }
 
-func workbookPullSelection(t *testing.T, root string) (workflowSelection, []workflowTraceEdge, string, []string, []string) {
+func workbookPullSelection(t *testing.T, root string, allGoFiles []string) (workflowSelection, []workflowTraceEdge, string, []string, []string) {
 	t.Helper()
 	selection := newWorkflowSelection()
 	add := func(role, reason string, paths ...string) {
@@ -413,7 +412,7 @@ func workbookPullSelection(t *testing.T, root string) (workflowSelection, []work
 	add("workflow tests", "tests the workbook artifact persistence contract", "internal/artifact/bundle_test.go", "internal/artifact/datasource_composition_test.go", "internal/artifact/datasource_test.go", "internal/artifact/lineage_test.go", "internal/artifact/pull_preview_test.go", "internal/artifact/workbook_datasources_test.go", "internal/artifact/workbook_datasources_cancellation_test.go", "internal/artifact/workbook_internal_test.go", "internal/artifact/workbook_test.go")
 	add("workflow tests", "tests the optional background worker and operation recovery branch", "internal/app/publication_worker_e2e_test.go", "internal/app/publication_batch_worker_e2e_test.go", "internal/app/publication_status_recovery_e2e_test.go", "internal/app/pull_quiet_e2e_test.go")
 	terms := []string{"workbook.pull", "workbookpull", "WorkbookPull", "pullService", "include-pds", "nativeDownload"}
-	for _, relative := range allRepositoryGoFiles(t, root) {
+	for _, relative := range allGoFiles {
 		if !strings.HasSuffix(relative, "_test.go") {
 			continue
 		}
@@ -463,8 +462,7 @@ func workbookPullSelection(t *testing.T, root string) (workflowSelection, []work
 func writeWorkflowCatalogEvidence(t *testing.T, root string) {
 	t.Helper()
 	definitions := capability.All()
-	allGoFiles := allRepositoryGoFiles(t, root)
-	packageFiles, packagePaths := packageIndexes(t, root, allGoFiles)
+	allGoFiles, packageFiles, packagePaths := packageIndexes(t, root)
 	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packagePaths)
 	compiledTargets, diagnostics := compiledTargetIndex(t, root)
 	selection := newWorkflowSelection()
@@ -726,38 +724,24 @@ func renderWorkflowCatalogContext(evidence workflowCatalogEvidence) string {
 	return builder.String()
 }
 
-func allRepositoryGoFiles(t *testing.T, root string) []string {
+func packageIndexes(t *testing.T, root string) ([]string, map[string][]string, map[string]string) {
 	t.Helper()
 	sources, err := architecture.GoSourceFiles(root)
 	if err != nil {
 		t.Fatalf("scan repository Go files: %v", err)
 	}
-	var result []string
-	for _, source := range sources {
-		result = append(result, source.Path)
-	}
-	return result
-}
-
-func packageIndexes(t *testing.T, root string, files []string) (map[string][]string, map[string]string) {
-	t.Helper()
+	files := make([]string, 0, len(sources))
 	packageFiles := make(map[string][]string)
-	packagePaths := make(map[string]string)
-	sources, err := architecture.GoSourceFiles(root)
-	if err != nil {
-		t.Fatalf("resolve repository modules: %v", err)
-	}
+	packagePaths := make(map[string]string, len(sources))
 	for _, source := range sources {
+		files = append(files, source.Path)
 		packagePaths[source.Path] = source.PackagePath
-	}
-	for _, path := range files {
-		packagePath := packagePaths[path]
-		packageFiles[packagePath] = append(packageFiles[packagePath], path)
+		packageFiles[source.PackagePath] = append(packageFiles[source.PackagePath], source.Path)
 	}
 	for packagePath := range packageFiles {
 		sort.Strings(packageFiles[packagePath])
 	}
-	return packageFiles, packagePaths
+	return files, packageFiles, packagePaths
 }
 
 func importIndexes(t *testing.T, root string, files []string, packagePaths map[string]string) (map[string][]string, []workflowPackageImport) {
