@@ -36,7 +36,7 @@ func TestInstallReportsPackageStateWhenRollbackIsIncomplete(t *testing.T) {
 	}{
 		{
 			name:       "committed package cannot be withdrawn",
-			fail:       func(from, to string) bool { return from == tadxPath && strings.Contains(to, ".tadx-stage-") },
+			fail:       func(from, to string) bool { return from == tadxPath && strings.Contains(to, ".tadx-skill-staging") },
 			wantStatus: map[string]string{"tadx": "replaced", "tadx-pulse": "unchanged"},
 		},
 		{
@@ -95,7 +95,7 @@ func TestAutoInstallKeepsPackageStateOfATargetWithIncompleteRollback(t *testing.
 	in := Installer{Home: func() (string, error) { return home, nil }}
 	in.rename = func(root *os.Root, from, to string) error {
 		committingPulse := to == ".codex/skills/tadx-pulse" && strings.Contains(from, ".tadx-stage-")
-		withdrawingTadx := from == ".codex/skills/tadx" && strings.Contains(to, ".tadx-stage-")
+		withdrawingTadx := from == ".codex/skills/tadx" && strings.Contains(to, ".tadx-skill-staging")
 		if committingPulse || withdrawingTadx {
 			return errors.New("sharing violation")
 		}
@@ -180,5 +180,90 @@ func TestInstallRemovesAbandonedStagingDirectories(t *testing.T) {
 		if strings.HasPrefix(entry.Name(), ".tadx-stage-") && entry.Type().IsDir() {
 			t.Fatalf("stage directory remains after install: %s", entry.Name())
 		}
+	}
+}
+
+func TestInstallRollbackPreservesConcurrentSave(t *testing.T) {
+	const destination = ".codex/skills/tadx"
+	for _, timing := range []string{"receipt failure", "withdrawal"} {
+		t.Run(timing, func(t *testing.T) {
+			home := t.TempDir()
+			old := seedOldInstalledSkill(t, home, "codex")
+			in := Installer{Home: func() (string, error) { return home, nil }}
+			save := func(root *os.Root) {
+				if err := root.WriteFile(destination+"/notes.txt", []byte("new notes"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in.commitReceipt = func(root *os.Root, _, _ string) error {
+				if timing == "receipt failure" {
+					save(root)
+				}
+				return errors.New("receipt unavailable")
+			}
+			in.rename = func(root *os.Root, from, to string) error {
+				if timing == "withdrawal" && from == destination && !strings.Contains(to, ".tadx-skill-backups") {
+					save(root)
+				}
+				return root.Rename(from, to)
+			}
+			result, err := in.Install(t.Context(), "codex", false, false)
+			data, readErr := os.ReadFile(filepath.Join(home, destination, "notes.txt"))
+			if readErr != nil || string(data) != "new notes" {
+				t.Errorf("saved notes = %q, %v", data, readErr)
+			}
+			if err == nil || !strings.Contains(err.Error(), "rollback is incomplete") || result.Status != "partial" || len(result.Skills) != 2 {
+				t.Fatalf("result = %#v, error = %v", result, err)
+			}
+			root, err := os.OpenRoot(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			skill := result.Skills[0]
+			if got, err := fingerprint(root, skill.Backup); err != nil || got != old {
+				t.Fatalf("previous package = %q, %v", got, err)
+			}
+			if got, err := fingerprint(root, destination); err != nil || got != skill.SHA256 || skill.Files != 0 || skill.Status != "replaced" || result.Skills[1].Status != "absent" {
+				t.Fatalf("package state = %#v, fingerprint = %q, %v", result, got, err)
+			}
+		})
+	}
+}
+
+func TestInstallRollbackReportsSavedPackageWhenReturnFails(t *testing.T) {
+	home := t.TempDir()
+	in := Installer{Home: func() (string, error) { return home, nil }}
+	const destination = ".codex/skills/tadx"
+	var retained string
+	in.rename = func(root *os.Root, from, to string) error {
+		switch {
+		case to == destination+"-pulse":
+			if err := root.WriteFile(destination+"/notes.txt", []byte("new notes"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return errors.New("pulse commit failed")
+		case from == destination:
+			retained = to
+		case from == retained:
+			return errors.New("return failed")
+		}
+		return root.Rename(from, to)
+	}
+	result, err := in.Install(t.Context(), "codex", false, false)
+	if err == nil || result.Status != "partial" || len(result.Skills) != 2 || result.Skills[0].Status != "absent" {
+		t.Fatalf("result = %#v, error = %v", result, err)
+	}
+	if !strings.HasPrefix(retained, ".codex/.tadx-skill-staging/") || len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], retained) {
+		t.Fatalf("recovery path = %q, warnings = %v", retained, result.Warnings)
+	}
+	// A later install cleans abandoned stages but must leave recovery files intact.
+	in.rename = nil
+	if _, err := in.Install(t.Context(), "codex", false, false); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, retained, "notes.txt"))
+	if err != nil || string(data) != "new notes" {
+		t.Fatalf("saved notes = %q, %v", data, err)
 	}
 }

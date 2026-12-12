@@ -371,10 +371,22 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 		for index := len(plans) - 1; index >= 0; index-- {
 			plan := plans[index]
 			if plan.committed {
-				// Move the new package back into its owned staging location.
-				if err := in.renamePackage(root, plan.skill.Path, plan.stage); err != nil {
+				// Withdraw outside automatic stage cleanup until we know the
+				// package still contains only the files we installed.
+				withdrawn, err := removalDestination(root, plan)
+				if err != nil || in.renamePackage(root, plan.skill.Path, withdrawn) != nil {
 					return Result{Status: "partial", Skills: rollbackStates(plans), Warnings: result.Warnings}, incomplete
 				}
+				current, err := fingerprint(root, withdrawn)
+				if err != nil || current != plan.skill.SHA256 {
+					plan.skill.SHA256, plan.skill.Files = current, 0
+					if err := in.renamePackage(root, withdrawn, plan.skill.Path); err != nil {
+						plan.committed = false
+						result.Warnings = append(result.Warnings, "Inspect the retained "+plan.skill.Name+" package at "+withdrawn)
+					}
+					return Result{Status: "partial", Skills: rollbackStates(plans), Warnings: result.Warnings}, incomplete
+				}
+				plan.stage = withdrawn
 				plan.committed = false
 			}
 			if plan.backup != "" {
