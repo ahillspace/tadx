@@ -337,22 +337,31 @@ func encodeWorkbookMetadata(metadata WorkbookMetadata) ([]byte, error) {
 	return data, nil
 }
 
-// Read validates the current native workbook and returns its publishable file contract.
-func (m *WorkbookManager) Read(ctx context.Context, path string) (WorkbookArtifact, error) {
+// A selector can name the artifact directory or a file inside it. Payload
+// readers also check the selected file against the canonical file identity.
+func inspectArtifactSelector(kind, path string) (string, os.FileInfo, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return WorkbookArtifact{}, err
+		return "", nil, err
 	}
 	info, err := os.Lstat(absolute)
 	if err != nil {
-		return WorkbookArtifact{}, fmt.Errorf("inspect workbook artifact: %w", err)
+		return "", nil, fmt.Errorf("inspect %s artifact: %w", kind, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return WorkbookArtifact{}, fmt.Errorf("workbook artifact selector %q must not be a symbolic link", path)
+		return "", nil, fmt.Errorf("%s artifact selector %q must not be a symbolic link", kind, path)
 	}
-	directory := absolute
-	if !info.IsDir() {
-		directory = filepath.Dir(absolute)
+	if info.IsDir() {
+		return absolute, info, nil
+	}
+	return filepath.Dir(absolute), info, nil
+}
+
+// Read validates the current native workbook and returns its publishable file contract.
+func (m *WorkbookManager) Read(ctx context.Context, path string) (WorkbookArtifact, error) {
+	directory, info, err := inspectArtifactSelector("workbook", path)
+	if err != nil {
+		return WorkbookArtifact{}, err
 	}
 	metadata, err := readMetadata(directory)
 	if err != nil {
@@ -396,20 +405,9 @@ func (m *WorkbookManager) Read(ctx context.Context, path string) (WorkbookArtifa
 // composition root uses it to default a publish target to the artifact's source
 // before an environment adapter is constructed.
 func (m *WorkbookManager) ReadMetadata(_ context.Context, path string) (WorkbookMetadata, error) {
-	absolute, err := filepath.Abs(path)
+	directory, _, err := inspectArtifactSelector("workbook", path)
 	if err != nil {
 		return WorkbookMetadata{}, err
-	}
-	info, err := os.Lstat(absolute)
-	if err != nil {
-		return WorkbookMetadata{}, fmt.Errorf("inspect workbook artifact: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return WorkbookMetadata{}, fmt.Errorf("workbook artifact selector %q must not be a symbolic link", path)
-	}
-	directory := absolute
-	if !info.IsDir() {
-		directory = filepath.Dir(absolute)
 	}
 	metadata, err := readMetadata(directory)
 	if err != nil {

@@ -275,20 +275,9 @@ func (m *DatasourceManager) Pull(ctx context.Context, input DatasourcePull) (_ D
 
 // Read validates a datasource artifact and returns its current native payload.
 func (m *DatasourceManager) Read(ctx context.Context, path string) (DatasourceArtifact, error) {
-	absolute, err := filepath.Abs(path)
+	directory, info, err := inspectArtifactSelector("datasource", path)
 	if err != nil {
 		return DatasourceArtifact{}, err
-	}
-	info, err := os.Lstat(absolute)
-	if err != nil {
-		return DatasourceArtifact{}, fmt.Errorf("inspect datasource artifact: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return DatasourceArtifact{}, fmt.Errorf("datasource artifact selector %q must not be a symbolic link", path)
-	}
-	directory := absolute
-	if !info.IsDir() {
-		directory = filepath.Dir(absolute)
 	}
 	metadata, err := readDatasourceMetadata(directory)
 	if err != nil {
@@ -347,20 +336,9 @@ func (m *DatasourceManager) Read(ctx context.Context, path string) (DatasourceAr
 
 // ReadMetadata returns validated datasource provenance without reading payload bytes.
 func (m *DatasourceManager) ReadMetadata(_ context.Context, path string) (DatasourceMetadata, error) {
-	absolute, err := filepath.Abs(path)
+	directory, _, err := inspectArtifactSelector("datasource", path)
 	if err != nil {
 		return DatasourceMetadata{}, err
-	}
-	info, err := os.Lstat(absolute)
-	if err != nil {
-		return DatasourceMetadata{}, fmt.Errorf("inspect datasource artifact: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return DatasourceMetadata{}, fmt.Errorf("datasource artifact selector %q must not be a symbolic link", path)
-	}
-	directory := absolute
-	if !info.IsDir() {
-		directory = filepath.Dir(absolute)
 	}
 	metadata, err := readDatasourceMetadata(directory)
 	if err != nil {
