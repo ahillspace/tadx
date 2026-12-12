@@ -521,13 +521,13 @@ func (w *GenerationWriter) fingerprint(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		values := make([]any, len(columns))
+		targets := make([]any, len(columns))
+		for index := range values {
+			targets[index] = &values[index]
+		}
 		firstRow := true
 		for rows.Next() {
-			values := make([]any, len(columns))
-			targets := make([]any, len(columns))
-			for index := range values {
-				targets[index] = &values[index]
-			}
 			if err := rows.Scan(targets...); err != nil {
 				rows.Close()
 				return "", err
