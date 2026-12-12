@@ -89,7 +89,7 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 	}
 	target := filepath.Join(root, component)
 	exists := false
-	canonical, baseline, bundleBaseline := "", "", ""
+	canonical, baseline, sidecar, bundleBaseline := "", "", "", ""
 	if _, statErr := os.Stat(root); statErr == nil {
 		switch input.Kind {
 		case "workbook":
@@ -99,7 +99,7 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 			if err == nil && metadata != nil {
 				target, exists = found, true
 				canonical, err = canonicalWorkbookPath(target, metadata.CanonicalPayload)
-				baseline = metadata.LocalBaselineFingerprint
+				baseline, sidecar = metadata.LocalBaselineFingerprint, metadata.LineageSidecar
 			}
 		case "datasource":
 			var metadata *DatasourceMetadata
@@ -111,7 +111,7 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 			if err == nil && metadata != nil {
 				target, exists = found, true
 				canonical, err = canonicalDatasourcePath(target, metadata.CanonicalPayload)
-				baseline = metadata.LocalBaselineFingerprint
+				baseline, sidecar = metadata.LocalBaselineFingerprint, metadata.LineageSidecar
 			}
 		case "flow":
 			var metadata *FlowMetadata
@@ -120,7 +120,7 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 			if err == nil && metadata != nil {
 				target, exists = found, true
 				canonical, err = canonicalFlowPath(target, metadata.CanonicalPayload)
-				baseline = metadata.LocalBaselineFingerprint
+				baseline, sidecar = metadata.LocalBaselineFingerprint, metadata.LineageSidecar
 			}
 		case "pulse-definition":
 			var metadata *PulseDefinitionMetadata
@@ -130,6 +130,7 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 				target, exists = found, true
 				canonical, err = canonicalPulseDefinitionPath(target, metadata.CanonicalPayload)
 				baseline, bundleBaseline = metadata.LocalBaselineFingerprint, metadata.BundleFingerprint
+				sidecar = metadata.bundleSidecar()
 			}
 		case "lineage":
 			var metadata *LineageMetadata
@@ -151,11 +152,11 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 		}
 	}
 	if canonical != "" {
-		current, err := fingerprintFile(ctx, canonical)
+		dirty, err := pullDirty(ctx, canonical, sidecar, baseline)
 		if err != nil {
 			return PullPreviewResult{}, err
 		}
-		if current != baseline && !input.Overwrite {
+		if dirty && !input.Overwrite {
 			return PullPreviewResult{}, fmt.Errorf("%s artifact is dirty; %s", input.Kind, dirtyAdvice)
 		}
 	}

@@ -212,12 +212,11 @@ func (m *WorkbookManager) Pull(ctx context.Context, input WorkbookPull) (_ Workb
 		if err != nil {
 			return WorkbookPullResult{}, err
 		}
-		var currentFingerprint string
-		original, currentFingerprint, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
+		var dirty bool
+		original, dirty, err = pullSnapshot(ctx, canonical, existing.LineageSidecar, existing.LocalBaselineFingerprint)
 		if err != nil {
 			return WorkbookPullResult{}, fmt.Errorf("snapshot existing workbook artifact: %w", err)
 		}
-		dirty := currentFingerprint != existing.LocalBaselineFingerprint
 		if dirty && !input.Overwrite {
 			return WorkbookPullResult{}, fmt.Errorf("workbook artifact %q is dirty; use --overwrite to replace local edits", target)
 		}

@@ -746,11 +746,11 @@ func displacedDatasourceDirty(ctx context.Context, backup string, existing Datas
 	if err := validateManagedDatasource(backup, metadata); err != nil {
 		return false, err
 	}
-	current, err := fingerprintFile(ctx, filepath.Join(backup, metadata.CanonicalPayload))
+	dirty, err := pullDirty(ctx, filepath.Join(backup, metadata.CanonicalPayload), metadata.LineageSidecar, metadata.LocalBaselineFingerprint)
 	if err != nil {
-		return false, fmt.Errorf("fingerprint existing canonical datasource: %w", err)
+		return false, fmt.Errorf("inspect displaced datasource: %w", err)
 	}
-	return current != existing.LocalBaselineFingerprint, nil
+	return dirty, nil
 }
 
 func restoreDatasourceDirectory(backup, target string, operations directoryOperations, cause error) error {

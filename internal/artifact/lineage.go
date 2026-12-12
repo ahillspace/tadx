@@ -123,12 +123,12 @@ func (m *LineageManager) Pull(ctx context.Context, input LineagePull) (_ Lineage
 	}
 	var original string
 	if existing != nil {
-		var current string
-		original, current, err = artifactSnapshotFingerprints(ctx, target, filepath.Join(target, existing.LineagePath), 0, nil)
+		var dirty bool
+		original, dirty, err = pullSnapshot(ctx, filepath.Join(target, existing.LineagePath), "", existing.Fingerprint)
 		if err != nil {
 			return LineagePullResult{}, err
 		}
-		if current != existing.Fingerprint && !input.Overwrite {
+		if dirty && !input.Overwrite {
 			return LineagePullResult{}, errors.New("lineage artifact is dirty; use --overwrite to replace local edits")
 		}
 	}

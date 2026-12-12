@@ -245,12 +245,12 @@ func (m *WorkbookBundleManager) prepareDatasource(ctx context.Context, workspace
 		if pathErr != nil {
 			return preparedDirectory{}, DatasourcePullResult{}, pathErr
 		}
-		var current string
-		original, current, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
+		var dirty bool
+		original, dirty, err = pullSnapshot(ctx, canonical, existing.LineageSidecar, existing.LocalBaselineFingerprint)
 		if err != nil {
 			return preparedDirectory{}, DatasourcePullResult{}, fmt.Errorf("snapshot existing datasource artifact: %w", err)
 		}
-		if current != existing.LocalBaselineFingerprint {
+		if dirty {
 			return preparedDirectory{}, DatasourcePullResult{}, fmt.Errorf("datasource artifact %q is dirty; dependency overwrite requires separate explicit authorization", target)
 		}
 		warnings = append(warnings, "clean datasource artifact refreshed from Tableau")
@@ -366,12 +366,11 @@ func (m *WorkbookBundleManager) prepareWorkbook(ctx context.Context, workspace, 
 		if pathErr != nil {
 			return preparedDirectory{}, WorkbookPullResult{}, pathErr
 		}
-		var current string
-		original, current, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
+		var dirty bool
+		original, dirty, err = pullSnapshot(ctx, canonical, existing.LineageSidecar, existing.LocalBaselineFingerprint)
 		if err != nil {
 			return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("snapshot existing workbook artifact: %w", err)
 		}
-		dirty := current != existing.LocalBaselineFingerprint
 		if dirty && !input.Overwrite {
 			return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("workbook artifact %q is dirty; use --overwrite to replace local edits", target)
 		}

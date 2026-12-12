@@ -540,3 +540,39 @@ func TestWorkbookBundleRetainsSaveWhenRestoreFails(t *testing.T) {
 		t.Fatalf("missing recovery journal: %v", err)
 	}
 }
+
+func TestWorkbookBundleProtectsUnmanagedEntries(t *testing.T) {
+	for _, kind := range []string{"workbook", "dependency"} {
+		t.Run(kind, func(t *testing.T) {
+			workspace := createDatasourceWorkspace(t)
+			manager := NewWorkbookBundleManager(nil)
+			initial, err := manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			refresh := validWorkbookBundle(t, workspace, "v2")
+			dir := initial.Workbook.ArtifactPath
+			if kind == "dependency" {
+				dir = initial.Datasources[1].ArtifactPath
+				refresh.Workbook.Overwrite = true
+			}
+			if err := os.WriteFile(filepath.Join(dir, "notes"), []byte("local"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "dependency" {
+				m := refresh.Workbook.Metadata
+				if _, id, err := PreviewDatasourceDependencies(t.Context(), workspace, m.SourceServerOrigin, m.SourceSiteLUID, m.PublishedDatasources); err == nil || id != "ds-2" || strings.Contains(err.Error(), "--overwrite") {
+					t.Errorf("dependency preview = %q, %v", id, err)
+				}
+			}
+			root := filepath.Join(workspace, "artifacts")
+			before := previewTree(t, root)
+			if _, err := manager.Pull(t.Context(), refresh); err == nil || !strings.Contains(err.Error(), "dirty") {
+				t.Errorf("bundle conflict = %v", err)
+			}
+			if !maps.Equal(before, previewTree(t, root)) {
+				t.Fatal("bundle changed artifacts")
+			}
+		})
+	}
+}

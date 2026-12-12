@@ -152,43 +152,76 @@ func TestAcquisitionPreviewProtectsPulseBundleSeparatelyFromDefinition(t *testin
 	}
 }
 
+func TestPullProtectsUnmanagedEntries(t *testing.T) {
+	for _, kind := range []string{"workbook", "datasource", "flow", "lineage", "pulse-definition"} {
+		t.Run(kind, func(t *testing.T) {
+			input := PullPreview{Workspace: newLineageWorkspace(t), Kind: kind, ResourceKind: "flow", Name: "Example", LUID: "item-1", ServerOrigin: "https://tableau.example.test", SiteLUID: "site-1"}
+			dir := filepath.Dir(createPreviewArtifact(t, input))
+			name := "notes.txt"
+			if kind == "pulse-definition" {
+				name = "bundle.json" // No companion is declared.
+			}
+			extra := filepath.Join(dir, name)
+			if kind == "lineage" {
+				if err := os.Mkdir(extra, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(extra, []byte("local"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := previewTree(t, dir)
+			if _, err := PreviewPull(t.Context(), input); err == nil || !strings.Contains(err.Error(), "--overwrite") {
+				t.Errorf("preview conflict = %v", err)
+			}
+			if _, err := pullPreviewArtifact(t, input); err == nil || !strings.Contains(err.Error(), "--overwrite") {
+				t.Errorf("pull conflict = %v", err)
+			}
+			if !reflect.DeepEqual(before, previewTree(t, dir)) {
+				t.Fatal("refused pull changed artifact")
+			}
+			input.Overwrite = true
+			if _, err := PreviewPull(t.Context(), input); err != nil {
+				t.Fatal(err)
+			}
+			createPreviewArtifact(t, input)
+			if _, err := os.Stat(extra); !os.IsNotExist(err) {
+				t.Fatalf("extra after overwrite = %v", err)
+			}
+		})
+	}
+}
+
 func createPreviewArtifact(t *testing.T, input PullPreview) string {
 	t.Helper()
-	ctx := context.Background()
+	path, err := pullPreviewArtifact(t, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func pullPreviewArtifact(t *testing.T, input PullPreview) (string, error) {
+	t.Helper()
+	ctx := t.Context()
 	switch input.Kind {
 	case "workbook":
-		result, err := NewWorkbookManager(nil).Pull(ctx, WorkbookPull{Workspace: input.Workspace, Filename: "Example.twb", PayloadPath: PayloadFile(t, []byte("<workbook/>")), Metadata: WorkbookMetadata{Name: input.Name, TableauID: input.LUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test", SourceProjectName: "Shared", SourceProjectID: "project-1"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result.CanonicalPath
+		result, err := NewWorkbookManager(nil).Pull(ctx, WorkbookPull{Workspace: input.Workspace, Overwrite: input.Overwrite, Filename: "Example.twb", PayloadPath: PayloadFile(t, []byte("<workbook/>")), Metadata: WorkbookMetadata{Name: input.Name, TableauID: input.LUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test", SourceProjectName: "Shared", SourceProjectID: "project-1"}})
+		return result.CanonicalPath, err
 	case "datasource":
-		result, err := NewDatasourceManager(nil).Pull(ctx, DatasourcePull{Workspace: input.Workspace, Filename: "Example.tds", PayloadPath: PayloadFile(t, []byte("<datasource/>")), Metadata: DatasourceMetadata{Name: input.Name, TableauID: input.LUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test", SourceProjectName: "Shared", SourceProjectID: "project-1"}, Lineage: LineageDocument{Direction: "both", Depth: 1}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result.CanonicalPath
+		result, err := NewDatasourceManager(nil).Pull(ctx, DatasourcePull{Workspace: input.Workspace, Overwrite: input.Overwrite, Filename: "Example.tds", PayloadPath: PayloadFile(t, []byte("<datasource/>")), Metadata: DatasourceMetadata{Name: input.Name, TableauID: input.LUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test", SourceProjectName: "Shared", SourceProjectID: "project-1"}, Lineage: LineageDocument{Direction: "both", Depth: 1}})
+		return result.CanonicalPath, err
 	case "flow":
-		result, err := NewFlowManager(nil).Pull(ctx, FlowPull{Workspace: input.Workspace, Filename: "Example.tfl", PayloadPath: PayloadFile(t, []byte("native")), Metadata: FlowMetadata{Name: input.Name, TableauID: input.LUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test", SourceProjectName: "Shared", SourceProjectID: "project-1", FileType: "tfl"}, Lineage: LineageDocument{Direction: "both", Depth: 1}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result.CanonicalPath
+		result, err := NewFlowManager(nil).Pull(ctx, FlowPull{Workspace: input.Workspace, Overwrite: input.Overwrite, Filename: "Example.tfl", PayloadPath: PayloadFile(t, []byte("native")), Metadata: FlowMetadata{Name: input.Name, TableauID: input.LUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test", SourceProjectName: "Shared", SourceProjectID: "project-1", FileType: "tfl"}, Lineage: LineageDocument{Direction: "both", Depth: 1}})
+		return result.CanonicalPath, err
 	case "lineage":
-		result, err := NewLineageManager(nil).Pull(ctx, LineagePull{Workspace: input.Workspace, Metadata: LineageMetadata{ResourceKind: input.ResourceKind, Name: input.Name, TableauID: input.LUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev"}, Lineage: LineageDocument{Direction: "both", Depth: 1}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return filepath.Join(input.Workspace, filepath.FromSlash(result.LineagePath))
+		result, err := NewLineageManager(nil).Pull(ctx, LineagePull{Workspace: input.Workspace, Overwrite: input.Overwrite, Metadata: LineageMetadata{ResourceKind: input.ResourceKind, Name: input.Name, TableauID: input.LUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev"}, Lineage: LineageDocument{Direction: "both", Depth: 1}})
+		return filepath.Join(input.Workspace, filepath.FromSlash(result.LineagePath)), err
 	case "pulse-definition":
-		result, err := NewPulseDefinitionManager(nil).Pull(ctx, PulseDefinitionPull{Workspace: input.Workspace, Configuration: []byte(`{"metadata":{"id":"item-1","name":"Example"},"specification":{"datasource":{"id":"datasource-1"}}}`), Metadata: PulseDefinitionMetadata{Name: input.Name, TableauID: input.LUID, DatasourceLUID: "datasource-1", SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return filepath.Join(input.Workspace, filepath.FromSlash(result.CanonicalPath))
+		result, err := NewPulseDefinitionManager(nil).Pull(ctx, PulseDefinitionPull{Workspace: input.Workspace, Overwrite: input.Overwrite, Configuration: []byte(`{"metadata":{"id":"item-1","name":"Example"},"specification":{"datasource":{"id":"datasource-1"}}}`), Metadata: PulseDefinitionMetadata{Name: input.Name, TableauID: input.LUID, DatasourceLUID: "datasource-1", SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: "dev", SourceSite: "test"}})
+		return filepath.Join(input.Workspace, filepath.FromSlash(result.CanonicalPath)), err
 	}
 	t.Fatal("unsupported fixture kind")
-	return ""
+	return "", nil
 }
 
 func previewTree(t *testing.T, root string) map[string]string {

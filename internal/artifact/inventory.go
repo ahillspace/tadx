@@ -545,10 +545,8 @@ func readArtifactMetadata(ctx context.Context, workspace, kind, directory string
 		item.ServerOrigin, item.SiteLUID = metadata.SourceServerOrigin, metadata.SourceSiteLUID
 		item.SourceEnvironment, item.SourceSite = metadata.SourceEnvironment, metadata.SourceSite
 		item.BaselineFingerprint = metadata.LocalBaselineFingerprint
-		if metadata.BundleFingerprint != "" {
-			sidecar = "bundle.json"
-			item.bundleBaseline = metadata.BundleFingerprint
-		}
+		sidecar = metadata.bundleSidecar()
+		item.bundleBaseline = metadata.BundleFingerprint
 		canonical, err = inventoryCanonicalPath(directory, metadata.CanonicalPayload, ".json")
 		if err != nil {
 			return Item{}, err
@@ -579,9 +577,8 @@ func readArtifactMetadata(ctx context.Context, workspace, kind, directory string
 		return Item{}, errors.New("canonical artifact path escapes the workspace")
 	}
 	item.CanonicalPath = filepath.ToSlash(canonicalRelative)
-	item.managedPaths = []string{item.Path + "/metadata.json", item.Path + "/view.md", item.CanonicalPath}
-	if sidecar != "" {
-		item.managedPaths = append(item.managedPaths, item.Path+"/"+sidecar)
+	for _, name := range managedArtifactFiles(item.CanonicalPath, sidecar) {
+		item.managedPaths = append(item.managedPaths, item.Path+"/"+name)
 	}
 	return item, nil
 }

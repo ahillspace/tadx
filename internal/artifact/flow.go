@@ -193,15 +193,15 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 		if err != nil {
 			return FlowPullResult{}, err
 		}
-		var current string
-		original, current, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
+		var dirty bool
+		original, dirty, err = pullSnapshot(ctx, canonical, existing.LineageSidecar, existing.LocalBaselineFingerprint)
 		if err != nil {
 			return FlowPullResult{}, err
 		}
-		if current != existing.LocalBaselineFingerprint && !input.Overwrite {
+		if dirty && !input.Overwrite {
 			return FlowPullResult{}, errors.New("flow artifact is dirty; use --overwrite to replace local edits")
 		}
-		if current != existing.LocalBaselineFingerprint {
+		if dirty {
 			warnings = append(warnings, "Local flow edits were replaced because --overwrite was set.")
 		}
 	}

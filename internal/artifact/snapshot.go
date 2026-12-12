@@ -10,8 +10,53 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
+
+// Managed artifacts are flat. Only a sidecar declared by the existing
+// metadata belongs to the artifact being replaced.
+func managedArtifactFiles(canonical, sidecar string) []string {
+	files := []string{"metadata.json", "view.md", filepath.Base(canonical)}
+	if sidecar != "" {
+		files = append(files, sidecar)
+	}
+	return files
+}
+
+// Capture local additions in the same walk used to verify the replacement.
+func pullSnapshot(ctx context.Context, canonical, sidecar, baseline string) (tree string, dirty bool, err error) {
+	files := managedArtifactFiles(canonical, sidecar)
+	tree, current, err := artifactSnapshotFingerprints(ctx, filepath.Dir(canonical), canonical, 0, func(name string, isDir bool) {
+		if isDir || !slices.Contains(files, name) {
+			dirty = true
+		}
+	})
+	return tree, dirty || current != baseline, err
+}
+
+// Preview and displaced datasource checks need no tree digest. Inspect names
+// without reading the contents of unrelated files or descending into directories.
+func pullDirty(ctx context.Context, canonical, sidecar, baseline string) (bool, error) {
+	current, err := fingerprintFile(ctx, canonical)
+	if err != nil {
+		return false, err
+	}
+	if current != baseline {
+		return true, nil
+	}
+	entries, err := os.ReadDir(filepath.Dir(canonical))
+	if err != nil {
+		return false, err
+	}
+	files := managedArtifactFiles(canonical, sidecar)
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !slices.Contains(files, entry.Name()) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 func artifactTreeFingerprint(ctx context.Context, root string) (string, error) {
 	tree, _, err := artifactSnapshotFingerprints(ctx, root, "", 0, nil)

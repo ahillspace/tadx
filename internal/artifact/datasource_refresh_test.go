@@ -291,3 +291,22 @@ func TestDatasourceRemovalPreservesUnresolvedBackup(t *testing.T) {
 		}
 	}
 }
+
+func TestDatasourceRefreshProtectsNewFileAtDisplacement(t *testing.T) {
+	manager, input, first := datasourceRefresh(t)
+	extra := filepath.Join(first.ArtifactPath, "notes")
+	rename := manager.operations.rename
+	manager.operations.rename = func(from, to string) error {
+		if from == first.ArtifactPath {
+			if err := os.WriteFile(extra, []byte("saved"), 0o600); err != nil {
+				return err
+			}
+		}
+		return rename(from, to)
+	}
+	if _, err := manager.Pull(t.Context(), input); err == nil || !strings.Contains(err.Error(), "dirty") {
+		t.Errorf("save conflict = %v", err)
+	}
+	assertFileContent(t, extra, "saved")
+	assertFileContent(t, first.CanonicalPath, "original")
+}

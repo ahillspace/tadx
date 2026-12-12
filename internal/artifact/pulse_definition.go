@@ -72,6 +72,13 @@ type PulseDefinitionManager struct {
 	operations directoryOperations
 }
 
+func (m PulseDefinitionMetadata) bundleSidecar() string {
+	if m.BundleFingerprint != "" {
+		return "bundle.json"
+	}
+	return ""
+}
+
 // NewPulseDefinitionManager creates a definition artifact manager.
 func NewPulseDefinitionManager(now func() time.Time) *PulseDefinitionManager {
 	if now == nil {
@@ -168,12 +175,12 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 		if err != nil {
 			return PulseDefinitionPullResult{}, err
 		}
-		var current string
-		original, current, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
+		var dirty bool
+		original, dirty, err = pullSnapshot(ctx, canonical, existing.bundleSidecar(), existing.LocalBaselineFingerprint)
 		if err != nil {
 			return PulseDefinitionPullResult{}, err
 		}
-		if current != existing.LocalBaselineFingerprint && !input.Overwrite {
+		if dirty && !input.Overwrite {
 			return PulseDefinitionPullResult{}, errors.New("Pulse definition artifact is dirty; use --overwrite to replace local edits")
 		}
 		if existing.BundleFingerprint != "" {
@@ -192,7 +199,7 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 				return PulseDefinitionPullResult{}, errors.New("a complete Pulse bundle cannot be replaced with a definition-only snapshot")
 			}
 		}
-		if current != existing.LocalBaselineFingerprint {
+		if dirty {
 			warnings = append(warnings, "Local Pulse definition edits were replaced because --overwrite was set.")
 		}
 	}
