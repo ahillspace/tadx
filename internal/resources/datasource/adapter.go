@@ -103,9 +103,9 @@ func (a *Adapter) listDatasourcesPage(ctx context.Context, input tableaudatasour
 		return Page{}, err
 	}
 	items := make([]Datasource, len(upstream.Items))
-	seen := make(map[string]tableaudatasource.Datasource, len(upstream.Items))
+	seen := make(map[string]datasourceRow, len(upstream.Items))
 	for index, item := range upstream.Items {
-		if err := recordDatasource(seen, item); err != nil {
+		if err := recordDatasource(seen, upstream.Number, item); err != nil {
 			return Page{}, err
 		}
 		items[index] = normalizeDatasource(item, "")
@@ -143,7 +143,7 @@ func (a *Adapter) listDatasourcesByProjectLUID(ctx context.Context, input tablea
 	total := 0
 	request := input
 	request.PageSize = datasourceAdapterPageSize
-	seen := make(map[string]tableaudatasource.Datasource)
+	seen := make(map[string]datasourceRow)
 	matches := make([]Datasource, 0)
 	expectedTotal, expectedSize := -1, -1
 	requestID := ""
@@ -166,7 +166,7 @@ func (a *Adapter) listDatasourcesByProjectLUID(ctx context.Context, input tablea
 		requestID = page.TableauRequestID
 		for _, item := range page.Items {
 			_, alreadySeen := seen[item.LUID]
-			if err := recordDatasource(seen, item); err != nil {
+			if err := recordDatasource(seen, page.Number, item); err != nil {
 				return Page{}, err
 			}
 			if alreadySeen {
@@ -255,7 +255,7 @@ func (a *Adapter) findExact(ctx context.Context, values []string, filter func([]
 		return nil, errors.New("datasource resource adapter is not configured")
 	}
 	values = slices.Compact(slices.Sorted(slices.Values(values)))
-	seen := map[string]tableaudatasource.Datasource{}
+	seen := map[string]datasourceRow{}
 	result := []Datasource{}
 	for batch := range slices.Chunk(values, tableaudatasource.MaxFilterValues) {
 		request := filter(batch)
@@ -272,7 +272,7 @@ func (a *Adapter) findExact(ctx context.Context, values []string, filter func([]
 		}
 		for _, item := range page.Items {
 			_, duplicate := seen[item.LUID]
-			if err := recordDatasource(seen, item); err != nil {
+			if err := recordDatasource(seen, page.Number, item); err != nil {
 				return nil, err
 			}
 			if !duplicate {
@@ -357,7 +357,7 @@ func (a *Adapter) resolveDatasource(ctx context.Context, selector identity.Selec
 		collisionKey = identity.CollisionNameKey(selector.Name)
 	}
 	byLUID := make(map[string]Datasource)
-	seen := make(map[string]tableaudatasource.Datasource)
+	seen := make(map[string]datasourceRow)
 	const pageSize = 1000
 	expectedTotal, expectedSize := -1, -1
 	for number := 1; number <= 1000; number++ {
@@ -376,7 +376,7 @@ func (a *Adapter) resolveDatasource(ctx context.Context, selector identity.Selec
 			return Datasource{}, fmt.Errorf("datasource pagination size changed from %d to %d", expectedSize, page.Size)
 		}
 		for _, item := range page.Items {
-			if err := recordDatasource(seen, item); err != nil {
+			if err := recordDatasource(seen, page.Number, item); err != nil {
 				return Datasource{}, err
 			}
 			if occupied != nil && identity.CollisionNameKey(item.Name) == collisionKey {
@@ -443,7 +443,7 @@ func (a *Adapter) FindDatasources(ctx context.Context, name, projectLUID string)
 	}
 	nameKey := identity.CollisionNameKey(name)
 	const pageSize = 1000
-	seen := map[string]tableaudatasource.Datasource{}
+	seen := map[string]datasourceRow{}
 	result := []Datasource{}
 	expectedTotal, expectedSize := -1, -1
 	filterName := datasourceNameFilter(name)
@@ -463,7 +463,7 @@ func (a *Adapter) FindDatasources(ctx context.Context, name, projectLUID string)
 			return nil, fmt.Errorf("datasource collision pagination size changed from %d to %d", expectedSize, page.Size)
 		}
 		for _, item := range page.Items {
-			if err := recordDatasource(seen, item); err != nil {
+			if err := recordDatasource(seen, page.Number, item); err != nil {
 				return nil, err
 			}
 			if identity.CollisionNameKey(item.Name) == nameKey && item.ProjectLUID == projectLUID {
@@ -488,14 +488,25 @@ func validateDatasourceIdentity(item tableaudatasource.Datasource) error {
 	return nil
 }
 
-func recordDatasource(seen map[string]tableaudatasource.Datasource, item tableaudatasource.Datasource) error {
+type datasourceRow struct {
+	item tableaudatasource.Datasource
+	page int
+}
+
+func recordDatasource(seen map[string]datasourceRow, page int, item tableaudatasource.Datasource) error {
 	if err := validateDatasourceIdentity(item); err != nil {
 		return err
 	}
-	if current, exists := seen[item.LUID]; exists && !reflect.DeepEqual(current, item) {
-		return fmt.Errorf("Tableau datasource list returned conflicting records for LUID %q", item.LUID)
+	if current, exists := seen[item.LUID]; exists {
+		if !reflect.DeepEqual(current.item, item) {
+			return fmt.Errorf("Tableau datasource list returned conflicting records for LUID %q", item.LUID)
+		}
+		if current.page != page {
+			return fmt.Errorf("Tableau datasource pagination returned repeated LUID %q on pages %d and %d", item.LUID, current.page, page)
+		}
+		return nil
 	}
-	seen[item.LUID] = item
+	seen[item.LUID] = datasourceRow{item: item, page: page}
 	return nil
 }
 
