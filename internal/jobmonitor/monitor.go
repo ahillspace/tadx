@@ -179,6 +179,10 @@ func (m Monitor) round(ctx context.Context, target *Receipt) error {
 			result.Err = errors.New("job observation is missing its exact identity or state")
 		}
 		if result.Err != nil {
+			// A canceled observation spends none of the job's read budget.
+			if errors.Is(result.Err, ctx.Err()) {
+				continue
+			}
 			job.ReadFailures++
 			job.LastReadError = "job status could not be read"
 		} else {

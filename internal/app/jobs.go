@@ -327,6 +327,10 @@ func (c *jobCommands) observer(connection authenticatedTableau) func(context.Con
 		results := make([]jobmonitor.CheckResult, len(jobs))
 		sessions := c.runtime.commandSessions()
 		for i, receipt := range jobs {
+			if err := ctx.Err(); err != nil {
+				results[i].Err = err
+				continue
+			}
 			session, err := sessions.Authenticate(ctx, authTarget(connection), tableauauth.NewClient(connection.transport))
 			if err == nil {
 				client := tableaujob.NewClient(connection.transport, session, connection.environment.URL)
