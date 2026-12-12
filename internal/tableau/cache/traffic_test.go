@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -111,20 +112,32 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestTransportRetryAfterSecondsAndDateReachSharedCooldown(t *testing.T) {
-	for _, format := range []string{"seconds", "date"} {
-		t.Run(format, func(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		status      int
+		date, short bool
+	}{
+		{name: "seconds", status: 503},
+		{name: "date", status: 503, date: true},
+		{name: "short 429", status: 429, short: true},
+		{name: "short 503", status: 503, short: true, date: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
 				var calls atomic.Int32
 				client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					status, header, body := 200, make(http.Header), listXML("users", "user", 1, 1000, 0, "")
 					if calls.Add(1) == 1 {
-						status, body = 503, `<tsResponse><error code="503000"><summary>Busy</summary></error></tsResponse>`
+						status, body = test.status, `<tsResponse><error code="503000"><summary>Busy</summary></error></tsResponse>`
 						value := "120"
-						if format == "date" {
+						if test.date {
 							value = start.Add(2 * time.Minute).UTC().Format(http.TimeFormat)
 						}
 						header.Set("Retry-After", value)
+						if test.short {
+							return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)), Request: req}, nil
+						}
 					} else if time.Since(start) < 2*time.Minute {
 						t.Errorf("retry after %s", time.Since(start))
 					}

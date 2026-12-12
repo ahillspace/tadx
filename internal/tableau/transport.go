@@ -81,6 +81,8 @@ type UpstreamError struct {
 }
 
 type responseReadError struct {
+	retryAfter       time.Duration
+	retryAfterSet    bool
 	operation        string
 	requestID        string
 	statusCode       int
@@ -148,6 +150,10 @@ func (e *responseReadError) TableauSummary() string {
 }
 func (e *responseReadError) TableauDetail() string {
 	return ""
+}
+
+func (e *responseReadError) RetryAfter() (time.Duration, bool) {
+	return e.retryAfter, e.retryAfterSet
 }
 
 func (e *responseReadError) Retryable() bool { return e.retryable }
@@ -464,14 +470,18 @@ func (t *Transport) send(ctx context.Context, session auth.Session, input Reques
 		StatusCode: response.StatusCode, Header: response.Header.Clone(), TableauRequestID: requestID,
 		redact: func(value string) string { return sanitizeDiagnostic(value, redactionSecrets) },
 	}
+	success := response.StatusCode >= 200 && response.StatusCode < 300
 	readFailure := func(err error) error {
 		if stall := watchdog.expired(); stall != nil {
 			err = stall
 		}
 		retryable, correctiveAction := responseReadAdvice(ctx, input.Method, input.Operation, response.StatusCode)
-		return &responseReadError{operation: input.Operation, requestID: requestID, statusCode: response.StatusCode, cause: redact(err, effectiveSecrets), retryable: retryable, correctiveAction: correctiveAction}
+		failure := &responseReadError{operation: input.Operation, requestID: requestID, statusCode: response.StatusCode, cause: redact(err, effectiveSecrets), retryable: retryable, correctiveAction: correctiveAction}
+		if !success {
+			failure.retryAfter, failure.retryAfterSet = parseRetryAfter(response.Header)
+		}
+		return failure
 	}
-	success := response.StatusCode >= 200 && response.StatusCode < 300
 	if success && input.OpenResponseBody != nil {
 		writer, err := input.OpenResponseBody(result)
 		if err != nil {
