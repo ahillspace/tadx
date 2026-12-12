@@ -4,8 +4,7 @@ package admin
 import (
 	"cmp"
 	"context"
-	"fmt"
-	"reflect"
+	"errors"
 	"slices"
 	"strings"
 
@@ -56,7 +55,7 @@ func (a *Adapter) ListUsers(ctx context.Context, input tableau.ListUsersRequest)
 	if err != nil {
 		return tableau.UserPage{}, err
 	}
-	if err := mergeUsers(make(map[string]tableau.User), page.Items); err != nil {
+	if err := validateListIDs(page.Items, func(item tableau.User) string { return item.LUID }); err != nil {
 		return tableau.UserPage{}, err
 	}
 	return page, nil
@@ -120,7 +119,7 @@ func (a *Adapter) ListGroups(ctx context.Context, input tableau.ListGroupsReques
 	if err != nil {
 		return tableau.GroupPage{}, err
 	}
-	if err := mergeGroups(make(map[string]tableau.Group), page.Items); err != nil {
+	if err := validateListIDs(page.Items, func(item tableau.Group) string { return item.LUID }); err != nil {
 		return tableau.GroupPage{}, err
 	}
 	return page, nil
@@ -294,21 +293,14 @@ func (a *Adapter) allMembers(ctx context.Context, groupLUID string) ([]tableau.U
 	return items, err
 }
 
-func mergeUsers(target map[string]tableau.User, items []tableau.User) error {
+func validateListIDs[T any](items []T, identity func(T) string) error {
+	seen := make(map[string]bool, len(items))
 	for _, item := range items {
-		if current, ok := target[item.LUID]; ok && !reflect.DeepEqual(current, item) {
-			return fmt.Errorf("user inventory returned conflicting records for LUID %q", item.LUID)
+		id := identity(item)
+		if id == "" || seen[id] {
+			return errors.New("inventory returned missing or repeated identities")
 		}
-		target[item.LUID] = item
-	}
-	return nil
-}
-func mergeGroups(target map[string]tableau.Group, items []tableau.Group) error {
-	for _, item := range items {
-		if current, ok := target[item.LUID]; ok && !reflect.DeepEqual(current, item) {
-			return fmt.Errorf("group inventory returned conflicting records for LUID %q", item.LUID)
-		}
-		target[item.LUID] = item
+		seen[id] = true
 	}
 	return nil
 }

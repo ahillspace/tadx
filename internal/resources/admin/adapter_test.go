@@ -286,3 +286,16 @@ func TestAdapterRejectsIdenticalRepeatedResolutionRows(t *testing.T) {
 		})
 	}
 }
+
+func TestAdapterRejectsRepeatedListRows(t *testing.T) {
+	adapter := resource.NewAdapter(&fakeClient{
+		users:  []tableau.User{{LUID: "u1", Name: "Alex"}, {LUID: "u1", Name: "Alex"}},
+		groups: []tableau.Group{{LUID: "g1", Name: "Team"}, {LUID: "g1", Name: "Team"}},
+	})
+	if _, err := adapter.ListUsers(t.Context(), tableau.ListUsersRequest{PageNumber: 1, PageSize: 25}); err == nil {
+		t.Error("listed the same user twice")
+	}
+	if _, err := adapter.ListGroups(t.Context(), tableau.ListGroupsRequest{PageNumber: 1, PageSize: 25}); err == nil {
+		t.Error("listed the same group twice")
+	}
+}

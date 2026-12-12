@@ -382,3 +382,23 @@ func TestGroupCreateSetupFailureNotSubmitted(t *testing.T) {
 		t.Errorf("create=%+v err=%v", created, err)
 	}
 }
+
+func TestClientRejectsShortListPages(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Tableau-Request-Id", "short-page")
+		rows := `<users><user id="u1" name="Alex"/></users>`
+		if strings.HasSuffix(r.URL.Path, "/groups") {
+			rows = `<groups><group id="g1" name="Team"/></groups>`
+		}
+		_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="25" totalAvailable="2"/>`+rows+`</tsResponse>`)
+	}))
+	defer server.Close()
+	client := admin.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+	_, userErr := client.ListUsers(t.Context(), admin.ListUsersRequest{PageNumber: 1, PageSize: 25})
+	_, groupErr := client.ListGroups(t.Context(), admin.ListGroupsRequest{PageNumber: 1, PageSize: 25})
+	for kind, err := range map[string]error{"users": userErr, "groups": groupErr} {
+		if err == nil || tableau.RequestID(err) != "short-page" || !strings.Contains(err.Error(), "inconsistent pagination") {
+			t.Errorf("%s short page error = %v", kind, err)
+		}
+	}
+}

@@ -383,7 +383,7 @@ func normalizePage(value paginationXML, expectedNumber, expectedSize, count int)
 		return page{}, errors.New("response omitted pagination attributes")
 	}
 	number, size, total := *value.Number, *value.Size, *value.Total
-	if number != expectedNumber || size <= 0 || size > expectedSize || total < 0 || count > size || (number-1)*size+count > total {
+	if number != expectedNumber || size <= 0 || size > expectedSize || total < 0 || count != min(size, total-(number-1)*size) {
 		return page{}, fmt.Errorf("inconsistent pagination number=%d size=%d total=%d count=%d", number, size, total, count)
 	}
 	return page{Number: number, Size: size, Total: total}, nil
