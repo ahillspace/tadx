@@ -216,44 +216,34 @@ func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input P
 func pullCaptureAutomaticLineage(ctx context.Context, reader PullReader, workbookLUID string) (LineageCapture, bool, string, []string) {
 	request := LineageRequest{RESTLUID: workbookLUID, Direction: "both", Depth: 1}
 	capture, err := reader.CaptureWorkbookLineage(ctx, request)
-	if err != nil {
-		capture.Direction = request.Direction
-		capture.Depth = request.Depth
-		capture.Complete = false
-		capture.RootMetadataID = strings.TrimSpace(capture.RootMetadataID)
-		if capture.Failure == nil {
-			failure := value.LineageFailure{Provider: "tableau-metadata", RootKind: "workbook", RootRESTLUID: workbookLUID, RequestID: errs.TableauRequestID(err)}
-			capture.Failure = &failure
-		}
-		if validationErr := pullValidateLineageCapture(capture, workbookLUID); validationErr != nil {
-			return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture was unavailable. The workbook download remains valid; retry after reviewing Metadata API access."}
-		}
-		if len(capture.Nodes) == 0 && capture.RootMetadataID == "" {
-			return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture was unavailable. The workbook download remains valid; retry after reviewing Metadata API access."}
-		}
-		warnings := pullBoundedLineageWarnings(capture.Warnings)
-		if len(warnings) == 0 {
-			warnings = []string{"Lineage capture was incomplete. The workbook download remains valid; confirmed graph evidence was retained, but counts are unavailable."}
-		}
-		capture.Warnings = warnings
-		return capture, false, "incomplete", warnings
-	}
 	capture.Direction = request.Direction
 	capture.Depth = request.Depth
 	capture.RootMetadataID = strings.TrimSpace(capture.RootMetadataID)
-	if err := pullValidateLineageCapture(capture, workbookLUID); err != nil {
-		return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture returned an invalid or incomplete graph. The workbook download remains valid; retry after Tableau metadata refreshes."}
-	}
-	warnings := pullBoundedLineageWarnings(capture.Warnings)
-	status := "complete"
-	if !capture.Complete {
-		status = "incomplete"
-		if len(warnings) == 0 {
-			warnings = []string{"Lineage capture was incomplete. The workbook download remains valid; use lineage.pull after Tableau metadata refreshes."}
+	if err != nil {
+		capture.Complete = false
+		if capture.Failure == nil {
+			capture.Failure = &value.LineageFailure{Provider: "tableau-metadata", RootKind: "workbook", RootRESTLUID: workbookLUID, RequestID: errs.TableauRequestID(err)}
 		}
 	}
-	capture.Warnings = warnings
-	return capture, true, status, warnings
+	validationErr := pullValidateLineageCapture(capture, workbookLUID)
+	if err != nil && (validationErr != nil || len(capture.Nodes) == 0) {
+		return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture was unavailable. The workbook download remains valid; retry after reviewing Metadata API access."}
+	}
+	if validationErr != nil {
+		return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture returned an invalid or incomplete graph. The workbook download remains valid; retry after Tableau metadata refreshes."}
+	}
+	capture.Warnings = pullBoundedLineageWarnings(capture.Warnings)
+	if capture.Complete {
+		return capture, true, "complete", capture.Warnings
+	}
+	if len(capture.Warnings) == 0 {
+		if err != nil {
+			capture.Warnings = []string{"Lineage capture was incomplete. The workbook download remains valid; confirmed graph evidence was retained, but counts are unavailable."}
+		} else {
+			capture.Warnings = []string{"Lineage capture was incomplete. The workbook download remains valid; use lineage.pull after Tableau metadata refreshes."}
+		}
+	}
+	return capture, err == nil, "incomplete", capture.Warnings
 }
 
 func pullUnavailableLineage() LineageCapture {
@@ -297,7 +287,7 @@ func pullValidateLineageCapture(capture LineageCapture, workbookLUID string) err
 		edge.FromMetadataID = strings.TrimSpace(edge.FromMetadataID)
 		edge.ToMetadataID = strings.TrimSpace(edge.ToMetadataID)
 		edge.Relationship = strings.TrimSpace(edge.Relationship)
-		if strings.TrimSpace(edge.Relationship) == "" {
+		if edge.Relationship == "" {
 			return errors.New("lineage edge omitted relationship")
 		}
 		if _, exists := seen[edge.FromMetadataID]; !exists {
