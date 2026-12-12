@@ -206,6 +206,22 @@ func TestAdapterRejectsWorkbookPaginationDrift(t *testing.T) {
 	}
 }
 
+func TestAdapterRejectsWorkbookPageOverlapBeforeClearingDestination(t *testing.T) {
+	other := tableauworkbook.Workbook{LUID: "wb-other", Name: "Other", ProjectLUID: "project-1"}
+	source := tableauworkbook.Workbook{LUID: "wb-source", Name: "Sales, Ops", ProjectLUID: "project-1"}
+	adapter := resource.NewAdapterWithProjectResolver(client{pages: map[int]tableauworkbook.WorkbookPage{
+		1: {Page: tableauworkbook.Page{Number: 1, Size: 1, Total: 3}, Items: []tableauworkbook.Workbook{other}},
+		2: {Page: tableauworkbook.Page{Number: 2, Size: 1, Total: 3}, Items: []tableauworkbook.Workbook{source}},
+		3: {Page: tableauworkbook.Page{Number: 3, Size: 1, Total: 3}, Items: []tableauworkbook.Workbook{other}},
+	}}, projectPaths{"project-1": "Ops"})
+	if _, err := adapter.ResolveWorkbook(t.Context(), identity.Selector{Name: source.Name}); err == nil || !strings.Contains(err.Error(), "pagination") {
+		t.Errorf("ResolveWorkbook() error = %v", err)
+	}
+	if _, err := adapter.FindWorkbooks(t.Context(), source.Name, "project-2"); err == nil || !strings.Contains(err.Error(), "pagination") {
+		t.Errorf("FindWorkbooks() error = %v", err)
+	}
+}
+
 func TestAdapterResolvesExactWorkbookAcrossAllPages(t *testing.T) {
 	adapter := resource.NewAdapter(client{
 		pages: map[int]tableauworkbook.WorkbookPage{

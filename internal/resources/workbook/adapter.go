@@ -19,6 +19,7 @@ import (
 const adapterPageSize = 1000
 
 var errWorkbookAmbiguityProven = errors.New("workbook ambiguity proven")
+var errWorkbookPageOverlap = errors.New("workbook pagination repeated a LUID across pages")
 
 // Client is the narrow Tableau client family consumed by this adapter.
 type Client interface {
@@ -321,6 +322,9 @@ func (a *Adapter) ResolveWorkbookMoveSource(ctx context.Context, selector identi
 		}
 	})
 	if err != nil {
+		if errors.Is(err, errWorkbookPageOverlap) && collisionErr != nil {
+			err = errors.Join(err, collisionErr)
+		}
 		return Workbook{}, nil, err
 	}
 	return source, func(projectLUID string) (bool, error) {
@@ -639,6 +643,7 @@ func (a *Adapter) scanWorkbooks(ctx context.Context, request tableauworkbook.Lis
 	if strings.ContainsAny(request.Name, "&,") {
 		request.Name = ""
 	}
+	pageByLUID := make(map[string]int)
 	seen := 0
 	expectedTotal, expectedSize := -1, -1
 	for number := 1; number <= 1000; number++ {
@@ -666,6 +671,13 @@ func (a *Adapter) scanWorkbooks(ctx context.Context, request tableauworkbook.Lis
 		for _, item := range page.Items {
 			if err := visit(item); err != nil {
 				return err
+			}
+			// Even locally filtered rows must advance a multi-page scan.
+			if expectedTotal > expectedSize && item.LUID != "" {
+				if previous := pageByLUID[item.LUID]; previous != 0 && previous != number {
+					return fmt.Errorf("%w: %q on pages %d and %d", errWorkbookPageOverlap, item.LUID, previous, number)
+				}
+				pageByLUID[item.LUID] = number
 			}
 		}
 		seen += len(page.Items)
