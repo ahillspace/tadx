@@ -356,7 +356,7 @@ func ForkValidateInput(input *ForkInput) error {
 		return forkFail("pulse.metric.fork.usage", errs.KindUsage, *input, "--period CUSTOM_N_DAYS requires --days.", nil)
 	}
 	if daysSet && timeframe != "CUSTOM_N_DAYS" {
-		return forkFail("pulse.metric.fork.usage", errs.KindUsage, *input, "--days requires CUSTOM_N_DAYS.", nil)
+		return forkFail("pulse.metric.fork.usage", errs.KindUsage, *input, "--days requires --period CUSTOM_N_DAYS.", nil)
 	}
 	if daysSet && !ForkIsSupportedCustomDays(input.CustomDays) {
 		return forkFail("pulse.metric.fork.usage", errs.KindUsage, *input, "--days must be one of 7, 14, 30, 60, or 90.", nil)

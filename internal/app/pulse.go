@@ -379,9 +379,6 @@ func (c *pulseCommands) InspectPulseMetric(ctx context.Context, input pulsemetri
 }
 
 func (c *pulseCommands) ForkPulseMetric(ctx context.Context, input pulsemetric.ForkInput, preview bool) (pulsemetric.ForkOutput, error) {
-	if err := pulsemetric.ForkValidateInput(&input); err != nil {
-		return pulsemetric.ForkOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return pulsemetric.ForkOutput{}, remoteSetupError("pulse.metric.fork", input.Environment, input.Site, connection.environment, err)
@@ -427,9 +424,6 @@ func (c *pulseCommands) ListPulseMetricFollowers(ctx context.Context, input puls
 }
 
 func (c *pulseCommands) FollowPulseMetric(ctx context.Context, input pulsemetric.FollowInput, preview bool) (pulsemetric.FollowOutput, error) {
-	if err := pulsemetric.FollowValidateInput(input); err != nil {
-		return pulsemetric.FollowOutput{}, err
-	}
 	principalCapability := "admin.user.inspect"
 	if input.GroupLUID != "" {
 		principalCapability = "admin.group.inspect"
@@ -447,9 +441,6 @@ func (c *pulseCommands) FollowPulseMetric(ctx context.Context, input pulsemetric
 }
 
 func (c *pulseCommands) UnfollowPulseMetric(ctx context.Context, input pulsemetric.UnfollowInput, preview bool) (pulsemetric.UnfollowOutput, error) {
-	if err := pulsemetric.UnfollowValidateInput(input); err != nil {
-		return pulsemetric.UnfollowOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return pulsemetric.UnfollowOutput{}, remoteSetupError("pulse.metric.unfollow", input.Environment, input.Site, connection.environment, err)
@@ -460,9 +451,6 @@ func (c *pulseCommands) UnfollowPulseMetric(ctx context.Context, input pulsemetr
 }
 
 func (c *pulseCommands) DeletePulseMetric(ctx context.Context, input pulsemetric.DeleteInput) (pulsemetric.DeleteOutput, error) {
-	if err := pulsemetric.DeleteValidateInput(input); err != nil {
-		return pulsemetric.DeleteOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return pulsemetric.DeleteOutput{}, remoteSetupError("pulse.metric.delete", input.Environment, input.Site, connection.environment, err)

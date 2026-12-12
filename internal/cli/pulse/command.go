@@ -187,14 +187,17 @@ func newDefinitionDelete(deps Dependencies) *cobra.Command {
 func newMetricDelete(deps Dependencies) *cobra.Command {
 	var input pulsemetric.DeleteInput
 	command := exactIDCommand("delete", "Delete one exact Pulse metric.", "pulse.metric.delete", &input.LUID, func(command *cobra.Command) error {
-		if input.Environment == "" {
-			return usage("pulse.metric.delete", "--environment is required")
-		}
 		result, err := deps.MetricDeleter.DeletePulseMetric(command.Context(), input)
 		if err != nil {
 			return clierr.WithOutput(result, err)
 		}
 		return deps.Renderer.Render(result)
+	})
+	command.Args = cobra.MatchAll(command.Args, func(*cobra.Command, []string) error {
+		if input.Environment == "" {
+			return usage("pulse.metric.delete", "--environment is required")
+		}
+		return pulsemetric.DeleteValidateInput(input)
 	})
 	command.Flags().StringVar(&input.Environment, "environment", "", "explicit write environment alias")
 	command.Flags().BoolVar(&input.Preview, "preview", false, "preview the remote mutation without performing it")
@@ -435,17 +438,7 @@ func newMetricFork(deps Dependencies) *cobra.Command {
 			if input.Timeframe == "" && len(input.Filters) == 0 {
 				return usage("pulse.metric.fork", "at least one of --period, --filter, or --exclude-filter is required")
 			}
-			period := strings.ToUpper(strings.TrimSpace(input.Timeframe))
-			if input.CustomDaysSet && period != "CUSTOM_N_DAYS" {
-				return usage("pulse.metric.fork", "--days requires --period CUSTOM_N_DAYS")
-			}
-			if period == "CUSTOM_N_DAYS" && !input.CustomDaysSet {
-				return usage("pulse.metric.fork", "--period CUSTOM_N_DAYS requires --days")
-			}
-			if input.CustomDaysSet && !pulsemetric.ForkIsSupportedCustomDays(input.CustomDays) {
-				return usage("pulse.metric.fork", "--days must be one of 7, 14, 30, 60, or 90")
-			}
-			return nil
+			return pulsemetric.ForkValidateInput(&input)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
 			result, err := deps.MetricForker.ForkPulseMetric(command.Context(), input, preview)
@@ -492,7 +485,7 @@ func newMetricFollow(deps Dependencies) *cobra.Command {
 			if input.Environment == "" || input.MetricLUID == "" || (input.UserLUID == "") == (input.GroupLUID == "") {
 				return usage("pulse.metric.follow", "--environment, --id, and exactly one of --user-id or --group-id are required")
 			}
-			return nil
+			return pulsemetric.FollowValidateInput(input)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
 			result, err := deps.MetricFollower.FollowPulseMetric(command.Context(), input, preview)
@@ -532,7 +525,7 @@ func newMetricUnfollow(deps Dependencies) *cobra.Command {
 			if !direct && !relation {
 				return usage("pulse.metric.unfollow", "use either --subscription-id or --id with exactly one of --user-id or --group-id")
 			}
-			return nil
+			return pulsemetric.UnfollowValidateInput(input)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
 			result, err := deps.MetricUnfollower.UnfollowPulseMetric(command.Context(), input, preview)
