@@ -63,6 +63,14 @@ func (a *Service) Clone(ctx context.Context, input CloneInput) (CloneOutput, err
 	}
 	cloned, err := a.Cloner.Clone(ctx, input)
 	if configurationInstalled(err) {
+		if !cloned.Registered {
+			return CloneOutput{}, &errs.Error{
+				ID: "workspace.clone.failed", Kind: errs.KindOperation, Operation: "workspace.clone", Resource: cloned.ID,
+				Summary: "The workspace registration took effect, but the cloned directory was not installed.",
+				Cause:   err, Phase: errs.PhasePersistence, Outcome: errs.OutcomeUnknown, Retryable: errs.Bool(false),
+				CorrectiveAction: "Inspect the registration with tadx workspace list --full and check the destination before removing the unavailable registration. Preserve any existing files.",
+			}
+		}
 		return CloneOutput{}, installedConfigurationError("workspace.clone.failed", "workspace.clone", cloned.ID, "The workspace was cloned and registered, but the configuration could not be made durable.", err)
 	}
 	if err != nil {

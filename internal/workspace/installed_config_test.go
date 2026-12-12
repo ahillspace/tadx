@@ -225,7 +225,14 @@ func TestWorkspaceNotExposedBeforeRegistrationLock(t *testing.T) {
 			}
 			m.updateWithPostSave = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
 				beforeLock()
-				return config.UpdateWithPostSave(path, create, mutate)
+				next, err := config.UpdateWithPostSave(path, create, mutate)
+				// A waiting Register can now acquire the lock, even though
+				// Clone has not yet returned to its caller.
+				entries, readErr := os.ReadDir(filepath.Dir(root))
+				if readErr != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(root) {
+					t.Errorf("failed clone left a stage after unlocking: %v, %v", entries, readErr)
+				}
+				return next, err
 			}
 			var err error
 			if operation == "clone" {
@@ -245,4 +252,26 @@ func TestWorkspaceNotExposedBeforeRegistrationLock(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCloneStageCannotBeRegisteredBeforeCommit(t *testing.T) {
+	m, path := installedTestManager(t)
+	cloneSource(t, m)
+	parent := t.TempDir()
+	m.updateWithPostSave = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+		entries, err := os.ReadDir(parent)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("staged clone = %v, %v", entries, err)
+		}
+		stage := filepath.Join(parent, entries[0].Name())
+		if _, err := NewManager(path, nil).Register(t.Context(), "adopted", stage); err == nil {
+			t.Error("registered a temporary clone")
+		}
+		return config.UpdateWithPostSave(path, create, mutate)
+	}
+	record, err := m.Clone(t.Context(), CloneRequest{Source: "source", Name: "copy", Root: filepath.Join(parent, "copy"), Reconcile: fixtureInternalReconcile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertResolvesToManifest(t, NewManager(path, nil), "copy", record)
 }

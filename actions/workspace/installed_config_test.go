@@ -22,14 +22,14 @@ var errInstalled = fmt.Errorf("register workspace: %w", installedConfigurationEr
 
 const installedID = "ws_22222222222222222222222222222222"
 
-type installedCreator struct{}
+type installedCreator struct{ copyFailed bool }
 
 func (installedCreator) Create(_ context.Context, input workspaceaction.CreateInput) (workspaceaction.Registration, error) {
 	return workspaceaction.Registration{Workspace: workspaceaction.Workspace{Name: input.Name, ID: installedID, Root: "root"}, Registered: true}, errInstalled
 }
 
-func (installedCreator) Clone(_ context.Context, input workspaceaction.CloneInput) (workspaceaction.Registration, error) {
-	return workspaceaction.Registration{Workspace: workspaceaction.Workspace{Name: input.Name, ID: installedID, Root: "root"}, Registered: true}, errInstalled
+func (c installedCreator) Clone(_ context.Context, input workspaceaction.CloneInput) (workspaceaction.Registration, error) {
+	return workspaceaction.Registration{Workspace: workspaceaction.Workspace{Name: input.Name, ID: installedID, Root: "root"}, Registered: !c.copyFailed}, errInstalled
 }
 
 type installedDeleteStore struct{ deleteWorkspaceStore }
@@ -59,4 +59,12 @@ func TestCloneReportsInstalledRegistrationAsConfirmed(t *testing.T) {
 func TestDeleteReportsInstalledUnregistrationAsConfirmed(t *testing.T) {
 	_, err := (&workspaceaction.Service{WorkspaceStore: &installedDeleteStore{}}).DeleteWorkspace(t.Context(), workspaceaction.DeleteWorkspaceInput{Name: "dev"}, false)
 	assertConfirmedPersistence(t, err, "workspace.delete.failed", "ws_1", "unregistered")
+}
+
+func TestCloneReportsInstalledRegistrationWithoutCopy(t *testing.T) {
+	_, err := (&workspaceaction.Service{Cloner: installedCreator{copyFailed: true}}).Clone(t.Context(), workspaceaction.CloneInput{Source: "source", Name: "copy"})
+	payload := errs.Structure(err).Error
+	if payload.ID != "workspace.clone.failed" || payload.Resource != installedID || payload.Phase != errs.PhasePersistence || payload.Outcome != errs.OutcomeUnknown || payload.Retryable == nil || *payload.Retryable || !strings.Contains(payload.Summary, "registration") || !strings.Contains(payload.Summary, "not installed") || strings.Contains(payload.Summary, "durable") {
+		t.Fatalf("error = %#v", payload)
+	}
 }

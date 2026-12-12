@@ -591,9 +591,10 @@ func (m *Manager) Clone(ctx context.Context, request CloneRequest) (Record, erro
 	if err != nil {
 		return Record{}, err
 	}
-	if err := stageClone(ctx, sourceRecord.Root, stage, manifest); err != nil {
+	if err := stageClone(ctx, sourceRecord.Root, stage); err != nil {
 		return Record{}, errors.Join(err, os.RemoveAll(stage))
 	}
+	installStarted := false
 	updated, err := m.updateWithPostSave(m.configPath, true, func(configuration config.Config) (config.Config, func() error, error) {
 		if err := ctx.Err(); err != nil {
 			return config.Config{}, nil, err
@@ -607,23 +608,23 @@ func (m *Manager) Clone(ctx context.Context, request CloneRequest) (Record, erro
 			if err != nil || current != resolvedRoot {
 				return errors.New("clone destination changed before registration")
 			}
-			if staged, err := ReadManifest(stage); err != nil || staged != manifest {
-				return errors.New("workspace manifest changed before registration")
-			}
-			if err := fsreplace.Rename(stage, resolvedRoot); err != nil {
-				return fmt.Errorf("install workspace root: %w", err)
+			// Register rechecks the manifest under this lock. Once the stage
+			// has an identity, move or discard it before releasing the lock.
+			installStarted = true
+			if err := installClone(stage, resolvedRoot, manifest); err != nil {
+				return errors.Join(err, os.RemoveAll(stage))
 			}
 			return nil
 		}, nil
 	})
-	var installed *config.InstalledError
-	if err != nil && (!errors.As(err, &installed) || installed.ExternalErr != nil) {
+	if !installStarted {
 		err = errors.Join(err, os.RemoveAll(stage))
-		if installed == nil {
-			return Record{}, err
-		}
 	}
-	available := installed == nil || installed.ExternalErr == nil
+	installed, ok := errors.AsType[*config.InstalledError](err)
+	if err != nil && !ok {
+		return Record{}, err
+	}
+	available := installed == nil || installed.ExternalCommitConfirmed()
 	return Record{Name: newName, ID: id, Root: storedRoot, Default: strings.EqualFold(updated.DefaultWorkspace, newName), Available: available, ManifestValid: available}, err
 }
 
@@ -1017,7 +1018,7 @@ func (m *Manager) newID() (string, error) {
 }
 
 // stageClone copies the managed artifacts and initializes fresh local state.
-func stageClone(ctx context.Context, sourceRoot, stage string, manifest Manifest) error {
+func stageClone(ctx context.Context, sourceRoot, stage string) error {
 	stagedArtifacts := filepath.Join(stage, "artifacts")
 	if err := os.MkdirAll(stagedArtifacts, 0o700); err != nil {
 		return err
@@ -1025,14 +1026,29 @@ func stageClone(ctx context.Context, sourceRoot, stage string, manifest Manifest
 	if err := os.MkdirAll(filepath.Join(stage, ".tadx"), 0o700); err != nil {
 		return err
 	}
-	if err := copyManagedTree(ctx, filepath.Join(sourceRoot, "artifacts"), stagedArtifacts); err != nil {
-		return err
-	}
+	return copyManagedTree(ctx, filepath.Join(sourceRoot, "artifacts"), stagedArtifacts)
+}
+
+func installClone(stage, destination string, manifest Manifest) error {
 	data, err := yaml.Marshal(manifest)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(stage, config.WorkspaceConfigName), data, 0o600)
+	file, err := os.OpenFile(filepath.Join(stage, config.WorkspaceConfigName), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if staged, err := ReadManifest(stage); err != nil || staged != manifest {
+		return errors.New("workspace manifest changed before registration")
+	}
+	if err := fsreplace.Rename(stage, destination); err != nil {
+		return fmt.Errorf("install workspace root: %w", err)
+	}
+	return nil
 }
 
 func validateCloneRoots(source, destination string) error {
