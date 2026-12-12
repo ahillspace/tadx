@@ -91,14 +91,15 @@ func Run[T any](ctx context.Context, operation string, selectors []string, execu
 		return Output{}, &errs.Error{Kind: errs.KindUsage, Operation: operation, Summary: err.Error()}
 	}
 	out := Output{Operation: operation, Status: "running", Total: len(selectors), Items: make([]Item, len(selectors)), Help: []string{"Items run in parallel; results are listed in selection order. Review failed or skipped items before starting another command; successful items are not retried automatically."}}
+	out.Pending = out.Total
 	canceled := ctx.Err() != nil
 	for i, selector := range selectors {
-		out.Items[i] = Item{Selector: selector, Status: "running"}
 		if canceled {
-			out.Items[i] = skippedItem(operation, selector)
+			out.record(i, skippedItem(operation, selector))
+		} else {
+			out.Items[i] = Item{Selector: selector, Status: "running"}
 		}
 	}
-	recount(&out)
 	notify(ctx, out)
 	if !canceled {
 		var mu sync.Mutex
@@ -108,8 +109,7 @@ func Run[T any](ctx context.Context, operation string, selectors []string, execu
 				item := runItem(ctx, operation, selector, execute)
 				mu.Lock()
 				defer mu.Unlock()
-				out.Items[index] = item
-				recount(&out)
+				out.record(index, item)
 				notify(ctx, out)
 			})
 		}
@@ -152,20 +152,20 @@ func resultStatus(result any) string {
 	return "succeeded"
 }
 
-func recount(out *Output) {
-	out.Succeeded, out.Failed, out.Skipped, out.Pending = 0, 0, 0, 0
-	for _, item := range out.Items {
-		switch item.Status {
-		case "succeeded":
-			out.Succeeded++
-		case "failed":
-			out.Failed++
-		case "skipped":
-			out.Skipped++
-		default:
-			out.Pending++
-		}
+// Each slot starts pending and receives exactly one outcome.
+func (out *Output) record(index int, item Item) {
+	out.Items[index] = item
+	switch item.Status {
+	case "succeeded":
+		out.Succeeded++
+	case "failed":
+		out.Failed++
+	case "skipped":
+		out.Skipped++
+	default:
+		return
 	}
+	out.Pending--
 	out.Status = "succeeded"
 	if out.Pending > 0 {
 		out.Status = "running"
