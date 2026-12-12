@@ -113,7 +113,12 @@ func createValidated(ctx context.Context, creator CreateCreator, input CreateInp
 			result.DefaultMetricStatus = "unresolved"
 			return result, &errs.Error{ID: "pulse.definition.create.verification_failed", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: result.DefinitionLUID, Environment: input.Environment, Site: input.Site, Summary: "The Pulse definition was created, but its default metric could not be resolved.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", result.DefinitionLUID) + "; do not repeat the confirmed create.", TableauRequestID: cmp.Or(errs.TableauRequestID(err), result.PollRequestID, result.TableauRequestID), Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed}
 		}
-		return CreateResult{}, &errs.Error{ID: "pulse.definition.create.failed", Kind: errs.KindOperation, Operation: "pulse.definition.create", Environment: input.Environment, Site: input.Site, Summary: "Pulse definition creation failed.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: createFailureAdvice(input, err), TableauRequestID: errs.TableauRequestID(err), Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "pulse.definition.create.failed", Kind: errs.KindOperation, Operation: "pulse.definition.create",
+			Environment: input.Environment, Site: input.Site, Summary: "Pulse definition creation failed.", Cause: err,
+		}, "")
+		failure.CorrectiveAction = createFailureAdvice(input, failure)
+		return CreateResult{}, failure
 	}
 	if result.DefinitionLUID == "" || result.DefaultMetricLUID == "" {
 		if result.DefinitionLUID != "" {
@@ -126,18 +131,20 @@ func createValidated(ctx context.Context, creator CreateCreator, input CreateInp
 	return result, nil
 }
 
-func createFailureAdvice(input CreateInput, cause error) string {
+func createFailureAdvice(input CreateInput, failure *errs.Error) string {
 	lookup := "Run " + commandhint.Environment(input.Environment, "pulse", "definition", "list", "--datasource-id", input.Intent.DatasourceLUID, "--full") + ", then inspect candidate definitions by exact LUID in that environment. Compare datasource, measure, aggregation, date field, filters, and dimensions before another create."
 	var status interface{ HTTPStatus() int }
-	if errors.As(cause, &status) {
+	if failure.Outcome == errs.OutcomeNotApplied && errors.As(failure.Cause, &status) {
 		switch status.HTTPStatus() {
 		case 400:
 			return "Review the Tableau error details and the same create command with --preview --full. " + lookup
 		case 409:
 			return "Tableau rejects an equivalent definition, one with the same datasource, measure, aggregation, time dimension, running total, temporality, and filters whatever its name; check whether one was created since the preview. " + lookup
 		case 401, 403:
-			_, advice := errs.CompleteRetryAdvice(cause, "Verify authentication and access in the selected environment.")
+			_, advice := errs.CompleteRetryAdvice(failure.Cause, "Verify authentication and access in the selected environment.")
 			return advice + " " + lookup
+		default:
+			return "Review the Tableau rejection and correct its cause before creating the definition. " + lookup
 		}
 	}
 	return "Reconcile the remote outcome before attempting another create. " + lookup

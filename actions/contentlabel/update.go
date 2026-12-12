@@ -196,7 +196,7 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 		saved, err = writer.UpdateLabel(ctx, before.LUID, out.Plan.Desired)
 	}
 	if err != nil {
-		out.Result = &UpdateResult{Status: "unknown"}
+		out.Result = &UpdateResult{}
 		if saved.LUID != "" {
 			saved.Type = value.CanonicalContentType(saved.Type)
 			out.Result.Item = &saved
@@ -207,7 +207,12 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 			out.Result.Completed = []string{"label_write"}
 			return out, updateFailure(in, "verification", errs.OutcomeConfirmed, err)
 		}
-		return out, updateFailure(in, "submission", errs.OutcomeUnknown, err)
+		failure := errs.MutationFailure(*updateFailure(in, "submission", "", err), "")
+		if failure.Outcome == errs.OutcomeNotApplied {
+			failure.CorrectiveAction = "Review the Tableau rejection and correct its cause before updating the label."
+		}
+		out.Result.Status = string(failure.Outcome)
+		return out, failure
 	}
 	saved.Type = value.CanonicalContentType(saved.Type)
 	out.Result = &UpdateResult{Status: "verification_pending", Item: &saved, Completed: []string{"label_write"}}
@@ -273,11 +278,8 @@ func sameUpdateBaseline(a, b *value.ContentLabel) bool {
 func updateUsage(s string) error {
 	return &errs.Error{ID: "content.label.update.usage", Kind: errs.KindUsage, Operation: "content.label.update", Summary: s, Retryable: errs.Bool(false), CorrectiveAction: "Choose the exact label or asset, then preview explicit changes."}
 }
-func updateFailure(in UpdateInput, step string, outcome errs.Outcome, cause error) error {
+func updateFailure(in UpdateInput, step string, outcome errs.Outcome, cause error) *errs.Error {
 	phase := errs.PhaseValidation
-	if outcome == errs.OutcomeUnknown {
-		phase = errs.PhaseSubmission
-	}
 	if step == "verification" {
 		phase = errs.PhaseVerification
 	}

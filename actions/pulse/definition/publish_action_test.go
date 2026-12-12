@@ -16,6 +16,7 @@ type publishDependencies struct {
 	bundle                                       pulsedefinition.PublishBundle
 	validations, writes                          int
 	failValidation                               bool
+	rejectWrite                                  int
 	failCreate, failMetric, failVerify           bool
 	definitionVerifications, metricVerifications int
 	failDefinitionVerify                         bool
@@ -33,6 +34,9 @@ func (d *publishDependencies) ValidateDefinition(context.Context, json.RawMessag
 func (d *publishDependencies) CreateDefinition(context.Context, json.RawMessage) (pulsedefinition.PublishDefinitionResult, error) {
 	d.events = append(d.events, "create definition")
 	d.writes++
+	if d.rejectWrite == d.writes {
+		return pulsedefinition.PublishDefinitionResult{}, inspectHTTPError(403)
+	}
 	result := pulsedefinition.PublishDefinitionResult{LUID: "new-definition"}
 	if d.failCreate {
 		result.RequestID = "poll-request"
@@ -43,6 +47,9 @@ func (d *publishDependencies) CreateDefinition(context.Context, json.RawMessage)
 func (d *publishDependencies) CreateMetric(context.Context, string, json.RawMessage) (pulsedefinition.PublishMetricResult, error) {
 	d.events = append(d.events, "create metric")
 	d.writes++
+	if d.rejectWrite == d.writes {
+		return pulsedefinition.PublishMetricResult{}, inspectHTTPError(403)
+	}
 	result := pulsedefinition.PublishMetricResult{LUID: "new-metric"}
 	if d.failMetric {
 		return result, errors.New("metric response failed")
@@ -318,5 +325,19 @@ func TestPublishCompactMarksCappedDecisionDetailsIncomplete(t *testing.T) {
 	}
 	if len(output.Plan.Metrics) != 11 || !output.Plan.ReviewComplete {
 		t.Fatal("compact projection mutated full output")
+	}
+}
+
+func TestPublishRejectedWriteRetainsEarlierMappings(t *testing.T) {
+	for _, write := range []int{1, 2} {
+		d := &publishDependencies{bundle: publishBundleFixture(), rejectWrite: write}
+		output, err := publish(context.Background(), d, publishInputFixture())
+		var failure *errs.Error
+		if !errors.As(err, &failure) || failure.Phase != errs.PhaseSubmission || failure.Outcome != errs.OutcomeNotApplied || output.Complete || d.writes != write || len(output.Mappings) != write-1 {
+			t.Errorf("write=%d mappings=%v failure=%+v", write, output.Mappings, failure)
+		}
+		if write == 2 && (output.Status != "partial" || len(output.Mappings) != 1 || output.Mappings[0].DestinationLUID != "new-definition") {
+			t.Fatalf("missing confirmed definition: %+v", output)
+		}
 	}
 }

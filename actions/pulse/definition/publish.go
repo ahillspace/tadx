@@ -91,7 +91,7 @@ func Publish(ctx context.Context, validator PublishValidator, writer PublishWrit
 			return output, failure
 		}
 	} else if err != nil {
-		return output, publishFailureState(input, "create", errs.KindOperation, "Pulse definition creation failed. Inspect the destination before retrying; publishing again creates another definition.", err, errs.PhaseSubmission, errs.OutcomeUnknown)
+		return output, publishSubmissionFailure(input, "create", "Pulse definition creation failed.", err)
 	}
 	if created.LUID == "" || created.LUID == plan.SourceDefinitionLUID {
 		return output, publishFailureState(input, "identity", errs.KindOperation, "The provider did not return a new authoritative Pulse definition identity.", nil, errs.PhaseSubmission, errs.OutcomeUnknown)
@@ -105,11 +105,11 @@ func Publish(ctx context.Context, validator PublishValidator, writer PublishWrit
 			output.Mappings = append(output.Mappings, PublishMapping{Kind: "metric", SourceLUID: metric.LUID, DestinationLUID: result.LUID})
 		}
 		if err != nil {
-			outcome := errs.OutcomeUnknown
+			const summary = "Pulse bundle publish stopped after a metric creation failure. Confirmed mappings are retained; do not blindly republish."
 			if result.LUID != "" {
-				outcome = errs.OutcomeConfirmed
+				return output, publishFailureState(input, "metric_create", errs.KindOperation, summary, err, errs.PhaseSubmission, errs.OutcomeConfirmed)
 			}
-			return output, publishFailureState(input, "metric_create", errs.KindOperation, "Pulse bundle publish stopped after a metric creation failure. Confirmed mappings are retained; do not blindly republish.", err, errs.PhaseSubmission, outcome)
+			return output, publishSubmissionFailure(input, "metric_create", summary, err)
 		}
 		if result.LUID == "" || result.LUID == metric.LUID {
 			return output, publishFailureState(input, "metric_identity", errs.KindOperation, "The provider did not return a new authoritative Pulse metric identity.", nil, errs.PhaseSubmission, errs.OutcomeUnknown)
@@ -238,12 +238,20 @@ func publishCreateDocument(configuration []byte, destination string, metricCount
 	return data, metadata.Name, err
 }
 
-func publishFailure(input PublishInput, id string, kind errs.Kind, summary string, cause error) error {
+func publishSubmissionFailure(input PublishInput, id, summary string, cause error) *errs.Error {
+	failure := errs.MutationFailure(*publishFailure(input, id, errs.KindOperation, summary, cause), "")
+	if failure.Outcome == errs.OutcomeNotApplied {
+		failure.CorrectiveAction = "Review the Tableau rejection and correct its cause. Preserve any confirmed destination mappings before publishing again."
+	}
+	return failure
+}
+
+func publishFailure(input PublishInput, id string, kind errs.Kind, summary string, cause error) *errs.Error {
 	return &errs.Error{ID: "pulse.definition.publish." + id, Kind: kind, Operation: "pulse.definition.publish", Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, TableauRequestID: errs.TableauRequestID(cause), Retryable: errs.Bool(false), CorrectiveAction: "Inspect any confirmed destination identities. Correct the bundle or explicit datasource mapping and preview before publishing; never blindly retry an uncertain create.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 }
 
 func publishFailureState(input PublishInput, id string, kind errs.Kind, summary string, cause error, phase errs.Phase, outcome errs.Outcome) *errs.Error {
-	result := publishFailure(input, id, kind, summary, cause).(*errs.Error)
+	result := publishFailure(input, id, kind, summary, cause)
 	result.Phase = phase
 	result.Outcome = outcome
 	return result
