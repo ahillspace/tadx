@@ -24,8 +24,10 @@ func TestPublicationWorkerMismatchSurvivesInspection(t *testing.T) {
 		{"datasource", "tds", "create", "Sales", "project-2"},
 		{"datasource", "hyper", "replace", "Sales", "project-1"},
 		{"workbook", "twb", "create", "Other", "project-2"},
+		{"workbook", "twb", "create", "Other", ""},
+		{"workbook", "twb", "create", "", "project-2"},
 	} {
-		t.Run(tc.kind+"-"+tc.mode+"-"+tc.name, func(t *testing.T) {
+		t.Run(tc.kind+"-"+tc.mode+"-"+tc.name+"-"+tc.project, func(t *testing.T) {
 			var posts, requests atomic.Int32
 			endpoint := "/" + tc.kind + "s"
 			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -90,11 +92,17 @@ func TestPublicationWorkerMismatchSurvivesInspection(t *testing.T) {
 			before := requests.Load()
 			check := func(item map[string]any) {
 				t.Helper()
-				if item["status"] != "succeeded" || item["verification"] != "destination_mismatch" || item[tc.kind+"_luid"] != "created" || item[tc.kind+"_name"] != tc.name || item["project_luid"] != tc.project {
+				name, hasName := item[tc.kind+"_name"]
+				project, hasProject := item["project_luid"]
+				if item["status"] != "succeeded" || item["verification"] != "destination_mismatch" || item[tc.kind+"_luid"] != "created" ||
+					hasName != (tc.name != "") || (hasName && name != tc.name) ||
+					hasProject != (tc.project != "") || (hasProject && project != tc.project) {
 					t.Errorf("lost returned identity: %v", item)
 				}
 			}
-			for _, flags := range [][]string{{"--full"}, nil} {
+			store := jobmonitor.Store{Directory: opts.JobDirectory}
+			inspect := func(flags ...string) jobmonitor.Receipt {
+				t.Helper()
 				inspected := inspectPublicationOperationThroughCLI(t, id, opts, flags...)
 				if inspected["status"] != "failed" {
 					t.Fatalf("inspection=%v", inspected)
@@ -122,13 +130,29 @@ func TestPublicationWorkerMismatchSurvivesInspection(t *testing.T) {
 					}
 					check(captured.Output.Result)
 				}
-				receipt, err := (jobmonitor.Store{Directory: opts.JobDirectory}).ReadPath(record.ReceiptPaths[0])
+				receipt, err := store.ReadPath(record.ReceiptPaths[0])
 				if err != nil || receipt.Name != "Sales" || receipt.ProjectID != "project-1" ||
-					receipt.Returned == nil || receipt.Returned.Name != tc.name || receipt.Returned.ProjectID != tc.project ||
 					receipt.Verification != "destination_mismatch" || receipt.Observation.RequestID != "publish-request" || receipt.Observation.ResourceID != "created" {
-					t.Errorf("receipt=%+v err=%v", receipt, err)
+					t.Fatalf("receipt=%+v err=%v", receipt, err)
+				}
+				return receipt
+			}
+			checkReceipt := func(receipt jobmonitor.Receipt) {
+				t.Helper()
+				if receipt.Returned == nil || receipt.Returned.Name != tc.name || receipt.Returned.ProjectID != tc.project {
+					t.Fatalf("returned destination=%+v", receipt.Returned)
 				}
 			}
+			checkReceipt(inspect("--full"))
+			receipt := inspect()
+			checkReceipt(receipt)
+			// Legacy receipts rely on the retained worker result for returned fields.
+			receipt.Returned = nil
+			if _, err := store.Save(t.Context(), receipt); err != nil {
+				t.Fatal(err)
+			}
+			inspect("--full")
+			inspect()
 			if posts.Load() != 1 || requests.Load() != before {
 				t.Errorf("posts=%d additional requests=%d", posts.Load(), requests.Load()-before)
 			}
@@ -139,6 +163,10 @@ func TestPublicationWorkerMismatchSurvivesInspection(t *testing.T) {
 func TestPublicationInspectionRecoversOnlyIncompleteWorkbookInMixedBatch(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) { checkMixedWorkbookRecovery(t, nil) })
 	t.Run("current", func(t *testing.T) { checkMixedWorkbookRecovery(t, &jobmonitor.ReturnedDestination{}) })
+	t.Run("matching name", func(t *testing.T) { checkMixedWorkbookRecovery(t, &jobmonitor.ReturnedDestination{Name: "Sales"}) })
+	t.Run("matching project", func(t *testing.T) {
+		checkMixedWorkbookRecovery(t, &jobmonitor.ReturnedDestination{ProjectID: "project-1"})
+	})
 }
 
 func checkMixedWorkbookRecovery(t *testing.T, returned *jobmonitor.ReturnedDestination) {
@@ -165,7 +193,7 @@ func checkMixedWorkbookRecovery(t *testing.T, returned *jobmonitor.ReturnedDesti
 		return filepath.ToSlash(path)
 	}
 	// The older receipt has no returned fields. Its matching snapshot still
-	// has them. The other workbook returned only an ID and needs a fresh read.
+	// has them. The other workbook lacks a complete identity and needs a fresh read.
 	conflict := save("wb-other", nil)
 	incomplete := save("wb-new", returned)
 	snapshot := json.RawMessage(fmt.Sprintf(`{"status":"partial_failure","items":[
@@ -180,20 +208,28 @@ func checkMixedWorkbookRecovery(t *testing.T, returned *jobmonitor.ReturnedDesti
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []string{"destination_mismatch", "confirmed", "confirmed"} {
+	for i, want := range []string{"destination_mismatch", "destination_unavailable", "confirmed", "confirmed"} {
+		fixture.destinationUnavailable.Store(i == 1)
 		fixture.mismatchedDestination.Store(i == 0)
 		result, err := runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
 		items := result.Operation.Items
+		expected := jobmonitor.ReturnedDestination{Name: "Sales", ProjectID: "project-1"}
+		if want != "confirmed" {
+			expected = jobmonitor.ReturnedDestination{}
+			if returned != nil {
+				expected = *returned
+			}
+		}
 		if result.Operation.Status != "partial_failure" || len(items) != 2 ||
-			items[0].Verification != want || (want == "confirmed" && items[0].Name != "Sales") ||
+			items[0].Verification != want || items[0].Name != expected.Name || items[0].Project != expected.ProjectID ||
 			items[1].Verification != "destination_mismatch" || items[1].Name != "Other" || items[1].Project != "project-other" {
-			t.Fatalf("inspection %d, want %s for ID-only response, got %+v", i, want, items)
+			t.Fatalf("inspection %d, want %s for incomplete response, got %+v", i, want, items)
 		}
 	}
-	if fixture.destinationGets.Load() != 2 || fixture.publishes.Load() != 0 || fixture.jobGets.Load() != 0 {
+	if fixture.destinationGets.Load() != 3 || fixture.publishes.Load() != 0 || fixture.jobGets.Load() != 0 {
 		t.Fatalf("destination reads=%d publishes=%d job reads=%d", fixture.destinationGets.Load(), fixture.publishes.Load(), fixture.jobGets.Load())
 	}
 }

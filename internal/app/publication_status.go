@@ -209,13 +209,19 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		}
 		item.Status, item.ResourceID = receipt.Observation.Status, receipt.Observation.ResourceID
 		item.Verification = receipt.Verification
-		if receipt.Returned == nil && item.JobID == "" && item.Verification == "destination_mismatch" && retained == nil {
-			retained = savedPublicationResults(record)
-		}
-		if actual, ok := synchronousMismatch(receipt, retained[item.ReceiptPath]); ok {
+		workbook := receipt.Operation == "workbook.publish" && (item.Verification == "destination_mismatch" || item.Verification == "destination_unavailable")
+		datasource := receipt.Operation == "datasource.publish" && item.Verification == "destination_mismatch"
+		if (workbook || datasource) && item.JobID == "" && item.Status == "succeeded" && item.ResourceID != "" {
+			if receipt.Returned == nil && retained == nil {
+				retained = savedPublicationResults(record)
+			}
+			actual, settled := synchronousDestination(receipt, retained[item.ReceiptPath])
+			// Leave omitted fields empty until an exact lookup confirms them.
 			item.Name, item.Project = actual.Name, actual.ProjectID
-			items = append(items, item)
-			continue
+			if settled {
+				items = append(items, item)
+				continue
+			}
 		}
 		if finished && (item.Status != "succeeded" || item.Verification == "confirmed") {
 			items = append(items, item)
@@ -244,31 +250,30 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 
 // A later read cannot verify the original synchronous response. In particular,
 // looking up its returned LUID cannot prove it matched the planned replacement.
-func synchronousMismatch(receipt jobmonitor.Receipt, saved map[string]any) (jobmonitor.ReturnedDestination, bool) {
+func synchronousDestination(receipt jobmonitor.Receipt, saved map[string]any) (jobmonitor.ReturnedDestination, bool) {
 	var actual jobmonitor.ReturnedDestination
-	observation := receipt.Observation
-	if observation.ID != "" || observation.Status != "succeeded" || observation.ResourceID == "" || receipt.Verification != "destination_mismatch" {
-		return actual, false
-	}
 	if receipt.Returned != nil {
 		actual = *receipt.Returned
 	} else {
 		// Older receipts only stored the requested name and project. Only use
 		// the retained result for this exact receipt and resource.
 		kind := strings.TrimSuffix(receipt.Operation, ".publish")
-		if saved[kind+"_luid"] == observation.ResourceID && saved["verification"] == "destination_mismatch" {
+		if saved[kind+"_luid"] == receipt.Observation.ResourceID && saved["verification"] == receipt.Verification {
 			actual.Name, _ = saved[kind+"_name"].(string)
 			actual.ProjectID, _ = saved["project_luid"].(string)
 		}
-		// Earlier inspections could copy the requested pair into an ID-only
-		// workbook result. That pair cannot prove a conflict at publication.
-		if receipt.Operation == "workbook.publish" && actual.Name == receipt.Name && actual.ProjectID == receipt.ProjectID {
-			return actual, false
-		}
 	}
-	// Datasource mismatches require a complete response. A workbook response
-	// with only an ID also produces a mismatch and still needs a lookup.
-	return actual, receipt.Operation == "datasource.publish" || (receipt.Operation == "workbook.publish" && actual.Name != "" && actual.ProjectID != "")
+	if receipt.Verification != "destination_mismatch" {
+		return actual, false
+	}
+	// A workbook response may omit either field. A supplied conflict settles
+	// verification, but matching fields may just reflect an earlier inspection.
+	if receipt.Operation == "workbook.publish" {
+		return actual, (actual.Name != "" && actual.Name != receipt.Name) ||
+			(actual.ProjectID != "" && actual.ProjectID != receipt.ProjectID)
+	}
+	// Datasource mismatches can also reflect the planned append or replace LUID.
+	return actual, receipt.Operation == "datasource.publish"
 }
 
 func (r *runtimeDependencies) resolveReceiptItem(ctx context.Context, item jobactions.OperationItem, receipt jobmonitor.Receipt, connections map[string]authenticatedTableau, warnings []string) (jobactions.OperationItem, jobmonitor.Receipt, []string) {

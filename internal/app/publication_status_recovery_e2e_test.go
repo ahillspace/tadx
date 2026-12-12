@@ -181,15 +181,16 @@ type publicationStatusFixtureOptions struct {
 }
 
 type publicationStatusFixture struct {
-	server                *httptest.Server
-	batch                 bool
-	cancelled             bool
-	jobDestination        bool
-	mismatchedDestination atomic.Bool
-	indexVisible          atomic.Bool
-	jobGets               atomic.Int32
-	destinationGets       atomic.Int32
-	publishes             atomic.Int32
+	server                 *httptest.Server
+	batch                  bool
+	cancelled              bool
+	jobDestination         bool
+	mismatchedDestination  atomic.Bool
+	destinationUnavailable atomic.Bool
+	indexVisible           atomic.Bool
+	jobGets                atomic.Int32
+	destinationGets        atomic.Int32
+	publishes              atomic.Int32
 }
 
 func newPublicationStatusFixture(t *testing.T, options publicationStatusFixtureOptions) *publicationStatusFixture {
@@ -242,6 +243,10 @@ func (f *publicationStatusFixture) handle(w http.ResponseWriter, r *http.Request
 		}
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/workbooks/"+workbookID):
 		f.destinationGets.Add(1)
+		if f.destinationUnavailable.Load() {
+			http.Error(w, "unavailable", http.StatusForbidden)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `<tsResponse><workbook id="%s" name="%s"><project id="%s" name="Analytics"/></workbook></tsResponse>`, workbookID, workbookName, projectID)
 	default:
 		http.Error(w, "unexpected Tableau request", http.StatusBadRequest)
