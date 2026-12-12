@@ -188,7 +188,7 @@ export function createLauncher(root, { now = () => Date.now(), revision = null }
       const temporary = `${relative}.${randomUUID()}.tmp`;
       fs.writeFileSync(safe(temporary), body, { flag: 'wx', mode: 0o600 });
       try { safe(relative); fs.renameSync(safe(temporary), target); }
-      finally { if (fs.existsSync(safe(temporary))) fs.unlinkSync(safe(temporary)); }
+      catch (error) { fs.unlinkSync(safe(temporary)); throw error; }
     }
   }
 
@@ -281,6 +281,44 @@ export function createLauncher(root, { now = () => Date.now(), revision = null }
     return settings({ ...defaults, ...saved, ...Object.fromEntries(Object.entries(options).filter(([key]) => key in defaults)) });
   }
 
+  // Preserve only summaries we are about to replace. The last rename commits the handoff.
+  function publish(files) {
+    const [lastFile, lastBody] = files.pop();
+    const backups = [];
+    try {
+      for (const [file, body] of files) {
+        const target = safe(file);
+        const previous = fs.lstatSync(target, { throwIfNoEntry: false });
+        const backup = previous && `${file}.${randomUUID()}.bak`;
+        if (previous) {
+          requireThat(previous.isFile(), 'Expected a regular summary file.');
+          fs.copyFileSync(target, safe(backup), fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+        }
+        const entry = { file, backup, replaced: false };
+        backups.push(entry);
+        write(file, body);
+        entry.replaced = true;
+      }
+      write(lastFile, lastBody);
+    } catch (error) {
+      const failures = [];
+      for (const { file, backup, replaced } of backups) {
+        try {
+          if (replaced && backup) fs.renameSync(safe(backup), safe(file));
+          else if (replaced) fs.unlinkSync(safe(file));
+          else if (backup) fs.unlinkSync(safe(backup));
+        } catch (failure) { failures.push(failure); }
+      }
+      if (failures.length) throw new AggregateError([error, ...failures], 'Summary rollback failed.');
+      throw error;
+    }
+    for (const { backup } of backups) {
+      if (!backup) continue;
+      try { fs.unlinkSync(safe(backup)); }
+      catch { process.emitWarning('Could not remove a previous exploration summary backup.'); }
+    }
+  }
+
   function summarize(selectedId, advancingRun) {
     let ids;
     if (selectedId) ids = [selectedId];
@@ -335,8 +373,9 @@ export function createLauncher(root, { now = () => Date.now(), revision = null }
     }
     // Check both targets before replacing either summary.
     safe(summaryPaths.summary_json); safe(summaryPaths.summary_md);
-    write(summaryPaths.summary_json, summary);
-    write(summaryPaths.summary_md, `${lines.join('\n')}\n`);
+    const files = [[summaryPaths.summary_json, summary], [summaryPaths.summary_md, `${lines.join('\n')}\n`]];
+    if (advancingRun) files.push([`${base}/manifest.json`, advancingRun]);
+    publish(files);
     return { status: 'summarized', counts: { runs: summary.runs.length, findings: summary.findings.length }, paths: summaryPaths };
   }
 
@@ -392,9 +431,7 @@ export function createLauncher(root, { now = () => Date.now(), revision = null }
     if (result.spawn) fs.mkdirSync(safe(passDirectory));
     try {
       if (result.spawn) makePass(run, { coverage: report.coverage.map(({ action, variations, outcome }) => ({ action, variations, outcome })), findings: report.findings.map(({ kind, title }) => ({ kind, title })) });
-      // Commit last. Once the manifest advances, next will never reissue this worker.
       summarize(run.run_id, run);
-      write(locations.run_manifest, run);
     } catch (error) {
       if (result.spawn) fs.rmSync(safe(passDirectory), { recursive: true, force: true });
       throw error;

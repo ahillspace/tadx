@@ -283,10 +283,52 @@ test('symlinked output roots cannot redirect artifact writes or reads', t => {
   assert.throws(() => f.run(['next', '--run', prepared.run_id]), /symbolic|symlink/i);
 });
 
-for (const artifact of ['run_manifest', 'summary_json', 'summary_md']) {
-  test(`next retries a failed ${artifact} replacement without losing the worker`, t => {
+test('a committed assignment needs no temporary file lookup and is issued once', t => {
+  const f = fixture(t);
+  const first = f.run(['prepare', '--scope', 'content']);
+  complete(f, first);
+  const next = ['next', '--run', first.run_id];
+  const target = path.join(f.root, first.paths.run_manifest);
+  const { renameSync, lstatSync } = fs;
+  let committed;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    renameSync(from, to);
+    if (to === target) committed = from;
+  });
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (file === committed) throw new Error('lookup failed');
+    return lstatSync(file, ...args);
+  });
+  const second = f.run(next);
+  assert.ok(second.spawn);
+  assert.equal(f.read(second.paths.report).status, 'pending');
+  assert.equal(f.run(next).spawn, undefined);
+});
+
+test('backup cleanup failure cannot cancel an already committed assignment', t => {
+  const f = fixture(t);
+  const first = f.run(['prepare', '--scope', 'content']);
+  f.run(['summarize', '--run', first.run_id]);
+  complete(f, first);
+  const next = ['next', '--run', first.run_id];
+  const warning = t.mock.method(process, 'emitWarning', () => {});
+  const fault = t.mock.method(fs, 'unlinkSync', () => { throw new Error('cleanup failed'); });
+  const second = f.run(next);
+  fault.mock.restore();
+  assert.ok(warning.mock.callCount());
+  assert.ok(second.spawn);
+  assert.equal(f.read(second.paths.report).status, 'pending');
+  assert.equal(f.run(next).spawn, undefined);
+});
+
+for (const previous of [false, true]) for (const artifact of ['run_manifest', 'summary_json', 'summary_md']) {
+  test(`next retries a failed ${artifact} replacement with previous summaries: ${previous}`, t => {
     const f = fixture(t);
     const first = f.run(['prepare', '--scope', 'content']);
+    if (previous) f.run(['summarize', '--run', first.run_id]);
+    const summaries = [first.paths.summary_json, first.paths.summary_md].map(file => path.join(f.root, file));
+    const snapshot = () => summaries.map(file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+    const before = snapshot();
     const report = complete(f, first);
     const next = ['next', '--run', first.run_id];
     const target = path.join(f.root, first.paths[artifact]);
@@ -297,6 +339,8 @@ for (const artifact of ['run_manifest', 'summary_json', 'summary_md']) {
     });
     assert.throws(() => f.run(next), /replacement failed/);
     fault.mock.restore();
+    assert.deepEqual(snapshot(), before);
+    assert.equal(f.read(first.paths.run_manifest).active_pass, 1);
     const second = f.run(next);
     assert.equal(second.pass_id, '02');
     assert.ok(second.spawn);
