@@ -36,6 +36,7 @@ func (m *mover) MoveProject(_ context.Context, _ string, parent *string) (projec
 }
 func TestMovePreviewsThenRevalidatesParent(t *testing.T) {
 	r := moveResolver{source: projectops.MoveProject{LUID: "p-1", Name: "Child", Path: "Old/Child", ParentLUID: "old"}, parent: projectops.MoveProject{LUID: "new", Name: "New", Path: "New"}}
+	r.matches = []projectops.MoveProject{r.source}
 	m := &mover{}
 	a := projectops.NewMove(r, m)
 	in := projectops.MoveInput{Environment: "dev", Site: "site", ProjectSelector: identity.Selector{LUID: "p-1"}, ParentSelector: identity.Selector{LUID: "new"}}

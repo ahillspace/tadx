@@ -277,7 +277,16 @@ func (a *Adapter) FindProjectCollisions(ctx context.Context, name, parentLUID st
 	}
 	var ids []string
 	for id, item := range index.byID {
-		if item.ParentLUID == parentLUID && identity.CollisionNameKey(item.Name) == nameKey {
+		if identity.CollisionNameKey(item.Name) != nameKey {
+			continue
+		}
+		possibleSibling := item.ParentLUID == parentLUID
+		if item.MissingParent() {
+			// A nested row may belong to any parent, but never to the root.
+			// Keep it for path validation in deterministic LUID order.
+			possibleSibling = parentLUID != ""
+		}
+		if possibleSibling {
 			ids = append(ids, id)
 		}
 	}
