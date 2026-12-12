@@ -125,10 +125,10 @@ func (m *Manager) previewResolve(ctx context.Context, name string, policy legacy
 	return m.resolveWithConfig(ctx, cfg, name, "", policy)
 }
 
-// PreviewUnregister returns a safe display record and the raw registration
+// PrepareUnregister returns a safe display record and the raw registration
 // for a fresh comparison under the write lock. A protected default still
 // has a key for batch duplicate detection.
-func PreviewUnregister(ctx context.Context, cfg config.Config, name string) (Record, config.WorkspaceRegistration, error) {
+func PrepareUnregister(ctx context.Context, cfg config.Config, name string, preview bool) (Record, config.WorkspaceRegistration, error) {
 	if err := ctx.Err(); err != nil {
 		return Record{}, config.WorkspaceRegistration{}, err
 	}
@@ -136,5 +136,5 @@ func PreviewUnregister(ctx context.Context, cfg config.Config, name string) (Rec
 	if err != nil {
 		return Record{}, config.WorkspaceRegistration{}, err
 	}
-	return registryRecord(cfg, registered, entry, registryDefault(cfg)), entry, validateDefaultReferences(cfg, registered)
+	return registryRecord(cfg, registered, entry, registryDefault(cfg)), entry, validateDefaultReferences(cfg, registered, !preview)
 }

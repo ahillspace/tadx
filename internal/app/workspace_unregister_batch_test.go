@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	workspaceaction "github.com/ahillspace/tadx/actions/workspace"
+	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/config"
 	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
@@ -83,13 +84,18 @@ func TestWorkspaceUnregisterBatchDefaults(t *testing.T) {
 					}
 				}
 				for _, preview := range []bool{true, false} {
-					args := append([]string{"workspace", "unregister", "--json"}, names...)
+					args := append([]string{"--config", options.ConfigPath, "workspace", "unregister", "--json"}, names...)
 					if preview {
 						args = append(args, "--preview")
 					}
-					code, out := resilienceRun(t, options, args...)
+					code, out := resilienceRun(t, Options{}, args...)
 					var result struct {
-						Items []struct{ Selector, Status string }
+						Items []struct {
+							Selector, Status string
+							Error            struct {
+								CorrectiveAction string `json:"corrective_action"`
+							}
+						}
 					}
 					if err := json.Unmarshal([]byte(out), &result); err != nil || code != 1 || len(result.Items) != 2 {
 						t.Fatalf("code=%d result=%s", code, out)
@@ -98,6 +104,25 @@ func TestWorkspaceUnregisterBatchDefaults(t *testing.T) {
 						if item.Selector != names[i] || (item.Status == "failed") != (item.Selector == "first") {
 							t.Fatalf("unexpected outcomes %s", out)
 						}
+					}
+					action := result.Items[slices.Index(names, "first")].Error.CorrectiveAction
+					wantScope := "global default"
+					update := "workspace set-default other"
+					if scope == "environment" {
+						wantScope = `default for environment "dev"`
+						update = "env update dev --default-workspace other"
+					}
+					prefix := commandhint.Command("--config", options.ConfigPath)
+					if preview {
+						if !strings.Contains(action, prefix+" "+update) {
+							t.Fatalf("missing preview suggestion: %s", action)
+						}
+					} else {
+						list, advice, _ := strings.Cut(strings.TrimPrefix(action, "Run "), ". ")
+						if list != prefix+" workspace list" || !strings.Contains(advice, wantScope) || strings.Contains(advice, "other") {
+							t.Fatalf("unexpected batch recovery: %s", action)
+						}
+						resilienceRequire(t, Options{}, parseCacheRecoveryCommand(t, list)...)
 					}
 					want := []string{"first"}
 					if preview {
@@ -181,7 +206,7 @@ func TestWorkspaceUnregisterUsesStartingRegistryAndFreshWrites(t *testing.T) {
 	}
 	commands := newWorkspaceCommands(runtime)
 	prepare := func(name string) workspaceaction.UnregisterInput {
-		target := commands.BatchUnregister(t.Context(), name)
+		target := commands.BatchUnregister(t.Context(), name, false)
 		return workspaceaction.UnregisterInput{Name: name, Prepared: &target}
 	}
 	first, other := prepare("first"), prepare("other")

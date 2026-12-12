@@ -171,19 +171,19 @@ func (a *workspaceRuntime) SetDefault(ctx context.Context, input workspaceaction
 	return workspaceIdentity(item), err
 }
 
-func (a *workspaceRuntime) prepareUnregister(ctx context.Context, name string) workspaceaction.UnregisterTarget {
+func (a *workspaceRuntime) prepareUnregister(ctx context.Context, name string, preview bool) workspaceaction.UnregisterTarget {
 	cfg, err := a.runtime.configuration()
 	if err != nil {
 		return workspaceaction.UnregisterTarget{Err: err}
 	}
-	item, entry, err := workspacecore.PreviewUnregister(ctx, cfg, name)
+	item, entry, err := workspacecore.PrepareUnregister(ctx, cfg, name, preview)
 	return workspaceaction.UnregisterTarget{Workspace: workspaceIdentity(item), Expected: entry, Err: err}
 }
 
 func (a *workspaceRuntime) Unregister(ctx context.Context, input workspaceaction.UnregisterInput) (workspaceaction.Workspace, error) {
 	target := input.Prepared
 	if target == nil && input.Preview {
-		target = new(a.prepareUnregister(ctx, input.Name))
+		target = new(a.prepareUnregister(ctx, input.Name, input.Preview))
 	}
 	var expected *config.WorkspaceRegistration
 	if target != nil {

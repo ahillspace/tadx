@@ -60,7 +60,7 @@ type Dependencies struct {
 	Cleaner          Cleaner
 	DefaultSetter    DefaultSetter
 	Unregistrar      Unregistrar
-	BatchUnregister  func(context.Context, string) workspaceaction.UnregisterTarget
+	BatchUnregister  func(context.Context, string, bool) workspaceaction.UnregisterTarget
 	WorkspaceDeleter WorkspaceDeleter
 	Renderer         Renderer
 	BatchTargets     batchinput.Resolver

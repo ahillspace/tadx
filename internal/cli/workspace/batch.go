@@ -97,7 +97,7 @@ func prepareUnregister(ctx context.Context, deps Dependencies, input *workspacea
 	if deps.BatchUnregister == nil {
 		return errors.New("workspace unregister batch preparation is not configured")
 	}
-	target := deps.BatchUnregister(ctx, input.Name)
+	target := deps.BatchUnregister(ctx, input.Name, input.Preview)
 	input.Prepared = &target
 	recordWorkspaceRemoval(ctx, input.Name, target.Name, "")
 	return nil

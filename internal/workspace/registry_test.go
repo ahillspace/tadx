@@ -374,7 +374,7 @@ func TestUnregisterCaseCollisionPreservesExactDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantBlocked := tc.global != "alpha" || tc.environment != "alpha"
-		item, entry, previewErr := PreviewUnregister(t.Context(), initial, "Alpha")
+		item, entry, previewErr := PrepareUnregister(t.Context(), initial, "Alpha", true)
 		removed, removeErr := m.Unregister(t.Context(), "Alpha", &entry)
 		if (previewErr != nil) != wantBlocked || (removeErr != nil) != wantBlocked || item.Default != (tc.global == "Alpha") || removed.Default {
 			t.Errorf("%+v preview = %+v, %v, removal = %+v, %v", tc, item, previewErr, removed, removeErr)

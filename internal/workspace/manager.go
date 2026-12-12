@@ -257,7 +257,7 @@ func (m *Manager) Unregister(ctx context.Context, name string, expected *config.
 		if expected != nil && (name != registeredName || registration != *expected) {
 			return config.Config{}, fmt.Errorf("workspace %q registration changed after batch preparation", name)
 		}
-		if err := validateDefaultReferences(configuration, registeredName); err != nil {
+		if err := validateDefaultReferences(configuration, registeredName, expected != nil); err != nil {
 			return config.Config{}, err
 		}
 		removed = registryRecord(configuration, registeredName, registration, registryDefault(configuration))
@@ -279,7 +279,7 @@ func (m *Manager) ResolveForDeletion(ctx context.Context, cfg config.Config, nam
 	if err != nil {
 		return Record{}, err
 	}
-	if err := validateDefaultReferences(cfg, record.Name); err != nil {
+	if err := validateDefaultReferences(cfg, record.Name, false); err != nil {
 		return Record{}, err
 	}
 	return record, nil
@@ -371,7 +371,7 @@ func (m *Manager) Delete(ctx context.Context, request DeleteRequest) (Record, er
 				return config.Config{}, nil, fmt.Errorf("workspace %q contains registered workspace %q", name, otherName)
 			}
 		}
-		if err := validateDefaultReferences(current, name); err != nil {
+		if err := validateDefaultReferences(current, name, false); err != nil {
 			return config.Config{}, nil, err
 		}
 		if request.Revalidate != nil {
@@ -475,7 +475,7 @@ func removeRegistration(configuration *config.Config, name string) {
 	}
 }
 
-func validateDefaultReferences(configuration config.Config, name string) error {
+func validateDefaultReferences(configuration config.Config, name string, executingBatch bool) error {
 	if len(configuration.WorkspaceNames()) == 1 {
 		return nil
 	}
@@ -488,7 +488,7 @@ func validateDefaultReferences(configuration config.Config, name string) error {
 		return err != nil || selected == name
 	}
 	if protects(configuration.DefaultWorkspace) {
-		return recoveryError(fmt.Sprintf("workspace %q is the global default", name), replacementGuidance(configuration, name, ""), name)
+		return recoveryError(fmt.Sprintf("workspace %q is the global default", name), replacementGuidance(configuration, name, "", executingBatch), name)
 	}
 	var references []string
 	for _, alias := range configuration.EnvironmentAliases() {
@@ -502,7 +502,7 @@ func validateDefaultReferences(configuration config.Config, name string) error {
 	}
 	if len(references) > 0 {
 		slices.Sort(references)
-		return recoveryError(fmt.Sprintf("workspace %q is the default for environment %q", name, references[0]), replacementGuidance(configuration, name, references[0]), name)
+		return recoveryError(fmt.Sprintf("workspace %q is the default for environment %q", name, references[0]), replacementGuidance(configuration, name, references[0], executingBatch), name)
 	}
 	return nil
 }

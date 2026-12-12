@@ -78,7 +78,7 @@ func TestWorkspaceResilienceUnregisterKeepsFilesAndCountsAllEntries(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := workspace.PreviewUnregister(t.Context(), initial, "broken"); err != nil {
+	if _, _, err := workspace.PrepareUnregister(t.Context(), initial, "broken", true); err != nil {
 		t.Fatalf("invalid registration could not be previewed for removal: %v", err)
 	}
 	if _, err := manager.Unregister(t.Context(), "broken", nil); err != nil {

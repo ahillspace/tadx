@@ -45,7 +45,15 @@ func emptyDirectory(path string) (bool, error) {
 	return false, err
 }
 
-func replacementGuidance(configuration config.Config, removed, environment string) string {
+func replacementGuidance(configuration config.Config, removed, environment string, executingBatch bool) string {
+	// A sibling may unregister any candidate before the user sees this advice.
+	if executingBatch {
+		scope := "global default"
+		if environment != "" {
+			scope = fmt.Sprintf("default for environment %q", environment)
+		}
+		return "Run tadx workspace list. If a replacement is still needed, select a remaining available workspace as the " + scope + " before retrying."
+	}
 	var names []string
 	for name, registration := range configuration.Workspaces {
 		if strings.EqualFold(name, removed) {
