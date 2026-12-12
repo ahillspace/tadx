@@ -164,6 +164,9 @@ func TestPublicationWorkerRepeatedIDBatchPersistsMixedOutcomesUnderOneOperation(
 	if record.Phase != operationrun.PhaseFailed || record.ExitCode == nil || *record.ExitCode == 0 {
 		t.Fatalf("mixed batch record=%+v", record)
 	}
+	if len(record.LiveResults) != 0 {
+		t.Error("final batch retained superseded progress")
+	}
 	var aggregate map[string]any
 	if err := json.Unmarshal(record.FullResult, &aggregate); err != nil {
 		t.Fatalf("full result is not JSON: %v\n%s", err, record.FullResult)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -348,7 +349,11 @@ func TestResolveReceiptItemRequiresExactSynchronousFlowSuccess(t *testing.T) {
 
 func TestInspectPublicationOperationKeepsUnresolvedBatchAfterSnapshotFailure(t *testing.T) {
 	store := operationrun.Store{Directory: t.TempDir()}
-	record, err := store.Create(operationrun.Request{Operation: "workbook.publish"})
+	// The request fits alongside either bounded batch snapshot, but not both.
+	record, err := store.Create(operationrun.Request{
+		Operation: "workbook.publish",
+		BatchData: json.RawMessage(`[{"file":"` + strings.Repeat("x", int(operationrun.MaxRecordBytes)/2) + `"}]`),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +370,7 @@ func TestInspectPublicationOperationKeepsUnresolvedBatchAfterSnapshotFailure(t *
 		current.ExitCode = new(1)
 		current.FinishedAt = time.Now().UTC()
 		current.ReceiptPaths = []string{path}
-		current.LiveResults = json.RawMessage(`{"status":"partial_failure","failed":1,"pending":2,"items":[{"status":"failed"},{"status":"running"},{"status":"pending","receipt_path":"` + filepath.ToSlash(path) + `"}]}`)
+		current.LiveResults = json.RawMessage(`{"status":"partial_failure","failed":1,"pending":2,"items":[{"status":"failed","error":"` + strings.Repeat("x", int(operationrun.MaxRecordBytes)/4) + `"},{"status":"running"},{"status":"pending","receipt_path":"` + filepath.ToSlash(path) + `"}]}`)
 		return nil
 	})
 	if err != nil {
@@ -377,14 +382,17 @@ func TestInspectPublicationOperationKeepsUnresolvedBatchAfterSnapshotFailure(t *
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(result.Warnings) > 0 {
+			t.Fatalf("reconciliation warnings: %v", result.Warnings)
+		}
 		view := result.Operation
 		if view.Phase != string(operationrun.PhaseRemotePending) || view.CheckStatus == "" || view.ExitCode == nil || *view.ExitCode != 1 {
-			t.Fatalf("lost unresolved work: %+v", view)
+			t.Fatalf("lost unresolved work: phase=%s check_status=%q exit=%v", view.Phase, view.CheckStatus, view.ExitCode)
 		}
 		for _, snapshot := range []any{view.Snapshot, view.FullSnapshot} {
 			batch := snapshot.(map[string]any)
 			if batch["status"] != "partial_failure" || batch["succeeded"] != float64(1) || batch["pending"] != float64(1) || batch["failed"] != float64(1) {
-				t.Fatalf("incorrect reconciled batch: %+v", batch)
+				t.Fatalf("incorrect reconciled batch: status=%v succeeded=%v pending=%v failed=%v", batch["status"], batch["succeeded"], batch["pending"], batch["failed"])
 			}
 		}
 	}

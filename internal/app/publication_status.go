@@ -543,7 +543,7 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 		if current.Version != record.Version {
 			return errors.New("operation changed during receipt inspection")
 		}
-		current.CompactResult, current.FullResult = compact, full
+		setPublicationResults(current, compact, full)
 		if pending {
 			return nil
 		}

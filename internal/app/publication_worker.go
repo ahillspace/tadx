@@ -354,7 +354,7 @@ func runPublicationWorker(ctx context.Context, directory, id string, options Opt
 			// Preserve the independently saved receipts and latest bounded batch
 			// snapshot even when the final expanded result exceeds storage bounds.
 			_, saveErr := lease.Update(func(r *operationrun.Record) error {
-				r.CompactResult = compact
+				setPublicationResults(r, compact, nil)
 				r.ExitCode = new(1)
 				r.FinishedAt = time.Now().UTC()
 				r.Phase = operationrun.PhaseFailed
@@ -369,7 +369,7 @@ func runPublicationWorker(ctx context.Context, directory, id string, options Opt
 			return errors.Join(err, saveErr)
 		}
 		_, err = lease.Update(func(r *operationrun.Record) error {
-			r.CompactResult, r.FullResult = compact, full
+			setPublicationResults(r, compact, full)
 			r.ExitCode = new(exit)
 			r.FinishedAt = time.Now().UTC()
 			r.Phase = operationrun.PhaseCompleted
@@ -434,6 +434,15 @@ func replacePublicationBatchPath(args []string, path string) []string {
 		}
 	}
 	return args
+}
+
+func setPublicationResults(record *operationrun.Record, compact, full json.RawMessage) {
+	record.CompactResult, record.FullResult = compact, full
+	// Keep progress as the only evidence of unreceipted items until a
+	// compact batch replaces it in the same bounded record.
+	if len(compact) > 0 {
+		record.LiveResults = nil
+	}
 }
 
 func publicationSnapshots(value any, configPath string) (json.RawMessage, json.RawMessage, error) {
