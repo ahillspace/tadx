@@ -183,13 +183,19 @@ export class PanelManager implements VSCode.Disposable {
     });
     this.panels.set(view, panel);
     const receive = panel.webview.onDidReceiveMessage(async (message: unknown) => {
-      if (message && typeof message === 'object' && (message as Record<string, unknown>).type === 'ready') {
+      const value = message && typeof message === 'object' && !Array.isArray(message) ? message as Record<string, unknown> : undefined;
+      if (value?.type === 'ready') {
         if (view === 'inventory') this.inventoryReady = true;
         if (view === 'inventory' && !this.inventorySource) {
-          const saved = message as Record<string, unknown>;
-          const request = validatePanelRequest({ ...saved, type: 'action', action: 'selectSource' }, this.snapshot, this.byKey);
+          const request = validatePanelRequest({ ...value, type: 'action', action: 'selectSource' }, this.snapshot, this.byKey);
           if (request?.action === 'selectSource') this.inventorySource = { sourceKind: request.sourceKind, sourceId: request.sourceId };
         }
+        this.sendState(view, panel);
+        return;
+      }
+      if (view === 'inventory' && value?.type === 'selectMode' && (value.sourceKind === 'sites' || value.sourceKind === 'workspaces')) {
+        // Discovery can finish before the empty mode's message arrives. Project the current selection either way.
+        this.inventorySource = { sourceKind: value.sourceKind };
         this.sendState(view, panel);
         return;
       }

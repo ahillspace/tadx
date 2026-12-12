@@ -189,6 +189,37 @@ try {
       assert.equal(await row.isChecked(), false);
       await page.close();
     });
+
+    await check(`bulk refresh follows recovered ${sourceKind} after switching modes`, async () => {
+      const page = await open('inventory');
+      const inventorySource = { sourceKind, sourceId };
+      const remote = sourceKind === 'sites';
+      const download = page.getByRole('button', { name: 'Download from site' });
+      const upload = page.getByRole('button', { name: 'Upload from workspace' });
+      const refresh = page.getByRole('button', { name: remote ? 'Refresh site cache' : 'Rescan workspace' });
+      await sendState(page, { inventorySource });
+      const missing = { sources: { ...snapshot.sources, [sourceKind]: [] }, artifacts: [] };
+      await sendState(page, { inventorySource: { sourceKind }, snapshot: missing });
+      await (remote ? upload : download).click();
+      const other = (await messages(page, 'selectSource')).at(-1);
+      await sendState(page, { inventorySource: other, snapshot: missing });
+      await (remote ? download : upload).click();
+      assert.equal(await refresh.isDisabled(), true);
+      assert.deepEqual(await page.evaluate(() => window.tadxMessages.at(-1)), { type: 'selectMode', sourceKind });
+      const sources = { ...snapshot.sources, [sourceKind]: [{ id: 'first', label: 'First' }, { id: sourceId, label: sourceId, selected: true }] };
+      // A projection sent before the mode switch reached the host can arrive first.
+      await sendState(page, { inventorySource: other, snapshot: { sources, artifacts: [] } });
+      assert.equal(await refresh.isDisabled(), true);
+      const artifacts = snapshot.artifacts.filter(row => row.sourceKind === sourceKind);
+      await sendState(page, { inventorySource, snapshot: { sources, artifacts } });
+      await refresh.click();
+      assert.deepEqual((await messages(page, 'refresh')).at(-1), { type: 'action', action: 'refresh', ...inventorySource });
+      assert.equal(await page.getByRole('checkbox', { name: 'Select Revenue overview', exact: true }).count(), 1);
+      await page.locator('#source').selectOption('first');
+      await sendState(page, { inventorySource, snapshot: { sources, artifacts } });
+      assert.equal(await page.locator('#source').inputValue(), 'first');
+      await page.close();
+    });
   }
 
   await check('bulk refresh targets the recovered site and displays its rows', async () => {

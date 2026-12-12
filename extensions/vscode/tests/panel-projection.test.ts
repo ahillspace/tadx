@@ -162,3 +162,24 @@ test('Bulk Actions projects the loaded site after discovery recovers', async t =
   assert.deepEqual(latest().inventorySource, { sourceKind: 'sites', sourceId: 'chosen' });
   assert.deepEqual((latest().snapshot as PanelSnapshot).artifacts.map(row => row.sourceId), ['chosen']);
 });
+
+test('Bulk Actions can switch to an empty mode without requesting an inventory read', async () => {
+  const { manager, messages, receivers, requests } = panelHarness();
+  const workspace = { id: 'work', label: 'Work' };
+  manager.update({ sources: { sites: [], workspaces: [workspace] }, artifacts: [] });
+  manager.showInventory('workspaces', workspace.id);
+  const receive = receivers.get('tadx.inventory')!;
+  await receive({ type: 'ready' });
+  await receive({ type: 'selectMode', sourceKind: 'sites' });
+  const latest = () => messages.get('tadx.inventory')!.at(-1)!;
+  assert.deepEqual(latest().inventorySource, { sourceKind: 'sites', sourceId: undefined });
+  assert.deepEqual(requests, []);
+
+  const snapshot = largeSnapshot();
+  snapshot.sources.sites[1]!.selected = true;
+  snapshot.sources.workspaces.push(workspace);
+  manager.update(snapshot);
+  assert.deepEqual(latest().inventorySource, { sourceKind: 'sites', sourceId: 'other' });
+  assert.equal((latest().snapshot as PanelSnapshot).artifacts[0]!.sourceId, 'other');
+  manager.dispose();
+});

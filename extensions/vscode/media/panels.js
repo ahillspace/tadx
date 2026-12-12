@@ -135,6 +135,7 @@
     persist();
     render();
     if (state.sourceId) request('selectSource', { sourceKind, sourceId: state.sourceId });
+    else vscode.postMessage({ type: 'selectMode', sourceKind });
   }
   function labeledSelect(labelText, id, entries, value, changed) {
     const field = element('div', undefined, 'field');
@@ -321,7 +322,8 @@
       state.sourceKind = message.inventorySource.sourceKind;
       state.sourceId = message.inventorySource.sourceId || '';
     }
-    if (!snapshot.sources[state.sourceKind].some(item => item.id === state.sourceId)) state.sourceId = snapshot.sources[state.sourceKind][0]?.id || '';
+    // While a mode switch is in flight, the previous mode's projection cannot supply a fallback.
+    if (!source()) state.sourceId = message.inventorySource ? '' : snapshot.sources[state.sourceKind][0]?.id || '';
     if (previousSource !== `${state.sourceKind}:${state.sourceId}`) {
       state.selected.clear();
       state.kind = '';
