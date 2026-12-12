@@ -114,6 +114,8 @@ func TestBatchFileRejectsInvalidSyntaxBeforeAnyItem(t *testing.T) {
 		`{"items":[{"id":"one"},{"id":"two","preview":false}]}`,
 		`{"items":[{"id":"one"},{"id":"two","environment":"other"}]}`,
 		`{"items":[{"id":"one","id":"two"}]}`,
+		`{"items":[{"id":"one","mode":"Allow"},{"id":"three"}],"Items":[{"id":"two"}]}`,
+		`{"ITEMS":[{"id":"one"}],"iTeM\u017f":[{"id":"two"}]}`,
 		`{"items":[{"id":"one"},{"id":"one"}]}`,
 		`{"items":[{"id":"one"},{}]}`,
 		`{"items":[{"id":"one"}],"extra":true}`,

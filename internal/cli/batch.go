@@ -587,6 +587,11 @@ func uniqueJSONKeys(data []byte) error {
 				if !ok {
 					return errors.New("invalid object key")
 				}
+				// The envelope decodes into a struct with case-insensitive
+				// field matching, while row maps keep exact keys.
+				if depth == 0 && strings.EqualFold(name, "items") {
+					name = "items"
+				}
 				if seen[name] {
 					return fmt.Errorf("duplicate key %q", name)
 				}
