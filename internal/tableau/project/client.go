@@ -76,16 +76,16 @@ func (c *Client) List(ctx context.Context, input ListRequest) (Page, error) {
 		return Page{}, tableau.NewProtocolError(listOperation, response, err, true)
 	}
 	items := make([]Project, len(itemsXML))
-	seen := make(map[string]Project, len(itemsXML))
+	seen := make(map[string]int, len(itemsXML))
 	for index, item := range itemsXML {
 		project := normalizeProject(item)
 		if project.LUID == "" || strings.TrimSpace(project.Name) == "" {
 			return Page{}, tableau.NewProtocolError(listOperation, response, fmt.Errorf("project list response returned an incomplete authoritative identity at item %d", index), true)
 		}
-		if previous, exists := seen[project.LUID]; exists && !reflect.DeepEqual(previous, project) {
+		if previous, exists := seen[project.LUID]; exists && !reflect.DeepEqual(items[previous], project) {
 			return Page{}, tableau.NewProtocolError(listOperation, response, fmt.Errorf("project list response returned conflicting records for LUID %q", project.LUID), true)
 		}
-		seen[project.LUID] = project
+		seen[project.LUID] = index
 		items[index] = project
 	}
 	return Page{Number: page.Number, Size: page.Size, Total: page.Total, Items: items, TableauRequestID: response.TableauRequestID}, nil
