@@ -633,15 +633,25 @@ func decodeSubscription(raw json.RawMessage, metricLUID, requestID string) (Subs
 	if json.Unmarshal(raw, &data) != nil {
 		return Subscription{}, errors.New("invalid Pulse subscription record")
 	}
+	sub, err := mergeSubscriptionIdentity(Subscription{MetricLUID: metricLUID, TableauRequestID: requestID}, data)
+	if err != nil {
+		return Subscription{}, err
+	}
+	if sub.MetricLUID == "" {
+		return Subscription{}, errors.New("Pulse subscription omitted metric identity")
+	}
+	if sub.FollowerLUID == "" {
+		return Subscription{}, errors.New("Pulse subscription omitted follower")
+	}
+	return sub, nil
+}
+
+func mergeSubscriptionIdentity(sub Subscription, data map[string]any) (Subscription, error) {
 	nested := asMap(data["subscription"])
 	if data["subscription"] != nil && nested == nil {
 		return Subscription{}, errors.New("invalid nested Pulse subscription record")
 	}
-	sub := Subscription{
-		LUID:             first(stringValue(data["id"]), stringValue(data["subscription_id"]), stringValue(nested["id"])),
-		MetricLUID:       metricLUID,
-		TableauRequestID: requestID,
-	}
+	sub.LUID = first(sub.LUID, stringValue(data["id"]), stringValue(data["subscription_id"]), stringValue(nested["id"]))
 	for _, record := range []map[string]any{data, nested} {
 		if rawID, ok := record["metric_id"]; ok {
 			id := stringValue(rawID)
@@ -664,12 +674,6 @@ func decodeSubscription(raw json.RawMessage, metricLUID, requestID string) (Subs
 				sub.FollowerType, sub.FollowerLUID, sub.FollowerName = kind, luid, name
 			}
 		}
-	}
-	if sub.MetricLUID == "" {
-		return Subscription{}, errors.New("Pulse subscription omitted metric identity")
-	}
-	if sub.FollowerLUID == "" {
-		return Subscription{}, errors.New("Pulse subscription omitted follower")
 	}
 	return sub, nil
 }
@@ -711,37 +715,38 @@ func decodeFollower(follower map[string]any) (string, string, string) {
 }
 
 func decodeFollowReceipt(response tableau.Response, input CreateSubscriptionRequest) (string, error) {
-	var receipt struct {
-		SubscriptionID string `json:"subscription_id"`
-		Subscriptions  []struct {
-			ID       string         `json:"id"`
-			MetricID *string        `json:"metric_id"`
-			Follower map[string]any `json:"follower"`
-		} `json:"subscriptions"`
-	}
+	var receipt map[string]any
 	if json.Unmarshal(response.Body, &receipt) != nil {
 		return "", errors.New("invalid Pulse follow response")
 	}
-	if response.StatusCode == http.StatusOK && receipt.Subscriptions == nil && strings.TrimSpace(receipt.SubscriptionID) != "" {
-		return strings.TrimSpace(receipt.SubscriptionID), nil
-	}
-	if response.StatusCode != http.StatusCreated || len(receipt.Subscriptions) != 1 || receipt.SubscriptionID != "" {
-		return "", errors.New("Pulse follow response requires a single subscription")
-	}
-	sub := receipt.Subscriptions[0]
-	if sub.MetricID != nil && *sub.MetricID != input.MetricLUID {
-		return "", errors.New("Pulse follow response returned a different metric")
-	}
-	id := strings.TrimSpace(sub.ID)
-	if sub.Follower != nil {
-		kind, luid, _ := decodeFollower(sub.Follower)
-		if kind != input.FollowerType || luid != input.FollowerLUID {
-			return "", errors.New("Pulse follow response returned a different follower")
+	sub := Subscription{MetricLUID: input.MetricLUID, FollowerType: input.FollowerType, FollowerLUID: input.FollowerLUID}
+	switch response.StatusCode {
+	case http.StatusOK:
+		sub.LUID = stringValue(receipt["subscription_id"])
+		if receipt["subscriptions"] != nil || sub.LUID == "" {
+			return "", errors.New("Pulse follow response requires a subscription ID")
 		}
-	} else if id == "" {
-		return "", errors.New("Pulse follow response omitted subscription and follower identities")
+	case http.StatusCreated:
+		rows, _ := receipt["subscriptions"].([]any)
+		if len(rows) != 1 || receipt["subscription_id"] != nil {
+			return "", errors.New("Pulse follow response requires a single subscription")
+		}
+		row := asMap(rows[0])
+		if stringValue(row["id"]) == "" && row["follower"] == nil {
+			return "", errors.New("Pulse follow response omitted subscription and follower identities")
+		}
+		var err error
+		sub, err = mergeSubscriptionIdentity(sub, row)
+		if err != nil {
+			return "", err
+		}
+	default:
+		return "", errors.New("unexpected Pulse follow response status")
 	}
-	return id, nil
+	if _, err := mergeSubscriptionIdentity(sub, receipt); err != nil {
+		return "", err
+	}
+	return sub.LUID, nil
 }
 
 func protocol(operation string, response tableau.Response, cause error, retryable bool) error {

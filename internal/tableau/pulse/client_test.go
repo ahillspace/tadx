@@ -454,6 +454,16 @@ func TestCreateSubscriptionReceipt(t *testing.T) {
 		wantFollowed bool
 		wantID       string
 	}{
+		{"ID acknowledgement", 200, `{"subscription_id":"sub-1"}`, true, "sub-1"},
+		{"matching acknowledgement", 200, `{"subscription_id":"sub-1","id":"sub-1","metric_id":"metric-1","follower":{"group_id":"group-1"}}`, true, "sub-1"},
+		{"different relationship", 200, `{"subscription_id":"sub-1","metric_id":"other","follower":{"user_id":"other"}}`, false, ""},
+		{"different acknowledgement metric", 200, `{"subscription_id":"sub-1","metric_id":"other"}`, false, ""},
+		{"different acknowledgement follower", 200, `{"subscription_id":"sub-1","follower":{"user_id":"group-1"}}`, false, ""},
+		{"conflicting acknowledgement IDs", 200, `{"subscription_id":"sub-1","id":"other"}`, false, ""},
+		{"conflicting record IDs", 201, `{"subscriptions":[{"id":"sub-1","subscription_id":"other","metric_id":"metric-1","follower":{"group_id":"group-1"}}]}`, false, ""},
+		{"conflicting nested follower", 201, `{"subscriptions":[{"id":"sub-1","subscription":{"follower":{"group_id":"other"}}}]}`, false, ""},
+		{"conflicting envelope metric", 201, `{"metric_id":"other","subscriptions":[{"id":"sub-1"}]}`, false, ""},
+		{"matching record IDs", 201, `{"subscriptions":[{"id":"sub-1","subscription_id":"sub-1"}]}`, true, "sub-1"},
 		{"complete receipt", 201, `{"subscriptions":[{"id":"sub-1","metric_id":"metric-1","follower":{"group_id":"group-1"}}]}`, true, "sub-1"},
 		{"no subscription ID", 201, `{"subscriptions":[{"follower":{"group":{"id":"group-1"}}}]}`, true, ""},
 		{"unknown receipt", 200, `{"id":"other"}`, false, ""},
