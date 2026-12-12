@@ -53,24 +53,30 @@ func confirmSynchronousFlow(r *jobmonitor.Receipt) {
 	}
 }
 
-func (p *publication) record(ctx context.Context, status, resourceID, requestID, verification string) (string, error) {
+type publicationResult struct {
+	status, resourceID, requestID string
+	verification, name, projectID string
+}
+
+func (p *publication) record(ctx context.Context, result publicationResult) (string, error) {
 	r := p.base
 	r.AcceptedAt = time.Now().UTC()
-	r.Observation.Status, r.Observation.ResourceID = status, resourceID
-	if requestID != "" {
-		r.Observation.RequestID = requestID
+	r.Observation.Status, r.Observation.ResourceID = result.status, result.resourceID
+	r.Observation.RequestID = result.requestID
+	r.Verification = result.verification
+	if result.verification == "destination_mismatch" {
+		r.Returned = &jobmonitor.ReturnedDestination{Name: result.name, ProjectID: result.projectID}
 	}
-	r.Verification = verification
 	confirmSynchronousFlow(&r)
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	path, err := p.store.Save(saveCtx, r)
 	if err != nil {
 		outcome := errs.OutcomeUnknown
-		if status == "succeeded" {
+		if result.status == "succeeded" {
 			outcome = errs.OutcomeConfirmed
 		}
-		return path, &errs.Error{ID: p.base.Operation + ".receipt", Kind: errs.KindOperation, Operation: p.base.Operation, Environment: p.base.Environment, Site: p.base.Site, Resource: resourceID, Summary: "Publication returned a result, but its recovery receipt could not be saved.", Cause: err, Phase: errs.PhasePersistence, Outcome: outcome, Retryable: errs.Bool(false), CorrectiveAction: "Preserve the returned identities. Do not repeat publication to repair local receipt storage."}
+		return path, &errs.Error{ID: p.base.Operation + ".receipt", Kind: errs.KindOperation, Operation: p.base.Operation, Environment: p.base.Environment, Site: p.base.Site, Resource: result.resourceID, Summary: "Publication returned a result, but its recovery receipt could not be saved.", Cause: err, Phase: errs.PhasePersistence, Outcome: outcome, Retryable: errs.Bool(false), CorrectiveAction: "Preserve the returned identities. Do not repeat publication to repair local receipt storage."}
 	}
 	if execution := p.runtime.publicationExecution; execution != nil && execution.receiptSaved != nil {
 		if err := execution.receiptSaved(saveCtx, path); err != nil {

@@ -24,6 +24,14 @@ const maxReceiptEntries = 10000
 // ErrTerminalConflict means two terminal observations disagree for the same job.
 var ErrTerminalConflict = errors.New("job observation conflicts with its saved terminal outcome")
 
+// ReturnedDestination records the name and project supplied by a synchronous
+// publish response when verification failed. Receipt.Name and ProjectID remain
+// the requested target for any unresolved destination checks.
+type ReturnedDestination struct {
+	Name      string `json:"name,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+}
+
 // Receipt preserves accepted identity before any wait, independently of last.
 // CoordinationKey is an opaque credential/site hash, never a PAT or session.
 type Receipt struct {
@@ -48,6 +56,8 @@ type Receipt struct {
 	Verification      string          `json:"verification,omitempty"`
 	ManualOnly        bool            `json:"manual_only,omitzero"`
 	WaitUntil         time.Time       `json:"wait_until,omitzero"`
+
+	Returned *ReturnedDestination `json:"returned_destination,omitempty"`
 }
 
 // Store contains no credentials and is shared by cooperating processes.

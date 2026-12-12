@@ -794,9 +794,12 @@ func (s *publishService) Execute(ctx context.Context, input workbookops.PublishI
 	}
 	action := workbookops.NewPublish(reader, bridge, bridge)
 	out, err := action.Execute(ctx, input, preview)
-	if out.Result != nil && out.Result.Status != "" && lifecycle != nil {
+	if result := out.Result; result != nil && result.Status != "" && lifecycle != nil {
 		var saveErr error
-		out.Result.ReceiptPath, saveErr = lifecycle.record(ctx, out.Result.Status, out.Result.WorkbookLUID, out.Result.TableauRequestID, out.Result.Verification)
+		result.ReceiptPath, saveErr = lifecycle.record(ctx, publicationResult{
+			status: result.Status, resourceID: result.WorkbookLUID, requestID: result.TableauRequestID,
+			verification: result.Verification, name: result.WorkbookName, projectID: result.ProjectLUID,
+		})
 		err = errors.Join(err, saveErr)
 	}
 	return out, err

@@ -90,9 +90,12 @@ func (c *remoteContentCommands) PublishDatasource(ctx context.Context, input dat
 	}
 	action := datasourceops.NewPublish(reader, adapter, adapter)
 	out, err := action.Execute(ctx, input, preview)
-	if out.Result != nil && out.Result.Status != "" && lifecycle != nil {
+	if result := out.Result; result != nil && result.Status != "" && lifecycle != nil {
 		var saveErr error
-		out.Result.ReceiptPath, saveErr = lifecycle.record(ctx, out.Result.Status, out.Result.DatasourceLUID, out.Result.TableauRequestID, out.Result.Verification)
+		result.ReceiptPath, saveErr = lifecycle.record(ctx, publicationResult{
+			status: result.Status, resourceID: result.DatasourceLUID, requestID: result.TableauRequestID,
+			verification: result.Verification, name: result.DatasourceName, projectID: result.ProjectLUID,
+		})
 		err = errors.Join(err, saveErr)
 	}
 	return out, err

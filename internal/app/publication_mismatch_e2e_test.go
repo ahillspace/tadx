@@ -1,0 +1,192 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	jobactions "github.com/ahillspace/tadx/actions/job"
+	"github.com/ahillspace/tadx/internal/jobmonitor"
+	"github.com/ahillspace/tadx/internal/operationrun"
+)
+
+func TestPublicationWorkerMismatchSurvivesInspection(t *testing.T) {
+	for _, tc := range []struct{ kind, extension, mode, name, project string }{
+		{"datasource", "tds", "create", "Other", "project-1"},
+		{"datasource", "tds", "create", "Sales", "project-2"},
+		{"datasource", "hyper", "replace", "Sales", "project-1"},
+		{"workbook", "twb", "create", "Other", "project-2"},
+	} {
+		t.Run(tc.kind+"-"+tc.mode+"-"+tc.name, func(t *testing.T) {
+			var posts, requests atomic.Int32
+			endpoint := "/" + tc.kind + "s"
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/auth/signin"):
+					_, _ = io.WriteString(w, `{"credentials":{"token":"test-session","site":{"id":"site-1"},"user":{"id":"user-1"}}}`)
+				case strings.HasSuffix(r.URL.Path, "/projects"):
+					_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="2"/><projects><project id="project-1" name="Analytics" topLevelProject="true"/><project id="project-2" name="Other" topLevelProject="true"/></projects></tsResponse>`)
+				case strings.HasSuffix(r.URL.Path, "/validateWorkbook"):
+					_, _ = io.WriteString(w, `{"errors":[],"warnings":[]}`)
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, endpoint):
+					if tc.mode == "replace" {
+						_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="1"/><datasources><datasource id="original" name="Sales"><project id="project-1" name="Analytics"/><owner id="owner"/></datasource></datasources></tsResponse>`)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="0"/><%s/></tsResponse>`, tc.kind+"s")
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, endpoint):
+					posts.Add(1)
+					w.Header().Set("X-Tableau-Request-Id", "publish-request")
+					w.WriteHeader(http.StatusCreated)
+					_, _ = fmt.Fprintf(w, `<tsResponse><%s id="created" name="%s"><project id="%s"/></%s></tsResponse>`, tc.kind, tc.name, tc.project, tc.kind)
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, endpoint+"/created"):
+					if tc.mode == "replace" {
+						_, _ = io.WriteString(w, `<tsResponse><datasource id="created" name="Sales"><project id="project-1" name="Analytics"/><owner id="owner"/></datasource></tsResponse>`)
+						return
+					}
+					http.Error(w, "unavailable", http.StatusForbidden)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			runtime, _ := datasourceLifecycleRuntime(t, server)
+			opts := publicationWorkerTestOptions(runtime.configPath, server, t)
+			done := make(chan int, 1)
+			opts.WorkerLauncher = func(ctx context.Context, dir, id string) error {
+				return launchInProcessPublicationWorkerTest(ctx, dir, id, opts, done)
+			}
+			file := filepath.Join(t.TempDir(), "Sales."+tc.extension)
+			if err := os.WriteFile(file, []byte("<"+tc.kind+"/>"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"content", tc.kind, "publish", "--file", file, "--environment", "production", "--project-id", "project-1", "--no-wait", "--json"}
+			if tc.kind == "datasource" {
+				args = append(args, "--"+tc.mode)
+			}
+			var out strings.Builder
+			if exit := Run(t.Context(), args, &out, opts); exit != 0 {
+				t.Fatalf("exit=%d %s", exit, out.String())
+			}
+			id := operationIDFromOutput(t, out.String())
+			select {
+			case code := <-done:
+				if code != 1 {
+					t.Fatalf("worker exit=%d", code)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("worker timed out")
+			}
+			before := requests.Load()
+			check := func(item map[string]any) {
+				t.Helper()
+				if item["status"] != "succeeded" || item["verification"] != "destination_mismatch" || item[tc.kind+"_luid"] != "created" || item[tc.kind+"_name"] != tc.name || item["project_luid"] != tc.project {
+					t.Errorf("lost returned identity: %v", item)
+				}
+			}
+			for _, flags := range [][]string{{"--full"}, nil} {
+				inspected := inspectPublicationOperationThroughCLI(t, id, opts, flags...)
+				if inspected["status"] != "failed" {
+					t.Fatalf("inspection=%v", inspected)
+				}
+				check(publicationStatusItems(t, inspected)[0])
+				output := inspected["output"].(map[string]any)
+				check(output["result"].(map[string]any))
+				if len(flags) > 0 {
+					plan := output["plan"].(map[string]any)
+					target := plan["target"].(map[string]any)
+					if plan[tc.kind+"_name"] != "Sales" || target["project_luid"] != "project-1" || (tc.mode == "replace" && target["existing_datasource_luid"] != "original") {
+						t.Fatalf("lost planned target: %v", plan)
+					}
+				}
+				record, err := (operationrun.Store{Directory: opts.OperationDirectory}).Read(id)
+				if err != nil || record.Phase != operationrun.PhaseFailed || len(record.ReceiptPaths) != 1 {
+					t.Fatalf("record=%+v err=%v", record, err)
+				}
+				for _, data := range []json.RawMessage{record.FullResult, record.CompactResult} {
+					var captured struct {
+						Output struct{ Result map[string]any }
+					}
+					if err := json.Unmarshal(data, &captured); err != nil {
+						t.Fatal(err)
+					}
+					check(captured.Output.Result)
+				}
+				receipt, err := (jobmonitor.Store{Directory: opts.JobDirectory}).ReadPath(record.ReceiptPaths[0])
+				if err != nil || receipt.Name != "Sales" || receipt.ProjectID != "project-1" ||
+					receipt.Returned == nil || receipt.Returned.Name != tc.name || receipt.Returned.ProjectID != tc.project ||
+					receipt.Verification != "destination_mismatch" || receipt.Observation.RequestID != "publish-request" || receipt.Observation.ResourceID != "created" {
+					t.Errorf("receipt=%+v err=%v", receipt, err)
+				}
+			}
+			if posts.Load() != 1 || requests.Load() != before {
+				t.Errorf("posts=%d additional requests=%d", posts.Load(), requests.Load()-before)
+			}
+		})
+	}
+}
+
+func TestPublicationInspectionRecoversOnlyIncompleteWorkbookInMixedBatch(t *testing.T) {
+	fixture := newPublicationStatusFixture(t, publicationStatusFixtureOptions{})
+	runtime, _ := datasourceLifecycleRuntime(t, fixture.server)
+	runtime.operationDirectory = t.TempDir()
+	store := operationrun.Store{Directory: runtime.operationDirectory}
+	record, err := store.Create(operationrun.Request{Operation: "workbook.publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := jobmonitor.Store{Directory: runtime.jobDirectory}
+	save := func(id string, returned *jobmonitor.ReturnedDestination) string {
+		t.Helper()
+		receipt := jobmonitor.Receipt{Version: 1, ReceiptID: id, Operation: record.Operation, AcceptedAt: time.Now().UTC(),
+			Environment: "production", Site: "team-site", SiteID: "site-1", Server: fixture.server.URL, Name: "Sales", ProjectID: "project-1",
+			Verification: "destination_mismatch", Returned: returned}
+		receipt.Observation.Status, receipt.Observation.ResourceID = "succeeded", id
+		path, err := receipts.Save(t.Context(), receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.ToSlash(path)
+	}
+	// The older receipt has no returned fields. Its matching snapshot still
+	// has them. The other workbook returned only an ID and needs a fresh read.
+	conflict := save("wb-other", nil)
+	incomplete := save("wb-new", &jobmonitor.ReturnedDestination{})
+	snapshot := json.RawMessage(fmt.Sprintf(`{"status":"partial_failure","items":[
+ {"status":"failed","result":{"status":"succeeded","workbook_luid":"wb-other","workbook_name":"Other","project_luid":"project-other","verification":"destination_mismatch","receipt_path":%q}},
+ {"status":"pending","result":{"status":"succeeded","workbook_luid":"wb-new","verification":"destination_mismatch","receipt_path":%q}}]}`, conflict, incomplete))
+	_, err = store.Update(record.ID, func(current *operationrun.Record) error {
+		current.Phase = operationrun.PhaseRemotePending
+		current.ReceiptPaths = []string{incomplete, conflict}
+		current.FullResult, current.CompactResult = snapshot, snapshot
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		result, err := runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := result.Operation.Items
+		if result.Operation.Status != "partial_failure" || len(items) != 2 ||
+			items[0].Verification != "confirmed" || items[0].Name != "Sales" ||
+			items[1].Verification != "destination_mismatch" || items[1].Name != "Other" || items[1].Project != "project-other" {
+			t.Fatalf("mixed operation=%+v", result.Operation)
+		}
+	}
+	if fixture.destinationGets.Load() != 1 || fixture.publishes.Load() != 0 || fixture.jobGets.Load() != 0 {
+		t.Fatalf("destination reads=%d publishes=%d job reads=%d", fixture.destinationGets.Load(), fixture.publishes.Load(), fixture.jobGets.Load())
+	}
+}

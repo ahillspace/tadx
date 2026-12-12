@@ -59,22 +59,9 @@ func (r *runtimeDependencies) inspectPublicationOperation(ctx context.Context, i
 		return jobactions.InspectResult{}, fmt.Errorf("operation %q belongs to site %q, not %q", record.ID, view.Site, input.Site)
 	}
 	result := jobactions.InspectResult{Environment: view.Environment, Site: view.Site, Operation: view}
-	if record.Phase == operationrun.PhaseCompleted || record.Phase == operationrun.PhaseFailed {
-		warnings, items := r.readSavedPublicationReceipts(ctx, record)
-		if updated, updateWarnings := r.reconcilePublicationReceipts(ctx, record, items); updated != nil {
-			record = *updated
-			view = operationView(record, alive)
-			view.Environment, view.Site = result.Environment, result.Site
-			result.Operation = view
-			warnings = append(warnings, updateWarnings...)
-		} else {
-			warnings = append(warnings, updateWarnings...)
-		}
-		view.Items = items
-		result.Warnings = append(result.Warnings, warnings...)
-	}
-	if (record.Phase == operationrun.PhaseRemotePending || record.Phase == operationrun.PhaseRunning) && !alive {
-		warnings, items, environment, site := r.inspectPublicationReceipts(ctx, record)
+	finished := record.Phase == operationrun.PhaseCompleted || record.Phase == operationrun.PhaseFailed
+	if finished || ((record.Phase == operationrun.PhaseRemotePending || record.Phase == operationrun.PhaseRunning) && !alive) {
+		warnings, items, environment, site := r.inspectPublicationReceipts(ctx, record, finished)
 		if view.Environment == "" {
 			view.Environment = environment
 			result.Environment = environment
@@ -89,15 +76,14 @@ func (r *runtimeDependencies) inspectPublicationOperation(ctx context.Context, i
 		if input.Site != "" && site != "" && input.Site != site {
 			return jobactions.InspectResult{}, fmt.Errorf("operation %q belongs to site %q, not %q", record.ID, site, input.Site)
 		}
-		if record.Phase == operationrun.PhaseRemotePending {
-			if updated, updateWarnings := r.reconcilePublicationReceipts(ctx, record, items); updated != nil {
+		if finished || record.Phase == operationrun.PhaseRemotePending {
+			updated, updateWarnings := r.reconcilePublicationReceipts(ctx, record, items)
+			warnings = append(warnings, updateWarnings...)
+			if updated != nil {
 				record = *updated
 				view = operationView(record, alive)
 				view.Environment, view.Site = result.Environment, result.Site
 				result.Operation = view
-				warnings = append(warnings, updateWarnings...)
-			} else {
-				warnings = append(warnings, updateWarnings...)
 			}
 		}
 		view.Items = items
@@ -116,45 +102,6 @@ func (r *runtimeDependencies) inspectPublicationOperation(ctx context.Context, i
 		result.Warnings = append(result.Warnings, record.Activity)
 	}
 	return result, nil
-}
-
-func (r *runtimeDependencies) readSavedPublicationReceipts(ctx context.Context, record operationrun.Record) ([]string, []jobactions.OperationItem) {
-	receiptStore, err := r.publicationReceiptStore()
-	if err != nil {
-		return []string{err.Error()}, nil
-	}
-	warnings := make([]string, 0)
-	items := make([]jobactions.OperationItem, 0, min(len(record.ReceiptPaths), maxOperationReceiptChecks))
-	connections := make(map[string]authenticatedTableau)
-	for index, rawPath := range record.ReceiptPaths {
-		if index >= maxOperationReceiptChecks {
-			warnings = append(warnings, fmt.Sprintf("receipt display limited to %d of %d saved paths", maxOperationReceiptChecks, len(record.ReceiptPaths)))
-			break
-		}
-		path := rawPath
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(receiptStore.Directory, path)
-		}
-		item := jobactions.OperationItem{Key: receiptKey(index, path), ReceiptPath: filepath.ToSlash(path)}
-		receipt, readErr := receiptStore.ReadPath(path)
-		if readErr != nil {
-			item.Status, item.Error = "unknown", readErr.Error()
-			warnings = append(warnings, fmt.Sprintf("receipt %q could not be read: %v", filepath.ToSlash(path), readErr))
-		} else {
-			item.Name, item.Project = receipt.Name, receipt.ProjectID
-			item.Status, item.ResourceID = receipt.Observation.Status, receipt.Observation.ResourceID
-			item.JobID = receipt.Observation.ID
-			item.Verification = receipt.Verification
-			if item.Status == "succeeded" && receipt.Verification != "confirmed" {
-				item, receipt, warnings = r.resolveReceiptItem(ctx, item, receipt, connections, warnings)
-				if _, saveErr := receiptStore.Save(ctx, receipt); saveErr != nil {
-					warnings = append(warnings, fmt.Sprintf("receipt %q was checked but its destination state could not be saved: %v", filepath.ToSlash(path), saveErr))
-				}
-			}
-		}
-		items = append(items, item)
-	}
-	return warnings, items
 }
 
 func (r *runtimeDependencies) savedPublicationTarget(record operationrun.Record) (string, string) {
@@ -225,7 +172,7 @@ func operationStatus(phase operationrun.Phase, alive bool) string {
 	}
 }
 
-func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, record operationrun.Record) ([]string, []jobactions.OperationItem, string, string) {
+func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, record operationrun.Record, finished bool) ([]string, []jobactions.OperationItem, string, string) {
 	receiptStore, err := r.publicationReceiptStore()
 	if err != nil {
 		return []string{err.Error()}, nil, "", ""
@@ -237,6 +184,7 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		warnings = append(warnings, fmt.Sprintf("receipt checks limited to %d of %d saved paths", maxOperationReceiptChecks, len(record.ReceiptPaths)))
 	}
 	connections := make(map[string]authenticatedTableau)
+	var retained map[string]map[string]any
 	for index, rawPath := range record.ReceiptPaths {
 		if index >= maxOperationReceiptChecks {
 			break
@@ -256,34 +204,66 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		}
 		item.Name, item.Project = receipt.Name, receipt.ProjectID
 		item.JobID = receipt.Observation.ID
-		if environment == "" {
+		if !finished && environment == "" {
 			environment, site = receipt.Environment, receipt.Site
 		}
 		item.Status, item.ResourceID = receipt.Observation.Status, receipt.Observation.ResourceID
-		if receipt.Observation.Terminal() {
-			item, receipt, warnings = r.resolveReceiptItem(ctx, item, receipt, connections, warnings)
-			if _, saveErr := receiptStore.Save(ctx, receipt); saveErr != nil {
-				warnings = append(warnings, fmt.Sprintf("confirmed destination could not be saved: %v", saveErr))
+		item.Verification = receipt.Verification
+		if receipt.Returned == nil && item.JobID == "" && item.Verification == "destination_mismatch" && retained == nil {
+			retained = savedPublicationResults(record)
+		}
+		if actual, ok := synchronousMismatch(receipt, retained[item.ReceiptPath]); ok {
+			item.Name, item.Project = actual.Name, actual.ProjectID
+			items = append(items, item)
+			continue
+		}
+		if finished && (item.Status != "succeeded" || item.Verification == "confirmed") {
+			items = append(items, item)
+			continue
+		}
+		if !receipt.Observation.Terminal() {
+			latest, checkErr := r.inspectReceiptOnce(ctx, receipt, connections)
+			if checkErr != nil {
+				item.Status = "unknown"
+				item.Error = checkErr.Error()
+				warnings = append(warnings, fmt.Sprintf("receipt %q was not rechecked: %v", filepath.ToSlash(path), checkErr))
+				items = append(items, item)
+				continue
 			}
-			items = append(items, item)
-			continue
+			receipt = latest
+			item.Status, item.ResourceID = receipt.Observation.Status, receipt.Observation.ResourceID
 		}
-		latest, checkErr := r.inspectReceiptOnce(ctx, receipt, connections)
-		if checkErr != nil {
-			item.Status = "unknown"
-			item.Error = checkErr.Error()
-			warnings = append(warnings, fmt.Sprintf("receipt %q was not rechecked: %v", filepath.ToSlash(path), checkErr))
-			items = append(items, item)
-			continue
-		}
-		item.Status, item.ResourceID = latest.Observation.Status, latest.Observation.ResourceID
-		item, latest, warnings = r.resolveReceiptItem(ctx, item, latest, connections, warnings)
-		if _, saveErr := receiptStore.Save(ctx, latest); saveErr != nil {
+		item, receipt, warnings = r.resolveReceiptItem(ctx, item, receipt, connections, warnings)
+		if _, saveErr := receiptStore.Save(ctx, receipt); saveErr != nil {
 			warnings = append(warnings, fmt.Sprintf("receipt %q was checked but its state could not be saved: %v", filepath.ToSlash(path), saveErr))
 		}
 		items = append(items, item)
 	}
 	return warnings, items, environment, site
+}
+
+// A later read cannot verify the original synchronous response. In particular,
+// looking up its returned LUID cannot prove it matched the planned replacement.
+func synchronousMismatch(receipt jobmonitor.Receipt, saved map[string]any) (jobmonitor.ReturnedDestination, bool) {
+	var actual jobmonitor.ReturnedDestination
+	observation := receipt.Observation
+	if observation.ID != "" || observation.Status != "succeeded" || observation.ResourceID == "" || receipt.Verification != "destination_mismatch" {
+		return actual, false
+	}
+	if receipt.Returned != nil {
+		actual = *receipt.Returned
+	} else {
+		// Older receipts only stored the requested name and project. Only use
+		// the retained result for this exact receipt and resource.
+		kind := strings.TrimSuffix(receipt.Operation, ".publish")
+		if saved[kind+"_luid"] == observation.ResourceID && saved["verification"] == "destination_mismatch" {
+			actual.Name, _ = saved[kind+"_name"].(string)
+			actual.ProjectID, _ = saved["project_luid"].(string)
+		}
+	}
+	// Datasource mismatches require a complete response. A workbook response
+	// with only an ID also produces a mismatch and still needs a lookup.
+	return actual, receipt.Operation == "datasource.publish" || (receipt.Operation == "workbook.publish" && actual.Name != "" && actual.ProjectID != "")
 }
 
 func (r *runtimeDependencies) resolveReceiptItem(ctx context.Context, item jobactions.OperationItem, receipt jobmonitor.Receipt, connections map[string]authenticatedTableau, warnings []string) (jobactions.OperationItem, jobmonitor.Receipt, []string) {
@@ -526,13 +506,22 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 }
 
 func restorePublicationOutcomes(record operationrun.Record, items []jobactions.OperationItem) {
-	missing := make(map[string]*jobactions.OperationItem)
+	var retained map[string]map[string]any
 	for i := range items {
 		item := &items[i]
 		if item.Status == "unknown" && item.Error != "" && item.ReceiptPath != "" {
-			missing[filepath.ToSlash(item.ReceiptPath)] = item
+			if retained == nil {
+				retained = savedPublicationResults(record)
+			}
+			if result := retained[filepath.ToSlash(item.ReceiptPath)]; result != nil {
+				item.Status = result["status"].(string)
+			}
 		}
 	}
+}
+
+func savedPublicationResults(record operationrun.Record) map[string]map[string]any {
+	retained := make(map[string]map[string]any)
 	var visit func(any)
 	visit = func(value any) {
 		switch v := value.(type) {
@@ -540,9 +529,8 @@ func restorePublicationOutcomes(record operationrun.Record, items []jobactions.O
 			path, _ := v["receipt_path"].(string)
 			path = filepath.ToSlash(path)
 			status, _ := v["status"].(string)
-			if item := missing[path]; item != nil && (status == "succeeded" || status == "failed" || status == "cancelled") {
-				item.Status = status
-				delete(missing, path)
+			if path != "" && retained[path] == nil && (status == "succeeded" || status == "failed" || status == "cancelled") {
+				retained[path] = v
 			}
 			visit(v["output"])
 			visit(v["result"])
@@ -554,7 +542,7 @@ func restorePublicationOutcomes(record operationrun.Record, items []jobactions.O
 		}
 	}
 	for _, data := range []json.RawMessage{record.FullResult, record.CompactResult} {
-		if len(missing) == 0 {
+		if len(retained) == len(record.ReceiptPaths) {
 			break
 		}
 		var value any
@@ -562,6 +550,7 @@ func restorePublicationOutcomes(record operationrun.Record, items []jobactions.O
 			visit(value)
 		}
 	}
+	return retained
 }
 
 func mergePublicationResult(data []byte, items []jobactions.OperationItem, status, operation string) []byte {

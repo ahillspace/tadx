@@ -469,9 +469,11 @@ func (c *remoteContentCommands) PublishFlow(ctx context.Context, input flowops.P
 		adapter.sourcePath = managed.displayPath
 	}
 	out, err := flowops.NewPublish(reader, adapter, adapter).Execute(ctx, input, preview)
-	if out.Result != nil && out.Result.Status != "" && lifecycle != nil {
+	if result := out.Result; result != nil && result.Status != "" && lifecycle != nil {
 		var saveErr error
-		out.Result.ReceiptPath, saveErr = lifecycle.record(ctx, out.Result.Status, out.Result.FlowLUID, out.Result.TableauRequestID, "")
+		result.ReceiptPath, saveErr = lifecycle.record(ctx, publicationResult{
+			status: result.Status, resourceID: result.FlowLUID, requestID: result.TableauRequestID,
+		})
 		err = errors.Join(err, saveErr)
 	}
 	return out, err
