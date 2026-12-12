@@ -271,9 +271,6 @@ func (c *pulseCommands) resolvePulseDefinitionPull(ctx context.Context, input pu
 }
 
 func (c *pulseCommands) CreatePulseDefinition(ctx context.Context, input pulsedefinition.CreateInput, preview bool) (pulsedefinition.CreateOutput, error) {
-	if err := pulsedefinition.CreateValidateInput(&input); err != nil {
-		return pulsedefinition.CreateOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return pulsedefinition.CreateOutput{}, remoteSetupError("pulse.definition.create", input.Environment, input.Site, connection.environment, err)

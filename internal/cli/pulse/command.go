@@ -276,9 +276,6 @@ func newDefinitionPull(deps Dependencies) *cobra.Command {
 func newDefinitionPublish(deps Dependencies) *cobra.Command {
 	var input pulsedefinition.PublishInput
 	command := actionCommand("publish", "Recreate a portable Pulse bundle as new definitions and metrics.", "pulse.definition.publish", func(command *cobra.Command) error {
-		if err := pulsedefinition.PublishValidateInput(&input); err != nil {
-			return err
-		}
 		if deps.DefinitionPublisher == nil {
 			return errors.New("Pulse bundle publisher is not configured")
 		}
@@ -287,6 +284,9 @@ func newDefinitionPublish(deps Dependencies) *cobra.Command {
 			return clierr.WithOutput(result, err)
 		}
 		return deps.Renderer.Render(result)
+	})
+	command.Args = cobra.MatchAll(command.Args, func(*cobra.Command, []string) error {
+		return pulsedefinition.PublishValidateInput(&input)
 	})
 	command.Flags().StringVar(&input.Environment, "environment", "", "destination environment alias")
 	command.Flags().StringVar(&input.Workspace, "workspace", "", "logical workspace containing the bundle")
@@ -333,7 +333,7 @@ func newDefinitionCreate(deps Dependencies) *cobra.Command {
 				return clierr.Usage("pulse.definition.create", err)
 			}
 			input.Intent.FixedFilters = filters
-			return nil
+			return pulsedefinition.CreateValidateInput(&input)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
 			result, err := deps.DefinitionCreator.CreatePulseDefinition(command.Context(), input, preview)

@@ -80,3 +80,33 @@ func TestPulseCreateBatchNames(t *testing.T) {
 		}
 	})
 }
+
+func TestPulseDefinitionBatchRejectsInvalidSecondRowBeforeDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		verb       string
+		flags      []string
+		rows, want string
+	}{
+		{"create", []string{"--datasource-id", "ds-1", "--measure-field", "Revenue", "--date-field", "Order Date", "--dimension", "Region"}, `[{"name":"West"},{"name":"East","aggregation":"INVALID"}]`, "Pulse definition intent is invalid"},
+		{"publish", []string{"--workspace", "local"}, `[{"id":"first","datasource-map":["a=b"]},{"id":"second","datasource-map":["invalid"]}]`, "Invalid explicit datasource mapping"},
+	} {
+		for _, mode := range []string{"execute", "preview"} {
+			t.Run(tc.verb+"/"+mode, func(t *testing.T) {
+				server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					t.Errorf("invalid batch reached Tableau: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+				}))
+				defer server.Close()
+				args := []string{"pulse", "definition", tc.verb, "--environment", "test", "--json", "--batch-file", writePullIdentityBatch(t, tc.rows)}
+				if mode == "preview" {
+					args = append(args, "--preview")
+				}
+				var out bytes.Buffer
+				code := app.Run(t.Context(), append(args, tc.flags...), &out, diagnosticOptions(t, server))
+				if code != 2 || !strings.Contains(out.String(), "batch item 2: "+tc.want) {
+					t.Fatalf("code=%d output=%s", code, out.String())
+				}
+			})
+		}
+	}
+}
