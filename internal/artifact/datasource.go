@@ -164,26 +164,9 @@ func (m *DatasourceManager) Pull(ctx context.Context, input DatasourcePull) (_ D
 	}
 	if target == "" {
 		target = filepath.Join(root, datasourceIdentityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID))
-		if info, statErr := os.Lstat(target); statErr == nil {
-			if err := validateDatasourceContainedPath(root, target); err != nil {
-				return DatasourcePullResult{}, err
-			}
-			if !info.IsDir() {
-				return DatasourcePullResult{}, fmt.Errorf("artifact path %q is not a managed datasource directory", target)
-			}
-			metadata, readErr := readDatasourceMetadata(target)
-			if readErr != nil {
-				return DatasourcePullResult{}, fmt.Errorf("artifact path %q is not a managed datasource artifact: %w", target, readErr)
-			}
-			if !sameDatasourceSourceIdentity(metadata, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID) {
-				return DatasourcePullResult{}, fmt.Errorf("artifact path %q belongs to a different Tableau source identity", target)
-			}
-			if err := validateManagedDatasource(target, metadata); err != nil {
-				return DatasourcePullResult{}, fmt.Errorf("artifact path %q is not a managed datasource artifact: %w", target, err)
-			}
-			existing = &metadata
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return DatasourcePullResult{}, statErr
+		existing, err = inspectDatasourceTarget(root, target, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+		if err != nil {
+			return DatasourcePullResult{}, err
 		}
 	}
 	baseline, err := fingerprintFile(ctx, input.PayloadPath)
