@@ -210,3 +210,19 @@ func TestTransportStreamedRequestReportsADestinationFailureAsNotRetryable(t *tes
 		t.Fatal("a local write failure is not retryable")
 	}
 }
+
+func TestTransportRejectsEmptyStreamWithoutContentLength(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("X-Tableau-Request-Id", "empty-flow")
+		writer.(http.Flusher).Flush()
+	}))
+	defer server.Close()
+
+	_, err := NewTransport(server.Client(), "3.29", nil).Do(t.Context(), nil, Request{
+		Method: http.MethodGet, ServerURL: server.URL, Path: "/content", Operation: "flow.pull", OpenResponseBody: streamTo(io.Discard),
+	})
+	protocol, ok := errors.AsType[*ProtocolError](err)
+	if !ok || protocol.RequestID() != "empty-flow" || protocol.HTTPStatus() != http.StatusOK || !protocol.Retryable() {
+		t.Fatalf("empty stream error = %#v", err)
+	}
+}

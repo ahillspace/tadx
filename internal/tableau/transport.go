@@ -51,7 +51,7 @@ type Request struct {
 	ContentType string
 	// MaxResponseBytes bounds the buffered body. Zero uses the shared 256 MiB limit.
 	MaxResponseBytes int64
-	// OpenResponseBody streams a successful response body instead of buffering
+	// OpenResponseBody streams a nonempty download instead of buffering
 	// it, so package downloads have no size limit. It receives the response
 	// headers before any body byte and returns the destination, or an error
 	// that ends the request without reading the body. Error bodies are buffered
@@ -488,11 +488,15 @@ func (t *Transport) send(ctx context.Context, session auth.Session, input Reques
 			return Response{}, request.Header, err
 		}
 		destination := &destinationWriter{Writer: writer}
-		if _, err := io.Copy(destination, progressBody{ReadCloser: response.Body, watchdog: watchdog}); err != nil {
+		written, err := io.Copy(destination, progressBody{ReadCloser: response.Body, watchdog: watchdog})
+		if err != nil {
 			if destination.err != nil {
 				return Response{}, request.Header, fmt.Errorf("write Tableau %s response: %w", input.Operation, destination.err)
 			}
 			return Response{}, request.Header, readFailure(err)
+		}
+		if written == 0 {
+			return Response{}, request.Header, NewProtocolError(input.Operation, result, errors.New("empty download"), true)
 		}
 		return result, request.Header, nil
 	}

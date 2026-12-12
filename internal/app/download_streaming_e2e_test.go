@@ -172,6 +172,30 @@ func TestDatasourcePullStreamsContentLargerThanTheBufferedResponseLimit(t *testi
 	assertNoDownloadStaging(t, workspace)
 }
 
+func TestDatasourcePullRejectsEmptyDownloadOnRefresh(t *testing.T) {
+	source, size := datasourcePackage(t, 1024)
+	server := tableauFixtureServer(t, streamingDatasourceServer(t, map[string]string{"ds-1": source}))
+	defer server.Close()
+	options := cacheResilienceOptions(t, server)
+	workspace := createNamedWorkspace(t, options.ConfigPath, "work")
+	args := []string{"content", "datasource", "pull", "--environment", "production", "--workspace", "work", "--id", "ds-1"}
+	var output strings.Builder
+	if exit := app.Run(t.Context(), args, &output, options); exit != 0 {
+		t.Fatalf("initial pull exit=%d output=%s", exit, output.String())
+	}
+	if err := os.Truncate(source, 0); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if exit := app.Run(t.Context(), args, &output, options); exit == 0 || !strings.Contains(output.String(), "empty download") {
+		t.Errorf("refresh exit=%d output=%s", exit, output.String())
+	}
+	if got := payloadSize(t, workspace, "datasource", "ds-1.tdsx"); got != size {
+		t.Errorf("refreshed payload = %d bytes, want original %d", got, size)
+	}
+	assertNoDownloadStaging(t, workspace)
+}
+
 func TestDatasourceBatchPullStreamsEachItemAndDiscardsAFailedDownload(t *testing.T) {
 	first, firstSize := datasourcePackage(t, 3<<20)
 	second, secondSize := datasourcePackage(t, 5<<20)
