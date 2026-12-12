@@ -28,9 +28,13 @@ func resolvePullWorkspace(ctx context.Context, runtime *runtimeDependencies, ope
 		return workspacecore.Record{}, capabilitySetupError(operation+".workspace", operation, environment, "", "Artifact workspace resolution failed.", "Select or configure an exact workspace, then retry.", err)
 	}
 	if expectedID != "" && (workspace.ID != expectedID || workspace.Root != expectedRoot) {
-		return workspacecore.Record{}, &errs.Error{ID: operation + ".workspace_changed", Kind: errs.KindOperation, Operation: operation, Environment: environment, Summary: "The artifact workspace changed after batch preparation.", Retryable: errs.Bool(false), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, CorrectiveAction: "Review a new batch plan before pulling."}
+		return workspacecore.Record{}, pullWorkspaceChanged(operation, environment)
 	}
 	return workspace, nil
+}
+
+func pullWorkspaceChanged(operation, environment string) error {
+	return &errs.Error{ID: operation + ".workspace_changed", Kind: errs.KindOperation, Operation: operation, Environment: environment, Summary: "The artifact workspace changed after batch preparation.", Retryable: errs.Bool(false), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, CorrectiveAction: "Review a new batch plan before pulling."}
 }
 
 func (r batchTargetResolver) AuthorizeBatchPreparation(ctx context.Context, _ string) error {
@@ -86,6 +90,12 @@ func (r batchTargetResolver) PrepareBatchPull(ctx context.Context, environment, 
 		return batchinput.Target{}, err
 	}
 	destination, err := resolvePullWorkspace(ctx, r.runtime, batchinput.Operation(ctx), environment, workspace, "", "")
+	// Keep a slot even for unresolved destinations so rows cannot shift at handoff.
+	if scopes, ok := ctx.Value(publicationScopesKey{}).(*publicationScopes); ok {
+		scopes.mu.Lock()
+		scopes.pullWorkspaces = append(scopes.pullWorkspaces, [2]string{destination.ID, destination.Root})
+		scopes.mu.Unlock()
+	}
 	if err != nil {
 		return batchinput.Target{}, err
 	}

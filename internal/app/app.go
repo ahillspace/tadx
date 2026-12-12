@@ -59,19 +59,19 @@ type Options struct {
 	JobDirectory  string
 	// PublicationWorkers enables detached workers for native publish and pull.
 	// The executable enables it; embedders may run actions inline.
-	PublicationWorkers   bool
-	OperationDirectory   string
-	WorkerLauncher       func(context.Context, string, string) error
-	publicationExecution *publicationExecution
-	expectedSourceDigest string
-	publicationResult    func(any, bool, int) error
+	PublicationWorkers        bool
+	OperationDirectory        string
+	WorkerLauncher            func(context.Context, string, string) error
+	publicationExecution      *publicationExecution
+	expectedPreparationDigest string
+	publicationResult         func(any, bool, int) error
 }
 
 // Run wires and runs the CLI, renders structured output, and returns an AXI exit code.
 func Run(ctx context.Context, args []string, stdout io.Writer, options Options) (exitCode int) {
 	if len(args) > 0 && args[0] == "__publication-worker" {
 		if len(args) == 4 && len(args[3]) == 64 {
-			options.expectedSourceDigest = args[3]
+			options.expectedPreparationDigest = args[3]
 		} else if len(args) != 3 {
 			return 2
 		}

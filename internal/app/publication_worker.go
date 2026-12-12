@@ -69,8 +69,12 @@ func bindPublicationExecution(root *cobra.Command, runtime *runtimeDependencies,
 			original := command.RunE
 			command.RunE = func(cmd *cobra.Command, args []string) error {
 				preview, _ := cmd.Flags().GetBool("preview")
-				if options.expectedSourceDigest != "" && publicationSourceDigest(cmd.Context()) != options.expectedSourceDigest {
+				if options.expectedPreparationDigest != "" && workerPreparationDigest(cmd.Context()) != options.expectedPreparationDigest {
 					operation := cmd.Annotations[cli.CapabilityAnnotation]
+					if nativeDownload(operation) {
+						environment, _ := cmd.Flags().GetString("environment")
+						return pullWorkspaceChanged(operation, environment)
+					}
 					return &errs.Error{ID: operation + ".source_changed", Kind: errs.KindOperation, Operation: operation, Summary: "The publication source changed after batch preparation.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: new(false), CorrectiveAction: "Review a new batch plan for the exact source files before publishing."}
 				}
 				if preview || options.publicationExecution != nil {
@@ -95,7 +99,7 @@ func bindPublicationExecution(root *cobra.Command, runtime *runtimeDependencies,
 
 func publicationWorkerArgs(ctx context.Context, directory, id string) []string {
 	args := []string{"__publication-worker", directory, id}
-	if digest := publicationSourceDigest(ctx); digest != "" {
+	if digest := workerPreparationDigest(ctx); digest != "" {
 		args = append(args, digest)
 	}
 	return args

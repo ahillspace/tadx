@@ -36,10 +36,11 @@ type publicationTargetScope struct {
 
 type publicationScopesKey struct{}
 type publicationScopes struct {
-	mu       sync.Mutex
-	expected []publicationTargetScope
-	observed []publicationTargetScope
-	sources  []publicationSource
+	mu             sync.Mutex
+	expected       []publicationTargetScope
+	observed       []publicationTargetScope
+	sources        []publicationSource
+	pullWorkspaces [][2]string
 }
 
 // Batch preparation reads sources in selection order. Dispatch can
@@ -85,19 +86,22 @@ func (source publicationSource) check(ctx context.Context, luid, fingerprint str
 
 // Only the digest crosses the private worker command line, regardless of
 // batch size. No source metadata or local paths are added to operation records.
-func publicationSourceDigest(ctx context.Context) string {
+func workerPreparationDigest(ctx context.Context) string {
 	scopes, ok := ctx.Value(publicationScopesKey{}).(*publicationScopes)
 	if !ok {
 		return ""
 	}
 	scopes.mu.Lock()
 	defer scopes.mu.Unlock()
-	if len(scopes.sources) == 0 {
+	if len(scopes.sources) == 0 && len(scopes.pullWorkspaces) == 0 {
 		return ""
 	}
 	hash := sha256.New()
 	for _, source := range scopes.sources {
 		fmt.Fprintf(hash, "%q", []string{source.Workspace, source.Kind, source.Path, source.LUID, source.Server, source.Site, source.Fingerprint})
+	}
+	for _, workspace := range scopes.pullWorkspaces {
+		fmt.Fprintf(hash, "%q", workspace)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }
