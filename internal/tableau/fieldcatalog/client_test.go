@@ -224,8 +224,8 @@ func TestClientClassifiesVisibleCalculationsThroughHiddenMetadataDependencies(t 
 					return
 				}
 				nodes := []map[string]any{
-					{"__typename": "CalculatedField", "id": "meta-1", "name": "Visible Result", "fullyQualifiedName": "[Calculation_1]", "role": "MEASURE", "dataType": "REAL", "formula": "[Hidden Intermediate] * 2"},
-					{"__typename": "CalculatedField", "id": "meta-2", "name": "Hidden Intermediate", "fullyQualifiedName": "[Calculation_2]", "role": "MEASURE", "dataType": "REAL", "formula": "[" + tt.dependencyID + "]", "isHidden": true},
+					{"__typename": "CalculatedField", "id": "meta-1", "name": "Visible Result", "fullyQualifiedName": "[Calculation_1]", "role": "MEASURE", "dataType": "REAL", "formula": "[Manager's Result] * 2"},
+					{"__typename": "CalculatedField", "id": "meta-2", "name": "Manager's Result", "fullyQualifiedName": "[Calculation_2]", "role": "MEASURE", "dataType": "REAL", "formula": "[" + tt.dependencyID + "]", "isHidden": true},
 				}
 				hasNext := body.Variables.After == nil
 				if !hasNext {

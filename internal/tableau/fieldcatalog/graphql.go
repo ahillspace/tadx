@@ -161,7 +161,6 @@ var (
 	userAggPattern   = regexp.MustCompile(`(?i)\b(?:SUM|AVG|MIN|MAX|COUNT|COUNTD|MEDIAN|ATTR|STDEV|STDEVP|VAR|VARP)\s*\(`)
 	calcIDPattern    = regexp.MustCompile(`(?i)^\[(Calculation_\d+)\]$`)
 	singleFQNPattern = regexp.MustCompile(`^\[([^\]]+)\]$`)
-	bracketPattern   = regexp.MustCompile(`\[([^\]]+)\]`)
 )
 
 type analyzedField struct {
@@ -192,10 +191,9 @@ func classifyFields(nodes []graphQLNode, sourceFields map[string]Field) []rawFie
 	byName := make(map[string][]*analyzedField)
 	for _, node := range nodes {
 		name := canonicalFieldID(node)
-		formula := value(node.Formula)
-		prepared := prepareFormula(formula)
+		prepared, references := prepareFormula(value(node.Formula))
 		aggregation := strings.ToUpper(strings.TrimSpace(value(node.Aggregation)))
-		entry := &analyzedField{node: node, name: name, references: formulaReferences(prepared), directUserAgg: aggregation == "AGG" || aggregation == "USER" || userAggPattern.MatchString(stripCurlyBlocks(prepared))}
+		entry := &analyzedField{node: node, name: name, references: references, directUserAgg: aggregation == "AGG" || aggregation == "USER" || userAggPattern.MatchString(stripCurlyBlocks(prepared))}
 		fqn := strings.ToLower(strings.TrimSpace(node.FullyQualifiedName))
 		switch {
 		case strings.Contains(fqn, "__tableau_internal_object_id__") || strings.EqualFold(node.DataType, "TABLE") || strings.Contains(fqn, "[__"):
@@ -347,9 +345,24 @@ func canonicalFieldID(node graphQLNode) string {
 	return strings.TrimSpace(node.Name)
 }
 
-func prepareFormula(value string) string {
+func prepareFormula(value string) (string, []string) {
+	var references []string
 	var builder strings.Builder
 	for index := 0; index < len(value); {
+		if value[index] == '[' {
+			// Keep the brackets for blend detection, but treat the caption as data.
+			end := strings.IndexByte(value[index:], ']')
+			if end < 0 {
+				builder.WriteString(value[index:])
+				break
+			}
+			if end > 1 {
+				references = append(references, value[index+1:index+end])
+			}
+			builder.WriteString("[]")
+			index += end + 1
+			continue
+		}
 		if index+1 < len(value) && value[index:index+2] == "//" {
 			for index < len(value) && value[index] != '\n' {
 				index++
@@ -386,7 +399,7 @@ func prepareFormula(value string) string {
 		builder.WriteByte(value[index])
 		index++
 	}
-	return builder.String()
+	return builder.String(), references
 }
 
 func stripCurlyBlocks(value string) string {
@@ -409,17 +422,6 @@ func stripCurlyBlocks(value string) string {
 		}
 	}
 	return builder.String()
-}
-
-func formulaReferences(value string) []string {
-	matches := bracketPattern.FindAllStringSubmatch(value, -1)
-	result := make([]string, 0, len(matches))
-	for _, match := range matches {
-		if len(match) == 2 {
-			result = append(result, match[1])
-		}
-	}
-	return result
 }
 
 func hasBlendedReference(value string) bool {
