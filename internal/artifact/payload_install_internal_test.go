@@ -272,3 +272,20 @@ func TestWorkbookPullCompletesAdmittedInstallAfterCancellation(t *testing.T) {
 	}
 	assertNoArtifactStaging(t, workspace)
 }
+
+func TestInlineWorkbookPullCanceledBeforeInstall(t *testing.T) {
+	workspace := createDatasourceWorkspace(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Timestamping happens after fingerprinting and before install admission.
+	manager := NewWorkbookManager(func() time.Time {
+		cancel()
+		return time.Now()
+	})
+	_, err := manager.Pull(ctx, standaloneWorkbook(t, workspace))
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("pull error: %v", err)
+	}
+	assertNoArtifactStaging(t, workspace)
+	assertNoInstalledArtifacts(t, workspace)
+}
