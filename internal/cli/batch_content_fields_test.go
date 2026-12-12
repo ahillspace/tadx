@@ -21,6 +21,10 @@ func TestContentBatchReplacementFields(t *testing.T) {
 		{"datasource update", `{"id":"one","new-name":"First"},{"id":"two","new-name":" Second"}`, "whitespace"},
 		{"datasource update", `{"id":"one","new-name":"First"},{"id":"two","owner-id":"bad owner"}`, "whitespace"},
 		{"flow update", `{"id":"one","owner-id":"owner"},{"id":"two","owner-id":"bad owner"}`, "whitespace"},
+		{"project move", `{"id":"one","parent":"Target"},{"id":"two","parent":"   "}`, "parent"},
+		{"workbook move", `{"id":"one","destination-project":"Target"},{"id":"two","destination-project":"   "}`, "destination"},
+		{"datasource move", `{"id":"one","destination-project":"Target"},{"id":"two","destination-project":"   "}`, "destination"},
+		{"flow move", `{"id":"one","destination-project":"Target"},{"id":"two","destination-project":"   "}`, "destination"},
 		{"project update", `{"id":"one","description":""}`, ""},
 		{"workbook update", `{"id":"one","description":""}`, ""},
 	} {

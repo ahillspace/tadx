@@ -181,6 +181,11 @@ func newFlowMove(deps Dependencies) *cobra.Command {
 			return clierr.Usage("flow.move", errors.New("use exactly one of --destination-project-id or --destination-project"))
 		}
 		input.SetProjectSelector(projectLUID, projectPath)
+		if batchinput.Active(command.Context()) {
+			if err := flowops.ValidateMoveInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "flow", &input.FlowSelector)
 	}, RunE: func(command *cobra.Command, _ []string) error {
 		result, err := deps.FlowMover.MoveFlow(command.Context(), input, preview)
