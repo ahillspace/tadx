@@ -716,35 +716,28 @@ func matchingPublicationItem(object map[string]any, items []jobactions.Operation
 }
 
 func setPublicationIdentity(object map[string]any, item jobactions.OperationItem, operation string) {
+	var luidKey, nameKey string
+	switch operation {
+	case "workbook.publish":
+		luidKey, nameKey = "workbook_luid", "workbook_name"
+	case "datasource.publish":
+		luidKey, nameKey = "datasource_luid", "datasource_name"
+	case "flow.publish":
+		luidKey, nameKey = "flow_luid", "flow_name"
+	}
 	if item.ResourceID != "" {
-		switch operation {
-		case "workbook.publish":
-			object["workbook_luid"] = item.ResourceID
+		if luidKey != "" {
+			object[luidKey] = item.ResourceID
 			delete(object, "resource_id")
-		case "datasource.publish":
-			object["datasource_luid"] = item.ResourceID
-			delete(object, "resource_id")
-		case "flow.publish":
-			object["flow_luid"] = item.ResourceID
-			delete(object, "resource_id")
-		default:
-			if _, exists := object["resource_id"]; exists {
-				object["resource_id"] = item.ResourceID
-			}
+		} else if _, exists := object["resource_id"]; exists {
+			object["resource_id"] = item.ResourceID
 		}
 	}
 	if item.Name != "" {
-		switch operation {
-		case "workbook.publish":
-			object["workbook_name"] = item.Name
-		case "datasource.publish":
-			object["datasource_name"] = item.Name
-		case "flow.publish":
-			object["flow_name"] = item.Name
-		default:
-			if _, exists := object["name"]; exists {
-				object["name"] = item.Name
-			}
+		if nameKey != "" {
+			object[nameKey] = item.Name
+		} else if _, exists := object["name"]; exists {
+			object["name"] = item.Name
 		}
 	}
 	if item.Project != "" {
@@ -752,7 +745,7 @@ func setPublicationIdentity(object map[string]any, item jobactions.OperationItem
 			object["project_luid"] = item.Project
 		} else if _, exists := object["project_id"]; exists {
 			object["project_id"] = item.Project
-		} else if operation == "workbook.publish" || operation == "datasource.publish" || operation == "flow.publish" {
+		} else if luidKey != "" {
 			object["project_luid"] = item.Project
 		}
 	}
