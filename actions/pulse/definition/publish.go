@@ -1,6 +1,7 @@
 package definition
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,14 +81,17 @@ func Publish(ctx context.Context, validator PublishValidator, writer PublishWrit
 	if created.LUID != "" {
 		output.Mappings = append(output.Mappings, PublishMapping{Kind: "definition", SourceLUID: plan.SourceDefinitionLUID, DestinationLUID: created.LUID})
 		output.Status = "partial"
-		output.Help = []string{commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", created.LUID)}
-	}
-	if err != nil {
-		outcome := errs.OutcomeUnknown
-		if created.LUID != "" {
-			outcome = errs.OutcomeConfirmed
+		inspect := commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", created.LUID)
+		output.Help = []string{inspect}
+		if err != nil {
+			failure := publishFailureState(input, "create", errs.KindOperation, "The Pulse definition was created, but its default metric could not be resolved.", err, errs.PhaseVerification, errs.OutcomeConfirmed)
+			failure.Resource = created.LUID
+			failure.TableauRequestID = cmp.Or(failure.TableauRequestID, created.RequestID)
+			failure.CorrectiveAction = inspect + "; do not repeat the confirmed create."
+			return output, failure
 		}
-		return output, publishFailureState(input, "create", errs.KindOperation, "Pulse definition creation or default-metric resolution failed. Inspect confirmed identities before retrying; publishing again creates another definition.", err, errs.PhaseSubmission, outcome)
+	} else if err != nil {
+		return output, publishFailureState(input, "create", errs.KindOperation, "Pulse definition creation failed. Inspect the destination before retrying; publishing again creates another definition.", err, errs.PhaseSubmission, errs.OutcomeUnknown)
 	}
 	if created.LUID == "" || created.LUID == plan.SourceDefinitionLUID {
 		return output, publishFailureState(input, "identity", errs.KindOperation, "The provider did not return a new authoritative Pulse definition identity.", nil, errs.PhaseSubmission, errs.OutcomeUnknown)
@@ -238,7 +242,7 @@ func publishFailure(input PublishInput, id string, kind errs.Kind, summary strin
 	return &errs.Error{ID: "pulse.definition.publish." + id, Kind: kind, Operation: "pulse.definition.publish", Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, TableauRequestID: errs.TableauRequestID(cause), Retryable: errs.Bool(false), CorrectiveAction: "Inspect any confirmed destination identities. Correct the bundle or explicit datasource mapping and preview before publishing; never blindly retry an uncertain create.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 }
 
-func publishFailureState(input PublishInput, id string, kind errs.Kind, summary string, cause error, phase errs.Phase, outcome errs.Outcome) error {
+func publishFailureState(input PublishInput, id string, kind errs.Kind, summary string, cause error, phase errs.Phase, outcome errs.Outcome) *errs.Error {
 	result := publishFailure(input, id, kind, summary, cause).(*errs.Error)
 	result.Phase = phase
 	result.Outcome = outcome

@@ -259,7 +259,11 @@ func (fields pulseBundleFields) overrides(config pulseBundleCompareConfig) error
 
 func (a pulseBundleAdapter) CreateDefinition(ctx context.Context, data json.RawMessage) (pulsedefinition.PublishDefinitionResult, error) {
 	result, err := a.connection.client.CreateDefinitionDocument(ctx, data)
-	return pulsedefinition.PublishDefinitionResult{LUID: result.DefinitionLUID, DefaultMetricLUID: result.DefaultMetricLUID, RequestID: result.TableauRequestID}, err
+	requestID := result.TableauRequestID
+	if err != nil && result.PollRequestID != "" {
+		requestID = result.PollRequestID
+	}
+	return pulsedefinition.PublishDefinitionResult{LUID: result.DefinitionLUID, DefaultMetricLUID: result.DefaultMetricLUID, RequestID: requestID}, err
 }
 
 func pulseBundleSpecification(data json.RawMessage) (map[string]any, error) {

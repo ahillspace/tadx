@@ -35,6 +35,7 @@ func (d *publishDependencies) CreateDefinition(context.Context, json.RawMessage)
 	d.writes++
 	result := pulsedefinition.PublishDefinitionResult{LUID: "new-definition"}
 	if d.failCreate {
+		result.RequestID = "poll-request"
 		return result, errors.New("default resolution failed")
 	}
 	return result, nil
@@ -140,6 +141,9 @@ func TestPublishRetainsConfirmedIdentitiesOnPartialFailure(t *testing.T) {
 			var structured *errs.Error
 			if err == nil || output.Status != "partial" || output.Complete || len(output.Mappings) == 0 || output.Mappings[0].DestinationLUID != "new-definition" || !errors.As(err, &structured) {
 				t.Fatalf("output=%#v err=%v", output, err)
+			}
+			if stage == "create" && (structured.Phase != errs.PhaseVerification || structured.TableauRequestID != "poll-request" || d.writes != 1) {
+				t.Fatalf("recovery=%#v writes=%d", structured, d.writes)
 			}
 			if structured.Outcome != errs.OutcomeConfirmed {
 				t.Fatalf("stage=%s recovery=%#v", stage, structured)

@@ -161,6 +161,7 @@ func TestCreateDefinitionUsesProvenMediaTypesAndResolvesExplicitDefaultMetric(t 
 
 func TestCreateDefinitionWaitsForOwnedDefaultOrCompleteSingleton(t *testing.T) {
 	pages := []string{
+		"",
 		`{"metrics":[{"id":"foreign-default","definition_id":"other","is_default":true}]}`,
 		`{"metrics":[{"id":"foreign-singleton","definition_id":"other"}]}`,
 		`{"metrics":[{"id":"partial"}],"next_page_token":"more"}`,
@@ -178,6 +179,9 @@ func TestCreateDefinitionWaitsForOwnedDefaultOrCompleteSingleton(t *testing.T) {
 			writer.WriteHeader(http.StatusForbidden)
 			return
 		}
+		if pages[0] == "" {
+			writer.WriteHeader(http.StatusNotFound)
+		}
 		_, _ = io.WriteString(writer, pages[0])
 		pages = pages[1:]
 	}))
@@ -187,6 +191,30 @@ func TestCreateDefinitionWaitsForOwnedDefaultOrCompleteSingleton(t *testing.T) {
 	result, err := client.CreateDefinition(t.Context(), createRequest())
 	if err != nil || result.DefinitionLUID != "definition-1" || result.DefaultMetricLUID != "only-metric" || result.DefaultMetricStatus != "resolved" {
 		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
+func TestCreateDefinitionStopsOnRateLimitedDefaultMetric(t *testing.T) {
+	polls := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.Header().Set("X-Tableau-Request-Id", "create-request")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"definition":{"metadata":{"id":"definition-1"}}}`)
+			return
+		}
+		polls++
+		w.Header().Set("X-Tableau-Request-Id", "poll-request")
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+	client.SetPollPolicy(time.Millisecond, 100*time.Millisecond)
+	result, err := client.CreateDefinition(t.Context(), createRequest())
+	server.Close()
+	delay, ok := tableau.RetryAfter(err)
+	if !ok || delay != time.Minute || polls != 1 || result.DefinitionLUID != "definition-1" || result.TableauRequestID != "create-request" || result.PollRequestID != "poll-request" {
+		t.Fatalf("polls=%d result=%#v err=%v delay=%s", polls, result, err, delay)
 	}
 }
 

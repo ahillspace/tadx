@@ -474,8 +474,14 @@ func (c *Client) createDefinitionDocument(ctx context.Context, body []byte) (Cre
 					return result, nil
 				}
 			}
-		} else if code := statusCode(pollErr); code == http.StatusUnauthorized || code == http.StatusForbidden {
-			return result, pollErr
+		} else {
+			if id := tableau.RequestID(pollErr); id != "" {
+				result.PollRequestID = id
+			}
+			// Only a not-yet-visible definition can justify another read.
+			if delay, _ := tableau.RetryAfter(pollErr); statusCode(pollErr) != http.StatusNotFound || delay > c.pollInterval {
+				return result, pollErr
+			}
 		}
 		select {
 		case <-pollCtx.Done():
