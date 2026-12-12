@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 
@@ -68,7 +67,7 @@ func (a *Adapter) ListFlows(ctx context.Context, input tableauflow.ListRequest) 
 		return Page{}, err
 	}
 	items := make([]Flow, len(page.Items))
-	seen := make(map[string]tableauflow.Flow, len(page.Items))
+	seen := make(map[string]struct{}, len(page.Items))
 	for index, item := range page.Items {
 		if err := recordFlow(seen, item); err != nil {
 			return Page{}, err
@@ -235,17 +234,10 @@ func (a *Adapter) scanFlows(ctx context.Context, request tableauflow.ListRequest
 		if page.Total > maxPages*page.Size {
 			break
 		}
-		if len(page.Items) != min(page.Size, page.Total-(number-1)*page.Size) {
-			return errors.New("flow pagination ended before the reported total")
-		}
 		for _, item := range page.Items {
-			if err := validateIdentity(item); err != nil {
+			if err := recordFlow(seen, item); err != nil {
 				return err
 			}
-			if _, exists := seen[item.LUID]; exists {
-				return fmt.Errorf("flow pagination repeated LUID %q", item.LUID)
-			}
-			seen[item.LUID] = struct{}{}
 			if err := visit(item, page.TableauRequestID); err != nil {
 				return err
 			}
@@ -264,23 +256,22 @@ func validateIdentity(item tableauflow.Flow) error {
 	return nil
 }
 
-func recordFlow(seen map[string]tableauflow.Flow, item tableauflow.Flow) error {
+func recordFlow(seen map[string]struct{}, item tableauflow.Flow) error {
 	if err := validateIdentity(item); err != nil {
 		return err
 	}
-	if current, exists := seen[item.LUID]; exists && !equalFlow(current, item) {
-		return fmt.Errorf("Tableau flow list returned conflicting records for LUID %q", item.LUID)
+	if _, exists := seen[item.LUID]; exists {
+		return fmt.Errorf("flow pagination repeated LUID %q", item.LUID)
 	}
-	seen[item.LUID] = item
+	seen[item.LUID] = struct{}{}
 	return nil
 }
 
-func equalFlow(left, right tableauflow.Flow) bool {
-	return reflect.DeepEqual(left, right)
-}
-
 func validatePage(page tableauflow.Page, number, size int) error {
-	if number <= 0 || size <= 0 || page.Number != number || page.Size <= 0 || page.Size > size || page.Total < 0 || len(page.Items) > page.Size || (page.Number-1)*page.Size+len(page.Items) > page.Total {
+	if number <= 0 || size <= 0 || page.Number != number || page.Size <= 0 || page.Size > size || page.Total < 0 || number-1 > page.Total/page.Size {
+		return errors.New("flow list returned inconsistent pagination")
+	}
+	if len(page.Items) != min(page.Size, page.Total-(number-1)*page.Size) {
 		return errors.New("flow list returned inconsistent pagination")
 	}
 	return nil

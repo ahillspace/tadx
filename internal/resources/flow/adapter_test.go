@@ -164,3 +164,37 @@ func TestFlowLookupsRequireCompletePages(t *testing.T) {
 		})
 	}
 }
+
+func TestListFlowsRequiresCompleteDistinctPage(t *testing.T) {
+	first := tableauflow.Flow{LUID: "f-1", Name: "Daily", ProjectLUID: "p-1"}
+	second := tableauflow.Flow{LUID: "f-2", Name: "Daily", ProjectLUID: "p-2"}
+	for _, tc := range []struct {
+		name          string
+		number, total int
+		items         []tableauflow.Flow
+		invalid       bool
+	}{
+		{"short final", 1, 2, []tableauflow.Flow{first}, true},
+		{"short with continuation", 1, 3, []tableauflow.Flow{first}, true},
+		{"repeated LUID", 1, 2, []tableauflow.Flow{first, first}, true},
+		{"distinct same name", 1, 3, []tableauflow.Flow{first, second}, false},
+		{"partial final", 2, 3, []tableauflow.Flow{second}, false},
+		{"empty", 1, 0, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &flowClient{pages: map[int]tableauflow.Page{
+				tc.number: {Number: tc.number, Size: 2, Total: tc.total, Items: tc.items},
+			}}
+			page, err := resourceflow.NewAdapter(client, nil).ListFlows(t.Context(), tableauflow.ListRequest{PageNumber: tc.number, PageSize: 2})
+			if tc.invalid {
+				if err == nil || len(page.Items) != 0 {
+					t.Fatalf("invalid page returned %v, %v", page, err)
+				}
+				return
+			}
+			if err != nil || len(page.Items) != len(tc.items) || page.Total != tc.total {
+				t.Fatalf("page = %v, %v", page, err)
+			}
+		})
+	}
+}
