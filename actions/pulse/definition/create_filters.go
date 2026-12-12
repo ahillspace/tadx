@@ -71,21 +71,6 @@ func resolveFixedFilters(filters []CreateFilter, fields []string) ([]CreateFilte
 	return result, nil
 }
 
-func equivalentFixedFilters(saved []any, requested []CreateFilter) bool {
-	if len(saved) != len(requested) {
-		return false
-	}
-	if len(saved) == 0 {
-		return true
-	}
-	savedJSON, err := canonicalDefinitionFilters(saved)
-	if err != nil {
-		return false
-	}
-	requestedJSON, err := canonicalDefinitionFilters(requested)
-	return err == nil && bytes.Equal(savedJSON, requestedJSON)
-}
-
 func canonicalDefinitionFilters(filters any) ([]byte, error) {
 	data, err := json.Marshal(filters)
 	if err != nil {

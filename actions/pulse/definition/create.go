@@ -1,6 +1,7 @@
 package definition
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -38,9 +39,8 @@ type CreateCandidate struct {
 	FixedFiltersKnown                                                 bool
 }
 
-// equivalent reports whether Tableau rejects the request as a duplicate of the
-// candidate; name, dimensions, and presentation options do not distinguish them.
-func (c CreateCandidate) equivalent(spec CreateSpecification) bool {
+// Names, dimensions and presentation options do not distinguish equivalent definitions.
+func (c CreateCandidate) matchesSettings(spec CreateSpecification) bool {
 	basic := spec.BasicSpecification
 	switch c.Temporality {
 	case "", "TEMPORALITY_UNSPECIFIED":
@@ -48,7 +48,7 @@ func (c CreateCandidate) equivalent(spec CreateSpecification) bool {
 	}
 	return c.MeasureField == basic.Measure.Field && c.Aggregation == basic.Measure.Aggregation && c.TimeDimension == basic.TimeDimension.Field &&
 		c.RunningTotal == spec.RunningTotal && c.Temporality == spec.Temporality &&
-		c.FixedFiltersKnown && equivalentFixedFilters(c.FixedFilters, basic.Filters)
+		c.FixedFiltersKnown && len(c.FixedFilters) == len(basic.Filters)
 }
 
 // Creator creates one definition and performs bounded default-metric resolution.
@@ -189,10 +189,35 @@ func createCheckCollision(ctx context.Context, finder CreateCollisionFinder, inp
 			return &errs.Error{ID: "pulse.definition.create.conflict", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: item.LUID, Environment: input.Environment, Site: input.Site, Summary: "A Pulse definition with this name already exists for the datasource.", Retryable: errs.Bool(false), CorrectiveAction: commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", item.LUID) + "; inspect the existing definition or choose a different name.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 		}
 	}
-	for _, item := range items {
-		if item.equivalent(request.Specification) {
-			inspect := commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", item.LUID)
-			return &errs.Error{ID: "pulse.definition.create.equivalent", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: item.LUID, Environment: input.Environment, Site: input.Site, Summary: fmt.Sprintf("Pulse definition %q already uses this datasource, measure, aggregation, time dimension, running total, temporality, and filters. Tableau rejects equivalent definitions regardless of name or dimensions.", item.Name), Retryable: errs.Bool(false), CorrectiveAction: "Inspect the existing definition with " + inspect + " before deciding whether to reuse it or revise the requested settings, including fixed filters.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
+	if item := findEquivalentCandidate(items, request.Specification); item != nil {
+		inspect := commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", item.LUID)
+		return &errs.Error{ID: "pulse.definition.create.equivalent", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: item.LUID, Environment: input.Environment, Site: input.Site, Summary: fmt.Sprintf("Pulse definition %q already uses this datasource, measure, aggregation, time dimension, running total, temporality, and filters. Tableau rejects equivalent definitions regardless of name or dimensions.", item.Name), Retryable: errs.Bool(false), CorrectiveAction: "Inspect the existing definition with " + inspect + " before deciding whether to reuse it or revise the requested settings, including fixed filters.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
+	}
+	return nil
+}
+
+func findEquivalentCandidate(items []CreateCandidate, spec CreateSpecification) *CreateCandidate {
+	filters := spec.BasicSpecification.Filters
+	var requestedJSON []byte
+	for i := range items {
+		item := &items[i]
+		if !item.matchesSettings(spec) {
+			continue
+		}
+		if len(filters) == 0 {
+			return item
+		}
+		// Normalize the request once, only if a candidate needs a filter comparison.
+		if requestedJSON == nil {
+			var err error
+			requestedJSON, err = canonicalDefinitionFilters(filters)
+			if err != nil {
+				return nil
+			}
+		}
+		savedJSON, err := canonicalDefinitionFilters(item.FixedFilters)
+		if err == nil && bytes.Equal(savedJSON, requestedJSON) {
+			return item
 		}
 	}
 	return nil
