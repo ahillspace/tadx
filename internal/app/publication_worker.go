@@ -69,6 +69,10 @@ func bindPublicationExecution(root *cobra.Command, runtime *runtimeDependencies,
 			original := command.RunE
 			command.RunE = func(cmd *cobra.Command, args []string) error {
 				preview, _ := cmd.Flags().GetBool("preview")
+				if options.expectedSourceDigest != "" && publicationSourceDigest(cmd.Context()) != options.expectedSourceDigest {
+					operation := cmd.Annotations[cli.CapabilityAnnotation]
+					return &errs.Error{ID: operation + ".source_changed", Kind: errs.KindOperation, Operation: operation, Summary: "The managed publication source changed after batch preparation.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: new(false), CorrectiveAction: "Review a new batch plan for the exact managed artifacts before publishing."}
+				}
 				if preview || options.publicationExecution != nil {
 					return original(cmd, args)
 				}
@@ -87,6 +91,14 @@ func bindPublicationExecution(root *cobra.Command, runtime *runtimeDependencies,
 		}
 	}
 	walk(root)
+}
+
+func publicationWorkerArgs(ctx context.Context, directory, id string) []string {
+	args := []string{"__publication-worker", directory, id}
+	if digest := publicationSourceDigest(ctx); digest != "" {
+		args = append(args, digest)
+	}
+	return args
 }
 
 func beginPublicationWorker(command *cobra.Command, runtime *runtimeDependencies, capture *lastCapture, argv []string, noWait bool, options Options) error {
@@ -135,12 +147,12 @@ func beginPublicationWorker(command *cobra.Command, runtime *runtimeDependencies
 	}
 	launch := options.WorkerLauncher
 	if launch == nil {
-		launch = func(_ context.Context, directory, id string) error {
+		launch = func(ctx context.Context, directory, id string) error {
 			executable, err := os.Executable()
 			if err != nil {
 				return err
 			}
-			return operationrun.Launch(executable, []string{"__publication-worker", directory, id}, cwd)
+			return operationrun.Launch(executable, publicationWorkerArgs(ctx, directory, id), cwd)
 		}
 	}
 	if err := launch(command.Context(), store.Directory, record.ID); err != nil {

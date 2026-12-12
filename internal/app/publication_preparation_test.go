@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ahillspace/tadx/actions/batchinput"
+	"github.com/ahillspace/tadx/internal/artifact"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/contentbatch"
 	"github.com/ahillspace/tadx/internal/operationrun"
 	"github.com/ahillspace/tadx/internal/value"
 )
@@ -71,9 +74,14 @@ func TestPublicationScopeUsesCanonicalServerAndExactAuthenticatedSite(t *testing
 
 func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 	for _, scenario := range []struct {
-		name, original string
-		changedSite    bool
-	}{{"expected-absence", "", false}, {"existing-generation", "original", false}, {"authenticated-site", "original", true}} {
+		name, original             string
+		changedSite, changedSource bool
+	}{
+		{name: "expected-absence"},
+		{name: "existing-generation", original: "original"},
+		{name: "authenticated-site", original: "original", changedSite: true},
+		{name: "managed-source", original: "original", changedSource: true},
+	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			original := scenario.original
 			var changed atomic.Bool
@@ -90,7 +98,7 @@ func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 					_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="100" totalAvailable="1"/><projects><project id="project-1" name="Analytics" topLevelProject="true"/></projects></tsResponse>`)
 				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/workbooks"):
 					id := original
-					if changed.Load() && !scenario.changedSite {
+					if changed.Load() && !scenario.changedSite && !scenario.changedSource {
 						id = "replacement"
 					}
 					if id == "" {
@@ -107,12 +115,29 @@ func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			runtime, _ := datasourceLifecycleRuntime(t, server)
+			runtime, workspace := datasourceLifecycleRuntime(t, server)
 			file := filepath.Join(t.TempDir(), "Source.twb")
 			if err := os.WriteFile(file, []byte("<workbook/>"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			batch, err := json.Marshal(map[string]any{"items": []map[string]string{{"file": file, "name": "Destination"}}})
+			row := map[string]string{"file": file, "name": "Destination"}
+			pull := func(id string) string {
+				t.Helper()
+				item, err := artifact.NewWorkbookManager(nil).Pull(t.Context(), artifact.WorkbookPull{
+					Workspace: workspace, Filename: "Source.twb", PayloadPath: PayloadFile(t, []byte("<workbook/>")),
+					Metadata: artifact.WorkbookMetadata{Name: "Source", TableauID: id, SourceServerOrigin: server.URL, SourceSiteLUID: "site-1", SourceEnvironment: "production", SourceSite: "team-site", SourceProjectID: "project-1", SourceProjectName: "Analytics"},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return item.ArtifactPath
+			}
+			var originalPath string
+			if scenario.changedSource {
+				originalPath = pull("source-a")
+				row = map[string]string{"workspace": "analytics", "artifact-name": "Source", "name": "Destination"}
+			}
+			batch, err := json.Marshal(map[string]any{"items": []map[string]string{row}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,6 +159,12 @@ func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 				if err != nil || len(targets) != 1 || targets[0].ExistingLUID != original {
 					t.Errorf("accepted targets=%v error=%v", targets, err)
 				}
+				if scenario.changedSource {
+					if err := os.RemoveAll(originalPath); err != nil {
+						return err
+					}
+					pull("source-b")
+				}
 				changed.Store(true)
 				return launchInProcessPublicationWorkerTest(ctx, directory, id, options, done)
 			}
@@ -152,9 +183,56 @@ func TestPublicationWorkerRetainsForegroundDestinationGeneration(t *testing.T) {
 			if scenario.changedSite {
 				failureText = "authenticated publication target changed"
 			}
+			if scenario.changedSource {
+				failureText = "publication source changed"
+			}
 			if err != nil || writes.Load() != 0 || record.Phase != operationrun.PhaseFailed || !strings.Contains(string(record.FullResult), failureText) {
 				t.Fatalf("writes=%d record=%+v error=%v", writes.Load(), record, err)
 			}
 		})
+	}
+}
+
+func TestManagedPublicationSourcesRemainBoundDuringOutOfOrderDispatch(t *testing.T) {
+	ctx := ensurePublicationScopes(t.Context())
+	preparing, _ := batchinput.Collect(ctx, "flow.publish")
+	original := managedPublicationSource("workspace", artifact.Selector{Kind: "flow", Name: "First"}, artifact.Item{Kind: "flow", Path: "artifacts/flow/first", LUID: "first", ServerOrigin: "https://source.example.test", SiteLUID: "team"})
+	second := managedPublicationSource("workspace", artifact.Selector{Kind: "flow", Name: "Second"}, artifact.Item{Kind: "flow", Path: "artifacts/flow/second", LUID: "second", ServerOrigin: "https://source.example.test", SiteLUID: "team"})
+	for _, source := range []publicationSource{original, second} {
+		if err := source.check(preparing, source.LUID, "same-content"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, source := range []publicationSource{second, original} {
+		if err := source.check(ctx, source.LUID, "same-content"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replacement := second
+	replacement.selector = original.selector
+	if err := replacement.check(ctx, second.LUID, "same-content"); err == nil {
+		t.Fatal("accepted a different source already selected in the same batch")
+	}
+	if err := original.check(ctx, original.LUID, "edited"); err == nil {
+		t.Fatal("accepted a changed payload")
+	}
+	if err := original.check(ctx, "replacement", "same-content"); err == nil {
+		t.Fatal("accepted a different LUID after selection")
+	}
+}
+
+func TestManagedPublicationWorkerLaunchHasBoundedSourceDigest(t *testing.T) {
+	ctx := ensurePublicationScopes(t.Context())
+	preparing, _ := batchinput.Collect(ctx, "datasource.publish")
+	for i := range contentbatch.MaxItems {
+		name := fmt.Sprintf("Source-%d", i)
+		source := managedPublicationSource("workspace", artifact.Selector{Kind: "datasource", Name: name}, artifact.Item{Kind: "datasource", LUID: name, Path: "artifacts/datasource/" + name})
+		if err := source.check(preparing, name, "fingerprint"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := publicationWorkerArgs(ctx, "dir", "id")
+	if len(args) != 4 || len(args[3]) != 64 || strings.Contains(args[3], "Source-") {
+		t.Fatalf("unexpected worker arguments: %v", args)
 	}
 }

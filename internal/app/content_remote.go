@@ -444,7 +444,8 @@ func (c *remoteContentCommands) PublishFlow(ctx context.Context, input flowops.P
 		if err != nil {
 			return flowops.PublishOutput{}, capabilitySetupError("flow.publish.workspace", "flow.publish", input.Environment, input.Site, "Flow workspace resolution failed.", "Select or configure an exact workspace, then retry.", err)
 		}
-		managed, err := artifact.Select(ctx, workspace.Root, artifact.Selector{Kind: "flow", Path: input.ArtifactPath, LUID: input.ArtifactID, Name: input.ArtifactName})
+		selector := artifact.Selector{Kind: "flow", Path: input.ArtifactPath, LUID: input.ArtifactID, Name: input.ArtifactName}
+		managed, err := artifact.Select(ctx, workspace.Root, selector)
 		if err != nil {
 			if _, ambiguous := errors.AsType[*artifact.AmbiguousSelectorError](err); ambiguous {
 				return flowops.PublishOutput{}, mapArtifactResolutionError("flow.publish", workspace.Name, input.ArtifactID, err)
@@ -454,7 +455,7 @@ func (c *remoteContentCommands) PublishFlow(ctx context.Context, input flowops.P
 		absolutePath := filepath.Join(workspace.Root, filepath.FromSlash(managed.Path))
 		input.WorkspaceName = workspace.Name
 		input.ArtifactPath = absolutePath
-		reader = flowArtifactReader{manager: manager, displayPath: managed.Path}
+		reader = flowArtifactReader{manager: manager, source: managedPublicationSource(workspace.ID, selector, managed)}
 	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
@@ -468,7 +469,7 @@ func (c *remoteContentCommands) PublishFlow(ctx context.Context, input flowops.P
 	var lifecycle *publication
 	adapter := flowPublishAdapter{Adapter: connection.flows, projects: connection.projects, changes: connection.flowChanges, runtime: c.runtime, environment: input.Environment, sourcePath: input.ArtifactPath, lifecycle: &lifecycle}
 	if managed, ok := reader.(flowArtifactReader); ok {
-		adapter.sourcePath = managed.displayPath
+		adapter.sourcePath = managed.source.Path
 	}
 	out, err := flowops.NewPublish(reader, adapter, adapter).Execute(ctx, input, preview)
 	if result := out.Result; result != nil && result.Status != "" && lifecycle != nil {
@@ -753,13 +754,16 @@ func (w flowArtifactWriter) WriteFlow(ctx context.Context, input flowops.PullArt
 }
 
 type flowArtifactReader struct {
-	manager     *artifact.FlowManager
-	displayPath string
+	source  publicationSource
+	manager *artifact.FlowManager
 }
 
 func (r flowArtifactReader) ReadFlow(ctx context.Context, path string) (flowops.PublishArtifact, error) {
 	item, err := r.manager.Read(ctx, path)
-	return flowops.PublishArtifact{TableauID: item.Metadata.TableauID, Path: r.displayPath, PayloadPath: item.PayloadPath, Filename: item.Filename, Name: item.Name, Fingerprint: item.Fingerprint, SourceEnvironment: item.Metadata.SourceEnvironment, SourceSite: item.Metadata.SourceSite, SourceProjectName: item.Metadata.SourceProjectName, SourceProjectID: item.Metadata.SourceProjectID, Size: item.Size}, err
+	if err == nil {
+		err = r.source.check(ctx, item.TableauID, item.Fingerprint)
+	}
+	return flowops.PublishArtifact{TableauID: item.Metadata.TableauID, Path: r.source.Path, PayloadPath: item.PayloadPath, Filename: item.Filename, Name: item.Name, Fingerprint: item.Fingerprint, SourceEnvironment: item.Metadata.SourceEnvironment, SourceSite: item.Metadata.SourceSite, SourceProjectName: item.Metadata.SourceProjectName, SourceProjectID: item.Metadata.SourceProjectID, Size: item.Size}, err
 }
 
 type flowPublishAdapter struct {

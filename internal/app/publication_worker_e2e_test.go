@@ -281,7 +281,7 @@ func launchPublicationWorkerProcessTest(ctx context.Context, directory, id, jobD
 func launchInProcessPublicationWorkerTest(ctx context.Context, directory, id string, options Options, done chan<- int) error {
 	exited := make(chan publicationWorkerTestExit, 1)
 	go func() {
-		code := runPublicationWorker(context.Background(), directory, id, options)
+		code := Run(context.Background(), publicationWorkerArgs(ctx, directory, id), io.Discard, options)
 		exited <- publicationWorkerTestExit{code: code}
 		done <- code
 	}()

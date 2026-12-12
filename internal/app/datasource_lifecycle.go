@@ -62,7 +62,8 @@ func (c *remoteContentCommands) PublishDatasource(ctx context.Context, input dat
 		if err != nil {
 			return datasourceops.PublishOutput{}, capabilitySetupError("datasource.publish.workspace", "datasource.publish", input.Environment, input.Site, "Datasource workspace resolution failed.", "Select or configure the logical workspace containing the exact managed datasource artifact, then retry.", err)
 		}
-		managed, err := artifact.Select(ctx, workspace.Root, artifact.Selector{Kind: "datasource", Path: input.ArtifactPath, LUID: input.ArtifactID, Name: input.ArtifactName})
+		selector := artifact.Selector{Kind: "datasource", Path: input.ArtifactPath, LUID: input.ArtifactID, Name: input.ArtifactName}
+		managed, err := artifact.Select(ctx, workspace.Root, selector)
 		if err != nil {
 			if _, ambiguous := errors.AsType[*artifact.AmbiguousSelectorError](err); ambiguous {
 				return datasourceops.PublishOutput{}, mapArtifactResolutionError("datasource.publish", workspace.Name, input.ArtifactID, err)
@@ -72,7 +73,7 @@ func (c *remoteContentCommands) PublishDatasource(ctx context.Context, input dat
 		absolutePath := filepath.Join(workspace.Root, filepath.FromSlash(managed.Path))
 		input.WorkspaceName = workspace.Name
 		input.ArtifactPath = absolutePath
-		reader = datasourceArtifactReader{manager: manager, displayPath: managed.Path}
+		reader = datasourceArtifactReader{manager: manager, source: managedPublicationSource(workspace.ID, selector, managed)}
 	}
 	input.SourceDefaulted = false
 	connection, err := c.connect(ctx, input.Environment, true)
@@ -87,7 +88,7 @@ func (c *remoteContentCommands) PublishDatasource(ctx context.Context, input dat
 	var lifecycle *publication
 	adapter := datasourcePublishAdapter{datasources: connection.datasources, projects: connection.projects, changes: connection.datasourceChanges, runtime: c.runtime, environment: input.Environment, sourcePath: input.ArtifactPath, lifecycle: &lifecycle}
 	if managed, ok := reader.(datasourceArtifactReader); ok {
-		adapter.sourcePath = managed.displayPath
+		adapter.sourcePath = managed.source.Path
 	}
 	action := datasourceops.NewPublish(reader, adapter, adapter)
 	out, err := action.Execute(ctx, input, preview)
@@ -187,13 +188,16 @@ func (w datasourceArtifactWriter) WriteDatasource(ctx context.Context, input dat
 }
 
 type datasourceArtifactReader struct {
-	manager     *artifact.DatasourceManager
-	displayPath string
+	source  publicationSource
+	manager *artifact.DatasourceManager
 }
 
 func (r datasourceArtifactReader) ReadDatasource(ctx context.Context, path string) (datasourceops.PublishArtifact, error) {
 	item, err := r.manager.Read(ctx, path)
-	return datasourceops.PublishArtifact{Path: r.displayPath, PayloadPath: item.PayloadPath, Filename: item.Filename, Name: item.Name, TableauID: item.TableauID, Fingerprint: item.Fingerprint, SourceEnvironment: item.SourceEnvironment, SourceSite: item.SourceSite, SourceProjectName: item.SourceProjectName, SourceProjectID: item.SourceProjectID, Size: item.Size, CompositionStatus: item.CompositionStatus, ParentDataSourceURLs: append([]string(nil), item.ParentDataSourceURLs...), ContentURL: item.ContentURL}, err
+	if err == nil {
+		err = r.source.check(ctx, item.TableauID, item.Fingerprint)
+	}
+	return datasourceops.PublishArtifact{Path: r.source.Path, PayloadPath: item.PayloadPath, Filename: item.Filename, Name: item.Name, TableauID: item.TableauID, Fingerprint: item.Fingerprint, SourceEnvironment: item.SourceEnvironment, SourceSite: item.SourceSite, SourceProjectName: item.SourceProjectName, SourceProjectID: item.SourceProjectID, Size: item.Size, CompositionStatus: item.CompositionStatus, ParentDataSourceURLs: append([]string(nil), item.ParentDataSourceURLs...), ContentURL: item.ContentURL}, err
 }
 
 type datasourcePublishAdapter struct {

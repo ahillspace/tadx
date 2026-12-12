@@ -63,13 +63,16 @@ type Options struct {
 	OperationDirectory   string
 	WorkerLauncher       func(context.Context, string, string) error
 	publicationExecution *publicationExecution
+	expectedSourceDigest string
 	publicationResult    func(any, bool, int) error
 }
 
 // Run wires and runs the CLI, renders structured output, and returns an AXI exit code.
 func Run(ctx context.Context, args []string, stdout io.Writer, options Options) (exitCode int) {
 	if len(args) > 0 && args[0] == "__publication-worker" {
-		if len(args) != 3 {
+		if len(args) == 4 && len(args[3]) == 64 {
+			options.expectedSourceDigest = args[3]
+		} else if len(args) != 3 {
 			return 2
 		}
 		return runPublicationWorker(context.Background(), args[1], args[2], options)
@@ -751,7 +754,8 @@ func (s *publishService) Execute(ctx context.Context, input workbookops.PublishI
 		if err != nil {
 			return workbookops.PublishOutput{}, capabilitySetupError("workbook.publish.workspace", "workbook.publish", input.Environment, input.Site, "Workbook workspace resolution failed.", "Select or configure an exact workspace, then retry.", err)
 		}
-		managedArtifact, err := artifact.Select(ctx, resolvedWorkspace.Root, artifact.Selector{Path: input.ArtifactPath, Kind: "workbook", LUID: input.ArtifactID, Name: input.ArtifactName})
+		selector := artifact.Selector{Path: input.ArtifactPath, Kind: "workbook", LUID: input.ArtifactID, Name: input.ArtifactName}
+		managedArtifact, err := artifact.Select(ctx, resolvedWorkspace.Root, selector)
 		if err != nil {
 			if _, ambiguous := errors.AsType[*artifact.AmbiguousSelectorError](err); ambiguous {
 				return workbookops.PublishOutput{}, mapArtifactResolutionError("workbook.publish", resolvedWorkspace.Name, input.ArtifactID, err)
@@ -760,7 +764,7 @@ func (s *publishService) Execute(ctx context.Context, input workbookops.PublishI
 		}
 		input.ArtifactPath = filepath.Join(resolvedWorkspace.Root, filepath.FromSlash(managedArtifact.Path))
 		input.WorkspaceName = resolvedWorkspace.Name
-		reader = artifactReader{manager: manager, displayPath: managedArtifact.Path}
+		reader = artifactReader{manager: manager, source: managedPublicationSource(resolvedWorkspace.ID, selector, managedArtifact)}
 	}
 	connection, err := s.runtime.tableauConnection(ctx, input.Environment, true)
 	if err != nil {
@@ -779,7 +783,7 @@ func (s *publishService) Execute(ctx context.Context, input workbookops.PublishI
 		runtime: s.runtime, environment: environment.Alias, serverURL: environment.URL, site: environment.SiteContentURL, sourcePath: input.ArtifactPath, lifecycle: &lifecycle,
 	}
 	if managed, ok := reader.(artifactReader); ok {
-		bridge.sourcePath = managed.displayPath
+		bridge.sourcePath = managed.source.Path
 	}
 	action := workbookops.NewPublish(reader, bridge, bridge)
 	out, err := action.Execute(ctx, input, preview)
@@ -810,14 +814,17 @@ func capabilitySetupError(id, operation, environment, site, summary, fallbackAct
 }
 
 type artifactReader struct {
-	manager     *artifact.WorkbookManager
-	displayPath string
+	source  publicationSource
+	manager *artifact.WorkbookManager
 }
 
 func (r artifactReader) ReadWorkbook(ctx context.Context, path string) (workbookops.PublishArtifact, error) {
 	item, err := r.manager.Read(ctx, path)
-	if err == nil && r.displayPath != "" {
-		item.Path = r.displayPath
+	if err == nil {
+		err = r.source.check(ctx, item.TableauID, item.Fingerprint)
+	}
+	if err == nil && r.source.Path != "" {
+		item.Path = r.source.Path
 	}
 	return workbookops.PublishArtifact{Path: item.Path, PayloadPath: item.PayloadPath, Filename: item.Filename, Size: item.Size, Name: item.Name, TableauID: item.TableauID, Fingerprint: item.Fingerprint, SourceEnvironment: item.SourceEnvironment, SourceSite: item.SourceSite, SourceProjectName: item.SourceProjectName, SourceProjectID: item.SourceProjectID, Datasources: publishDatasources(item.Datasources)}, err
 }
