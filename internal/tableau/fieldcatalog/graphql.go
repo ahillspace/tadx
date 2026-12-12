@@ -163,7 +163,6 @@ func (c *Client) readMetadataGraphQL(ctx context.Context, luid, datasourceName s
 var (
 	tableCalcPattern = regexp.MustCompile(`(?i)\b(?:FIRST|INDEX|LAST|LOOKUP|MODEL_EXTENSION_BOOL|MODEL_EXTENSION_INT|MODEL_EXTENSION_REAL|MODEL_EXTENSION_STR|MODEL_PERCENTILE|MODEL_QUANTILE|PREVIOUS_VALUE|RANK|RANK_DENSE|RANK_MODIFIED|RANK_PERCENTILE|RANK_UNIQUE|RUNNING_AVG|RUNNING_COUNT|RUNNING_MAX|RUNNING_MIN|RUNNING_SUM|SCRIPT_BOOL|SCRIPT_INT|SCRIPT_REAL|SCRIPT_STR|SIZE|TOTAL|WINDOW_AVG|WINDOW_CORR|WINDOW_COUNT|WINDOW_COVAR|WINDOW_COVARP|WINDOW_MAX|WINDOW_MEDIAN|WINDOW_MIN|WINDOW_PERCENTILE|WINDOW_STDEV|WINDOW_STDEVP|WINDOW_SUM|WINDOW_VAR|WINDOW_VARP)\s*\(`)
 	aggTokenPattern  = regexp.MustCompile(`(?i)\b(?:SUM|AVG|MIN|MAX|COUNT|COUNTD|MEDIAN|PERCENTILE|CORR|COVAR|COVARP|ATTR|STDEV|STDEVP|VAR|VARP|RAWSQLAGG_(?:BOOL|DATE|DATETIME|INT|REAL|STR))\s*\(|[(){},]`)
-	calcIDPattern    = regexp.MustCompile(`(?i)^\[(Calculation_\d+)\]$`)
 	singleFQNPattern = regexp.MustCompile(`^\[([^\]]+)\]$`)
 )
 
@@ -312,7 +311,8 @@ func NormalizeMetadataFields(fields []sharedvalue.FieldDescription, remoteFields
 				}
 			}
 		}
-		byID[canonicalFieldID(nodes[i])] = append(byID[canonicalFieldID(nodes[i])], i)
+		id := canonicalFieldID(nodes[i])
+		byID[id] = append(byID[id], i)
 	}
 	result := normalizeSchema("", "", map[string]string{}, classifyFields(nodes, confirmedSources), "metadata_graphql").Fields
 	for i := range result {
@@ -344,11 +344,6 @@ func NormalizeMetadataFields(fields []sharedvalue.FieldDescription, remoteFields
 
 func canonicalFieldID(node graphQLNode) string {
 	fqn := strings.TrimSpace(node.FullyQualifiedName)
-	if strings.EqualFold(node.Type, "CalculatedField") {
-		if match := calcIDPattern.FindStringSubmatch(fqn); len(match) == 2 {
-			return match[1]
-		}
-	}
 	if match := singleFQNPattern.FindStringSubmatch(fqn); len(match) == 2 {
 		return match[1]
 	}
