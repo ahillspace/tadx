@@ -592,8 +592,9 @@ func findWorkbookIdentity(root, serverOrigin, siteLUID, workbookLUID string, inc
 }
 
 const (
-	backupPrefix = ".tadx-workbook-backup-"
-	stagePrefix  = ".tadx-workbook-stage-"
+	backupPrefix          = ".tadx-workbook-backup-"
+	workbookPendingSuffix = ".pending"
+	stagePrefix           = ".tadx-workbook-stage-"
 )
 
 // recoverWorkbookRoot reconciles the durable state left by any interrupted
@@ -651,6 +652,10 @@ func recoverWorkbookRoot(root string, operations directoryOperations) ([]string,
 		}
 		key := identityKey(metadata)
 		if live[key] {
+			if strings.HasSuffix(name, workbookPendingSuffix) {
+				warnings = append(warnings, fmt.Sprintf("unconfirmed workbook backup %q conflicts with a live artifact and was left in place", name))
+				continue
+			}
 			if err := operations.removeAll(backupPath); err != nil {
 				warnings = append(warnings, fmt.Sprintf("committed backup %q could not be removed: %s", name, warningCause(err, "unexpected error")))
 			}
@@ -1016,7 +1021,9 @@ func replaceDirectory(ctx context.Context, staging, target, original string, ope
 			return nil, err
 		}
 	} else {
-		backup = filepath.Join(parent, backupPrefix+filepath.Base(target)+"-"+uniqueSuffix())
+		// A competing generation may prevent rollback. A matching live
+		// identity alone cannot prove that this replacement committed.
+		backup = filepath.Join(parent, backupPrefix+filepath.Base(target)+"-"+uniqueSuffix()+workbookPendingSuffix)
 		if err := operations.rename(target, backup); err != nil {
 			return nil, fmt.Errorf("stage existing artifact: %w", err)
 		}
@@ -1040,7 +1047,14 @@ func replaceDirectory(ctx context.Context, staging, target, original string, ope
 	}
 	if backup != "" {
 		if err := operations.removeAll(backup); err != nil {
-			return []string{fmt.Sprintf("artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error"))}, nil
+			var warnings []string
+			committed := strings.TrimSuffix(backup, workbookPendingSuffix)
+			if markErr := operations.rename(backup, committed); markErr == nil {
+				backup = committed
+			} else {
+				warnings = append(warnings, fmt.Sprintf("could not mark backup %q for cleanup: %s", filepath.Base(backup), warningCause(markErr, "unexpected error")))
+			}
+			return append(warnings, fmt.Sprintf("artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error"))), nil
 		}
 	}
 	return nil, nil

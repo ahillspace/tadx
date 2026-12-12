@@ -140,3 +140,47 @@ func TestWorkbookPullPreservesChangedDestinationAtAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkbookRefreshRetainsFailedRestore(t *testing.T) {
+	manager := NewWorkbookManager(nil)
+	input := standaloneWorkbook(t, createMoveTestWorkspace(t, "source"))
+	first, err := manager.Pull(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backup string
+	_, err = replaceTestDirectory(t, "", first.ArtifactPath, directoryOperations{
+		rename: func(from, to string) error {
+			if from != first.ArtifactPath {
+				return os.Rename(from, to)
+			}
+			// A save lands just before displacement, then a competing copy
+			// of the original generation takes the vacant destination.
+			backup = to
+			if err := os.WriteFile(first.CanonicalPath, []byte("saved"), 0o600); err != nil {
+				return err
+			}
+			if err := os.Rename(from, to); err != nil {
+				return err
+			}
+			if err := os.CopyFS(from, os.DirFS(to)); err != nil {
+				return err
+			}
+			return os.WriteFile(first.CanonicalPath, []byte("workbook-v1"), 0o600)
+		},
+	})
+	if err == nil || backup == "" || !strings.Contains(err.Error(), "restore previous artifact") {
+		t.Fatalf("failed rollback = %v", err)
+	}
+	saved := filepath.Join(backup, input.Filename)
+	assertFileContent(t, saved, "saved")
+	input.PayloadPath = PayloadFile(t, []byte("later"))
+	result, err := manager.Pull(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(result.Warnings, " "), filepath.Base(backup)) {
+		t.Errorf("missing backup warning: %v", result.Warnings)
+	}
+	assertFileContent(t, saved, "saved")
+}
