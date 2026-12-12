@@ -115,7 +115,8 @@ func (c *remoteContentCommands) UpdateFlow(ctx context.Context, input flowops.Up
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	return flowops.Update(ctx, connection.flows, flowUpdateAdapter{changes: connection.flowChanges}, input, preview)
+	resolver := flowMutationAdapter{Adapter: connection.flows, projects: connection.projects}
+	return flowops.Update(ctx, resolver, flowUpdateAdapter{changes: connection.flowChanges}, input, preview)
 }
 
 func (c *remoteContentCommands) MoveProject(ctx context.Context, input projectops.MoveInput, preview bool) (projectops.MoveOutput, error) {

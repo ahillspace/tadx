@@ -23,7 +23,7 @@ func Update(ctx context.Context, resolver Resolver, updater Updater, in UpdateIn
 		return UpdateOutput{}, err
 	}
 	in.OwnerLUID = new(strings.TrimSpace(*in.OwnerLUID))
-	target, err := resolver.ResolveFlow(ctx, in.Selector)
+	target, err := resolver.ResolveFlow(beginProjectResolution(ctx, resolver), in.Selector)
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("flow.update.resolve", in, "", "Flow resolution failed.", "Review the exact flow selector, then retry.", err)
 	}
@@ -34,7 +34,7 @@ func Update(ctx context.Context, resolver Resolver, updater Updater, in UpdateIn
 	}
 	out.Plan.Mode = "execute"
 	out.Help = nil
-	current, err := resolver.ResolveFlow(ctx, identity.Selector{LUID: identity.LUID(target.LUID)})
+	current, err := resolver.ResolveFlow(beginProjectResolution(ctx, resolver), identity.Selector{LUID: identity.LUID(target.LUID)})
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("flow.update.resolve", in, target.LUID, "Flow revalidation failed.", "Review a new preview before updating.", err)
 	}
