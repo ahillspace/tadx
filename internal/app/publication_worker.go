@@ -107,20 +107,11 @@ func beginPublicationWorker(command *cobra.Command, runtime *runtimeDependencies
 	if err != nil {
 		return publicationWorkerError("preparation", "Publication preparation is invalid; nothing was started.", err)
 	}
-	if path, _ := command.Flags().GetString("batch-file"); path != "" {
-		file, err := os.Open(path)
-		if err != nil {
-			return err
+	if command.Flags().Changed("batch-file") {
+		request.BatchData = cli.BatchFileData(command.Context())
+		if len(request.BatchData) == 0 {
+			return publicationWorkerError("batch", "The prepared operation batch is missing; nothing was started.", nil)
 		}
-		data, readErr := io.ReadAll(io.LimitReader(file, 1<<20+1))
-		closeErr := file.Close()
-		if readErr != nil || closeErr != nil {
-			return errors.Join(readErr, closeErr)
-		}
-		if len(data) > 1<<20 || !json.Valid(data) {
-			return publicationWorkerError("batch", "The operation batch is not bounded valid JSON; nothing was started.", nil)
-		}
-		request.BatchData = data
 	}
 	// Preparation has finished all foreground Tableau requests. Release its
 	// PAT-use ownership before the independently authenticated worker starts.

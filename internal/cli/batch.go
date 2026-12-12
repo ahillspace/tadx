@@ -161,7 +161,14 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 		}
 		var items []map[string]json.RawMessage
 		if isFile {
-			items, err = readBatchItems(file)
+			data, readErr := readBatchFile(file)
+			if readErr != nil {
+				return clierr.Usage(cmd.Annotations[CapabilityAnnotation], readErr)
+			}
+			items, err = decodeBatchItems(data)
+			if err == nil {
+				cmd.SetContext(context.WithValue(cmd.Context(), batchFileKey{}, data))
+			}
 		} else if positional {
 			if err = contentbatch.Validate(args); err == nil {
 				for _, value := range args {
@@ -508,7 +515,16 @@ func applyEmptyBatchLists(command *cobra.Command, names []string) error {
 	return nil
 }
 
-func readBatchItems(path string) ([]map[string]json.RawMessage, error) {
+type batchFileKey struct{}
+
+// BatchFileData returns the batch that supplied this command's rows so worker
+// handoff cannot pair prepared targets with a later edit of the file.
+func BatchFileData(ctx context.Context) []byte {
+	data, _ := ctx.Value(batchFileKey{}).([]byte)
+	return data
+}
+
+func readBatchFile(path string) ([]byte, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("--batch-file requires a regular JSON file")
 	}
@@ -531,6 +547,10 @@ func readBatchItems(path string) ([]map[string]json.RawMessage, error) {
 	if len(data) > maxBatchBytes {
 		return nil, errors.New("batch file exceeds 1 MiB")
 	}
+	return data, nil
+}
+
+func decodeBatchItems(data []byte) ([]map[string]json.RawMessage, error) {
 	if err := uniqueJSONKeys(data); err != nil {
 		return nil, fmt.Errorf("invalid batch JSON: %w", err)
 	}
