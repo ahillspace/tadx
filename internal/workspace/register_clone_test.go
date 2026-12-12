@@ -167,7 +167,7 @@ func TestRegisterHonorsNameOverride(t *testing.T) {
 	if _, err := manager.SetDefault(t.Context(), "override"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspace.Clean(t.Context(), resolved.Root, "all"); err != nil {
+	if _, err := workspace.Clean(t.Context(), resolved, "all"); err != nil {
 		t.Fatalf("registered alias cannot clean its workspace: %v", err)
 	}
 	if _, err := manager.Delete(t.Context(), workspace.DeleteRequest{Expected: resolved}); err != nil {

@@ -111,7 +111,7 @@ func (d *Downloads) open(ctx context.Context) error {
 		d.directory = directory
 		return nil
 	}
-	use, err := beginWorkspaceUse(ctx, d.root, false)
+	use, err := beginWorkspaceUse(ctx, Record{Root: d.root}, false)
 	if err != nil {
 		return err
 	}

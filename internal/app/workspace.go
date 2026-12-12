@@ -350,7 +350,7 @@ func (a *workspaceRuntime) Clean(ctx context.Context, request workspaceaction.Cl
 	if request.Preview {
 		operation = workspacecore.PreviewClean
 	}
-	result, err := operation(ctx, resolved.Root, request.Class)
+	result, err := operation(ctx, resolved, request.Class)
 	return workspaceaction.CleanResult{EntriesRemoved: result.EntriesRemoved, BytesRemoved: result.BytesRemoved, Removed: result.Removed}, err
 }
 

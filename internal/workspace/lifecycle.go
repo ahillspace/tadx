@@ -53,7 +53,7 @@ func (workspaceInUseError) CorrectiveAction() string {
 // checks the root identity again after any wait. Artifact recovery must run
 // under this ownership before inspecting or changing managed paths.
 func BeginMutation(ctx context.Context, root string) (*Mutation, error) {
-	use, err := beginWorkspaceUse(ctx, root, false)
+	use, err := beginWorkspaceUse(ctx, Record{Root: root}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -112,11 +112,11 @@ func WithPullDestination(ctx context.Context, destination Record) context.Contex
 	return context.WithValue(ctx, pullDestinationKey{}, destination)
 }
 
-func beginWorkspaceUse(ctx context.Context, root string, exclusive bool) (*workspaceUse, error) {
+func beginWorkspaceUse(ctx context.Context, selected Record, exclusive bool) (*workspaceUse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	canonical, err := CanonicalRoot(root)
+	canonical, err := CanonicalRoot(selected.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -125,10 +125,13 @@ func beginWorkspaceUse(ctx context.Context, root string, exclusive bool) (*works
 		return nil, errors.New("workspace root must be an available real directory")
 	}
 	destination, pinned := ctx.Value(pullDestinationKey{}).(Record)
-	if pinned && canonical != destination.Root {
-		return nil, errors.New("workspace root changed after selection")
+	if pinned {
+		if canonical != destination.Root || (selected.ID != "" && selected.ID != destination.ID) {
+			return nil, errors.New("workspace root changed after selection")
+		}
+		selected.ID = destination.ID
 	}
-	manifest, hasManifest, err := workspaceManifestIdentity(canonical, destination.ID)
+	manifest, hasManifest, err := workspaceManifestIdentity(canonical, selected.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +236,7 @@ func IsLifecycleControlFile(entry os.DirEntry) (bool, error) {
 // registry lock. Lock order is lifecycle, artifact, downloads, configuration.
 // The legacy interior locks also cover commands from versions predating leases.
 func acquireDeletion(ctx context.Context, root string) (*Mutation, *lock.Handle, error) {
-	use, err := beginWorkspaceUse(ctx, root, true)
+	use, err := beginWorkspaceUse(ctx, Record{Root: root}, true)
 	if err != nil {
 		return nil, nil, err
 	}

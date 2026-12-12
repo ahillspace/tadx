@@ -22,7 +22,7 @@ func TestPreviewCleanMeasuresFixedClassesWithoutRemovingThem(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, err := workspacecore.PreviewClean(t.Context(), root, "all")
+	result, err := workspacecore.PreviewClean(t.Context(), workspacecore.Record{Root: root}, "all")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestCleanDisposableStatePreservesManagedArtifactsAndManifest(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	result, err := workspacecore.Clean(context.Background(), root, "temporary")
+	result, err := workspacecore.Clean(context.Background(), workspacecore.Record{Root: root}, "temporary")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,13 +82,13 @@ func TestCleanRejectsSymlinkedControlDirectory(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, ".tadx")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspacecore.Clean(context.Background(), root, "all"); err == nil {
+	if _, err := workspacecore.Clean(context.Background(), workspacecore.Record{Root: root}, "all"); err == nil {
 		t.Fatal("expected symlink boundary rejection")
 	}
 }
 
 func TestCleanRejectsUnknownClass(t *testing.T) {
-	if _, err := workspacecore.Clean(context.Background(), t.TempDir(), "artifacts"); err == nil {
+	if _, err := workspacecore.Clean(context.Background(), workspacecore.Record{Root: t.TempDir()}, "artifacts"); err == nil {
 		t.Fatal("expected unknown class rejection")
 	}
 }
@@ -103,10 +103,10 @@ func TestCleanPreservesFileAtDisposableDirectoryPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, run := range []func(context.Context, string, string) (workspacecore.CleanResult, error){
+	for _, run := range []func(context.Context, workspacecore.Record, string) (workspacecore.CleanResult, error){
 		workspacecore.PreviewClean, workspacecore.Clean,
 	} {
-		result, err := run(t.Context(), root, "cache")
+		result, err := run(t.Context(), workspacecore.Record{Root: root}, "cache")
 		if err != nil {
 			t.Fatal(err)
 		}

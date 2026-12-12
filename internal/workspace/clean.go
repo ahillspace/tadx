@@ -43,16 +43,17 @@ func (downloadsInUseError) CorrectiveAction() string {
 var errDownloadsInUse error = downloadsInUseError{}
 
 // Clean removes only admitted children of the workspace control directory.
-func Clean(ctx context.Context, root, class string) (CleanResult, error) {
-	return clean(ctx, root, class, false)
+func Clean(ctx context.Context, selected Record, class string) (CleanResult, error) {
+	return clean(ctx, selected, class, false)
 }
 
 // PreviewClean measures the exact selected disposable state without removing it.
-func PreviewClean(ctx context.Context, root, class string) (CleanResult, error) {
-	return clean(ctx, root, class, true)
+func PreviewClean(ctx context.Context, selected Record, class string) (CleanResult, error) {
+	return clean(ctx, selected, class, true)
 }
 
-func clean(ctx context.Context, root, class string, preview bool) (result CleanResult, err error) {
+func clean(ctx context.Context, selected Record, class string, preview bool) (result CleanResult, err error) {
+	root := selected.Root
 	defer func() {
 		if preview && err != nil {
 			result = CleanResult{}
@@ -65,8 +66,12 @@ func clean(ctx context.Context, root, class string, preview bool) (result CleanR
 	if !ok {
 		return CleanResult{}, fmt.Errorf("unsupported workspace cleanup class %q", class)
 	}
-	if !preview {
-		use, err := beginWorkspaceUse(ctx, root, false)
+	if preview {
+		if _, _, err := workspaceManifestIdentity(root, selected.ID); err != nil {
+			return CleanResult{}, err
+		}
+	} else {
+		use, err := beginWorkspaceUse(ctx, selected, false)
 		if err != nil {
 			return CleanResult{}, err
 		}

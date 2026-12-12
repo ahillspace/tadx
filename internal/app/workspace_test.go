@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	workspaceaction "github.com/ahillspace/tadx/actions/workspace"
 	"github.com/ahillspace/tadx/internal/artifact"
 	"github.com/ahillspace/tadx/internal/capability"
 	"github.com/ahillspace/tadx/internal/config"
@@ -164,6 +165,43 @@ func TestWorkspaceEmptyPositionalsRetainActionUsageErrors(t *testing.T) {
 		}
 		if _, err := os.Stat(opts.ConfigPath); !os.IsNotExist(err) {
 			t.Fatalf("invalid input created configuration: %v", err)
+		}
+	}
+}
+
+func TestWorkspaceCleanRejectsReplacementBetweenRows(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "selected")
+	other := filepath.Join(dir, "other")
+	w := &workspaceRuntime{runtime: &runtimeDependencies{configPath: filepath.Join(dir, "config.yaml")}}
+	for _, path := range []string{root, other} {
+		if _, err := w.manager().Create(t.Context(), filepath.Base(path), path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Clean(t.Context(), workspaceaction.CleanInput{Workspace: "selected", Class: "logs"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, filepath.Join(dir, "original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, root); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, ".tadx", "cache", "marker")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, preview := range []bool{true, false} {
+		result, err := w.Clean(t.Context(), workspaceaction.CleanInput{Workspace: "selected", Class: "cache", Preview: preview})
+		if err == nil || !strings.Contains(err.Error(), "identity changed") || len(result.Removed) != 0 {
+			t.Errorf("preview=%t result=%+v err=%v", preview, result, err)
+		}
+		if data, err := os.ReadFile(marker); err != nil || string(data) != "keep" {
+			t.Fatalf("replacement marker=%q err=%v", data, err)
 		}
 	}
 }

@@ -80,7 +80,7 @@ func TestCleanRefusesTemporaryStateWhileADownloadIsStaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = workspacecore.Clean(t.Context(), root, "temporary")
+	_, err = workspacecore.Clean(t.Context(), workspacecore.Record{Root: root}, "temporary")
 	var advice interface {
 		Retryable() bool
 		CorrectiveAction() string
@@ -91,14 +91,14 @@ func TestCleanRefusesTemporaryStateWhileADownloadIsStaged(t *testing.T) {
 	if _, err := os.Stat(staged); err != nil {
 		t.Fatalf("cleanup removed a download in progress: %v", err)
 	}
-	if _, err := workspacecore.PreviewClean(t.Context(), root, "temporary"); err != nil {
+	if _, err := workspacecore.PreviewClean(t.Context(), workspacecore.Record{Root: root}, "temporary"); err != nil {
 		t.Fatalf("preview while a download is staged: %v", err)
 	}
 	downloads.Close()
 	if err := os.WriteFile(filepath.Join(root, ".tadx", "tmp", "abandoned"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspacecore.Clean(t.Context(), root, "temporary"); err != nil {
+	if _, err := workspacecore.Clean(t.Context(), workspacecore.Record{Root: root}, "temporary"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".tadx", "tmp")); !os.IsNotExist(err) {

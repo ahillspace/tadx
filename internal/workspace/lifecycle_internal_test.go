@@ -74,14 +74,14 @@ func TestMutationRejectsManifestReplacedWhileWaitingForArtifactOwner(t *testing.
 
 func TestLifecycleOwnershipIndependentOfUserCacheEnvironment(t *testing.T) {
 	root := t.TempDir()
-	use, err := beginWorkspaceUse(t.Context(), root, false)
+	use, err := beginWorkspaceUse(t.Context(), Record{Root: root}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer use.release()
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	second, err := beginWorkspaceUse(t.Context(), root, true)
+	second, err := beginWorkspaceUse(t.Context(), Record{Root: root}, true)
 	if second != nil {
 		_ = second.release()
 	}
