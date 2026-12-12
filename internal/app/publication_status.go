@@ -541,10 +541,13 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 	if failed {
 		phase, status = operationrun.PhaseFailed, "failed"
 	}
-	full := mergePublicationResult(record.FullResult, items, status, record.Operation)
-	compact := mergePublicationResult(compactSource, items, status, record.Operation)
-	if pending || publicationHasPending(full) || publicationHasPending(compact) {
-		pending = true
+	var full, compact []byte
+	if !pending {
+		full = mergePublicationResult(record.FullResult, items, status, record.Operation)
+		compact = mergePublicationResult(compactSource, items, status, record.Operation)
+		pending = publicationHasPending(full) || publicationHasPending(compact)
+	}
+	if pending {
 		phase, status = record.Phase, "pending"
 		if failed {
 			status = "partial_failure"
