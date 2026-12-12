@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,36 @@ func TestCachedSearchCommandUsesOneConnectionForAllActionPages(t *testing.T) {
 		t.Fatalf("2,000-result cached search opened %d SQL connections, want one command-owned session", count)
 	}
 	probe.requireClosed(t)
+}
+
+func TestCachedSearchGroupedCommandKeepsGenerationAtPartialPageLimit(t *testing.T) {
+	options, store, replacement := cachedSearchSessionFixture(t, 99)
+	for _, kind := range []string{"flow", "project"} {
+		replacement.Kind = kind
+		replacement.Entries = nil
+		if _, err := store.ReplaceResourceScope(t.Context(), replacement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replacement.Kind = "datasource"
+	replacement.Entries = make([]cache.ResourceEntry, 101)
+	for i := range replacement.Entries {
+		replacement.Entries[i] = cache.ResourceEntry{LUID: fmt.Sprintf("ds-%03d", i), Name: fmt.Sprintf("Datasource %03d", i)}
+	}
+	datasources, err := store.ReplaceResourceScope(t.Context(), replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	exit := Run(t.Context(), []string{"search", "--cache", "--type", "content", "--limit", "101", "--json", "--full"}, &output, options)
+	var result searchaction.Output
+	if err := json.Unmarshal([]byte(output.String()), &result); err != nil {
+		t.Fatal(err)
+	}
+	if exit != 0 || len(result.Items) != 101 || result.Items[100].LUID != "ds-100" || !result.Page.MoreAvailable ||
+		result.Generation == nil || result.Generation.ID != datasources.GenerationID || slices.Contains(result.Warnings, searchaction.UnsharedCacheGenerationWarning) {
+		t.Fatalf("exit=%d rows=%d page=%+v generation=%+v warnings=%v", exit, len(result.Items), result.Page, result.Generation, result.Warnings)
+	}
 }
 
 func TestCachedSearchGroupedCommandDoesNotClaimOneIndependentScopeGeneration(t *testing.T) {

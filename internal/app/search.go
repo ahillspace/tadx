@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -371,7 +372,8 @@ type cacheGlobalSearchSource struct {
 func (s *cacheGlobalSearchSource) Search(ctx context.Context, input searchaction.Input, types []string) (searchaction.Result, error) {
 	lister := &cacheSearchLister{reader: s.reader, environment: input.Environment, site: input.Site, skipUnavailable: input.Type == "", observations: make(map[string]cache.ResourceResult)}
 	adapter := resourcesearch.NewAdapter(lister)
-	page, err := adapter.Search(ctx, resourcesearch.Input{Types: types, Terms: input.Terms, ProjectPath: input.ProjectPath, Owner: input.Owner, Cursor: input.Cursor, Limit: input.Limit})
+	resourceInput := resourcesearch.Input{Types: types, Terms: input.Terms, ProjectPath: input.ProjectPath, Owner: input.Owner, Cursor: input.Cursor, Limit: input.Limit}
+	page, err := adapter.SearchBounded(ctx, resourceInput, cmp.Or(input.Budget, input.Limit))
 	// A result limit can stop the scan before every requested scope is visited.
 	// All internal batches share this command's read snapshot.
 	if input.Type != "" && !s.scopesChecked {
