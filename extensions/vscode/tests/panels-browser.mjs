@@ -219,7 +219,18 @@ try {
       await refresh.click();
       assert.deepEqual((await messages(page, 'refresh')).at(-1), { type: 'action', action: 'refresh', ...inventorySource });
       assert.equal(await page.getByRole('checkbox', { name: 'Select Revenue overview', exact: true }).count(), 1);
+
+      // Recover while the other mode is still active, then switch back.
+      await sendState(page, { inventorySource: { sourceKind }, snapshot: missing });
+      await (remote ? upload : download).click();
+      await sendState(page, { inventorySource: other, snapshot: { sources, artifacts: [] } });
+      await (remote ? download : upload).click();
+      assert.deepEqual((await messages(page, 'selectSource')).at(-1), { type: 'action', action: 'selectSource', ...inventorySource });
+      await refresh.click();
+      assert.deepEqual(await messages(page, 'refresh'), Array(2).fill({ type: 'action', action: 'refresh', ...inventorySource }));
+
       await page.locator('#source').selectOption('first');
+      assert.deepEqual((await messages(page, 'selectSource')).at(-1), { type: 'action', action: 'selectSource', sourceKind, sourceId: 'first' });
       await sendState(page, { inventorySource, snapshot: { sources, artifacts } });
       assert.equal(await page.locator('#source').inputValue(), 'first');
       await page.close();

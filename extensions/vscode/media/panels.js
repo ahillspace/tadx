@@ -123,10 +123,14 @@
     const secondaryActions = ['openMetadata', 'reveal', 'move', 'delete'].filter(action => row.actions.includes(action));
     if (secondaryActions.length) add(app, add(element('details', undefined, 'secondary-actions'), element('summary', 'Local file actions'), add(element('div', undefined, 'action-bar'), ...secondaryActions.map(action => actionFor(row, action)))));
   }
+  function preferredSourceId(sourceKind) {
+    const choices = snapshot.sources[sourceKind];
+    return choices.find(item => item.selected)?.id ?? choices[0]?.id ?? '';
+  }
   function changeSource(sourceKind, sourceId) {
     if (sourceKind === state.sourceKind && (!sourceId || sourceId === state.sourceId)) return;
     state.sourceKind = sourceKind;
-    state.sourceId = sourceId || snapshot.sources[sourceKind][0]?.id || '';
+    state.sourceId = sourceId || preferredSourceId(sourceKind);
     state.selected.clear();
     state.kind = '';
     state.page = 0;
@@ -322,7 +326,7 @@
       state.sourceId = message.inventorySource.sourceId || '';
     }
     // While a mode switch is in flight, the previous mode's projection cannot supply a fallback.
-    if (!source()) state.sourceId = message.inventorySource ? '' : snapshot.sources[state.sourceKind][0]?.id || '';
+    if (!source()) state.sourceId = message.inventorySource ? '' : preferredSourceId(state.sourceKind);
     if (previousSource !== `${state.sourceKind}:${state.sourceId}`) {
       state.selected.clear();
       state.kind = '';
