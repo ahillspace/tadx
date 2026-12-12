@@ -591,7 +591,7 @@ func (r pullReader) PublishedDatasources(ctx context.Context, download workbooko
 	progress.SetLabel(ctx, "Reading workbook dependencies")
 	references, err := artifact.ReadWorkbookDatasources(ctx, download.Filename, download.Path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", workbookops.ErrUnreadableWorkbook, err)
 	}
 	if len(references) == 0 {
 		return nil, nil

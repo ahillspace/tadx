@@ -17,6 +17,9 @@ import (
 	"github.com/ahillspace/tadx/internal/pathspec"
 )
 
+// ErrUnreadableWorkbook distinguishes an invalid download from a failed datasource lookup.
+var ErrUnreadableWorkbook = errors.New("downloaded workbook could not be read")
+
 // PullReader owns remote workbook resolution and download.
 type PullReader interface {
 	Resolver
@@ -88,6 +91,9 @@ func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input P
 	if detectionErr != nil {
 		if input.IncludePDS {
 			return PullOutput{}, pullReferencesError(workbook, input, detectionErr)
+		}
+		if errors.Is(detectionErr, ErrUnreadableWorkbook) {
+			return PullOutput{}, pullDownloadError(workbook, input, download, detectionErr)
 		}
 		warnings = append(warnings, "Published datasource detection was incomplete; workbook portability remains unknown. "+pullReferencesAdvice)
 		references = nil
