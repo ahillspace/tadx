@@ -80,8 +80,8 @@ func TestReadNativeStreamsLargePlainAndPackagedDefinitions(t *testing.T) {
 					if got.ContentURL != "LargeSource" || got.CompositionStatus != CompositionStatusComposed || len(got.ParentDataSourceURLs) != 1 || got.ParentDataSourceURLs[0] != "parent" {
 						t.Fatalf("large datasource metadata = %#v", got)
 					}
-					if contentURL, err := readDatasourceContentURL(t.Context(), path); err != nil || contentURL != "LargeSource" {
-						t.Fatalf("managed datasource content URL = %q, error=%v", contentURL, err)
+					if definition, err := readDatasourceFile(t.Context(), filename, path); err != nil || definition.ContentURL != "LargeSource" {
+						t.Fatalf("managed datasource content URL = %q, error=%v", definition.ContentURL, err)
 					}
 				}
 			})

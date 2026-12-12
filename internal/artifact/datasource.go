@@ -315,7 +315,7 @@ func (m *DatasourceManager) Read(ctx context.Context, path string) (DatasourceAr
 	if err != nil {
 		return DatasourceArtifact{}, fmt.Errorf("fingerprint canonical datasource: %w", err)
 	}
-	contentURL, err := readDatasourceContentURL(ctx, canonical)
+	definition, err := readDatasourceFile(ctx, metadata.CanonicalPayload, canonical)
 	if err != nil {
 		return DatasourceArtifact{}, fmt.Errorf("read canonical datasource definition: %w", err)
 	}
@@ -338,9 +338,9 @@ func (m *DatasourceManager) Read(ctx context.Context, path string) (DatasourceAr
 		SourceServerOrigin: metadata.SourceServerOrigin, SourceSiteLUID: metadata.SourceSiteLUID,
 		SourceEnvironment: metadata.SourceEnvironment, SourceSite: metadata.SourceSite,
 		SourceProjectName: metadata.SourceProjectName, SourceProjectID: metadata.SourceProjectID,
-		CompositionStatus:    metadata.CompositionStatus,
-		ParentDataSourceURLs: append([]string(nil), metadata.ParentDataSourceURLs...),
-		ContentURL:           contentURL,
+		CompositionStatus:    definition.CompositionStatus,
+		ParentDataSourceURLs: definition.ParentDataSourceURLs,
+		ContentURL:           definition.ContentURL,
 		Lineage:              lineage,
 	}, nil
 }

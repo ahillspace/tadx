@@ -134,10 +134,3 @@ func readDatasourceFile(ctx context.Context, filename, path string) (datasourceD
 	}
 	return parsed, nil
 }
-
-// readDatasourceContentURL reports the repository location recorded in one
-// datasource file, or empty when the file records none.
-func readDatasourceContentURL(ctx context.Context, path string) (string, error) {
-	parsed, err := readDatasourceFile(ctx, path, path)
-	return parsed.ContentURL, err
-}
