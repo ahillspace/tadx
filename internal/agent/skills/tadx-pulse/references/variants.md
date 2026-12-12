@@ -60,7 +60,7 @@ Unsupported custom counts such as 0 or 45 are rejected before any remote write.
 
 ## Validate, execute, and verify
 
-For an unresolved fork design, review the default preview's final population, including inherited filters, replacements, null policy, period, and definition linkage.
+For an unresolved fork design, run `tadx pulse metric fork` with `--preview` to review the final population, including inherited filters, replacements, null policy, period, and definition linkage.
 For supplied exact changes with complete source-metric evidence, validate those changes directly and do not add an extra preview just to repeat reviewed settings.
 Check the resulting population, not just the requested changes.
 An explicitly incomplete summary needs expanded evidence; do not treat omitted or unsupported settings as reviewed.
