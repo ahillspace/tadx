@@ -51,7 +51,7 @@ type fieldsGraphQLEnvelope struct {
 		PublishedDatasources []struct {
 			LUID             string `json:"luid"`
 			Name             string `json:"name"`
-			FieldsConnection struct {
+			FieldsConnection *struct {
 				TotalCount int `json:"totalCount"`
 				PageInfo   struct {
 					HasNextPage bool   `json:"hasNextPage"`
@@ -100,6 +100,9 @@ func (c *Client) readMetadataGraphQL(ctx context.Context, luid, datasourceName s
 			datasourceName = datasource.Name
 		}
 		connection := datasource.FieldsConnection
+		if connection == nil {
+			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API omitted the field connection"), true)
+		}
 		if connection.TotalCount < 0 {
 			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API returned negative field total %d", connection.TotalCount), true)
 		}
@@ -134,6 +137,9 @@ func (c *Client) readMetadataGraphQL(ctx context.Context, luid, datasourceName s
 			fields, dependencies := classifyGraphQLFields(nodes)
 			result := normalizeSchema(luid, datasourceName, map[string]string{}, fields, "metadata_graphql")
 			result.DependencyFields = normalizeSchema(luid, datasourceName, map[string]string{}, dependencies, "metadata_graphql").Fields
+			if len(result.Fields)+len(result.DependencyFields) != total {
+				return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API returned fields without usable names"), true)
+			}
 			result.RequestID = requestID
 			return result, nil
 		}

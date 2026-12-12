@@ -315,3 +315,41 @@ func TestClientRejectsIncompleteVDSInventories(t *testing.T) {
 		})
 	}
 }
+
+func TestClientMetadataFallbackCompleteness(t *testing.T) {
+	for _, tc := range []struct {
+		name, datasource string
+		wantFields       int
+	}{
+		{"missing connection", `{"luid":"ds-1"}`, -1},
+		{"null connection", `{"luid":"ds-1","fieldsConnection":null}`, -1},
+		{"missing field name", `{"luid":"ds-1","fieldsConnection":{"totalCount":2,"nodes":[{"id":"1","name":"Sales"},{"id":"2","name":" "}]}}`, -1},
+		{"blank hidden identity", `{"luid":"ds-1","fieldsConnection":{"totalCount":1,"nodes":[{"id":"1","fullyQualifiedName":"[ ]","isHidden":true}]}}`, -1},
+		{"empty connection", `{"luid":"ds-1","fieldsConnection":{"totalCount":0,"nodes":[]}}`, 0},
+		{"qualified name only", `{"luid":"ds-1","fieldsConnection":{"totalCount":1,"nodes":[{"id":"1","fullyQualifiedName":"[Sales]"}]}}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/metadata/graphql" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"data":{"publishedDatasources":[%s]}}`, tc.datasource)
+			}))
+			defer server.Close()
+			client := fieldcatalog.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			got, err := client.Read(t.Context(), "ds-1", "Sales")
+			if tc.wantFields < 0 {
+				var protocol *tableau.ProtocolError
+				if !errors.As(err, &protocol) || got.DatasourceLUID != "" {
+					t.Fatalf("expected protocol error and no schema, got %+v, %v", got, err)
+				}
+				return
+			}
+			if err != nil || got.DatasourceLUID != "ds-1" || len(got.Fields) != tc.wantFields {
+				t.Fatalf("schema=%+v err=%v", got, err)
+			}
+		})
+	}
+}
