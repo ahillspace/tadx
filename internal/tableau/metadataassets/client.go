@@ -342,12 +342,14 @@ func validateUpdate(u Update, kind string) error {
 	}
 	return nil
 }
-func (c *Client) update(ctx context.Context, kind, id, parent string, u Update) (nodeXML, error) {
+
+func update[T any](ctx context.Context, c *Client, kind, id, parent string, u Update, parse func(nodeXML) (T, error)) (T, error) {
+	var zero T
 	if err := exact(id); err != nil {
-		return nodeXML{}, err
+		return zero, err
 	}
 	if err := validateUpdate(u, kind); err != nil {
-		return nodeXML{}, err
+		return zero, err
 	}
 	p := patchXML{XMLName: xml.Name{Local: kind}, Description: u.Description}
 	if u.ContactLUID != nil {
@@ -356,59 +358,49 @@ func (c *Client) update(ctx context.Context, kind, id, parent string, u Update) 
 	parts := []string{kind + "s", id}
 	if kind == "column" {
 		if err := exact(parent); err != nil {
-			return nodeXML{}, err
+			return zero, err
 		}
 		parts = []string{"tables", parent, "columns", id}
 	}
 	op := "catalog." + kind + ".update"
 	r, err := c.rest(ctx, http.MethodPut, parts, nil, patchEnvelope{Patch: p}, op)
 	if err != nil {
-		return nodeXML{}, err
+		return zero, err
 	}
 	n, err := one(r, op, kind)
 	if err != nil {
-		return nodeXML{}, &propertyVerificationError{cause: err}
+		return zero, &propertyVerificationError{cause: err}
 	}
 	if err = c.validateNode(n, kind, id); err != nil {
-		return nodeXML{}, &propertyVerificationError{cause: protocol(op, r, err)}
+		return zero, &propertyVerificationError{cause: protocol(op, r, err)}
 	}
 	if kind == "column" && n.attr("parentTableId") != parent {
-		return nodeXML{}, &propertyVerificationError{cause: protocol(op, r, errors.New("updated column parent identity mismatch"))}
+		return zero, &propertyVerificationError{cause: protocol(op, r, errors.New("updated column parent identity mismatch"))}
 	}
+	receipt, parseErr := parse(n)
 	if u.Description != nil && (n.ptr("description") == nil || n.attr("description") != *u.Description) {
-		return n, &propertyVerificationError{cause: protocol(op, r, errors.New("metadata update succeeded but description read-back differs"))}
+		return receipt, &propertyVerificationError{cause: protocol(op, r, errors.New("metadata update succeeded but description read-back differs"))}
 	}
 	if u.ContactLUID != nil {
 		v, ok := n.child("contact")
 		if !ok || v.attr("id") != *u.ContactLUID {
-			return n, &propertyVerificationError{cause: protocol(op, r, errors.New("metadata update succeeded but contact read-back differs"))}
+			return receipt, &propertyVerificationError{cause: protocol(op, r, errors.New("metadata update succeeded but contact read-back differs"))}
 		}
 	}
-	return n, nil
-}
-func (c *Client) UpdateDatabase(ctx context.Context, id string, u Update) (value.MetadataDatabase, error) {
-	n, e := c.update(ctx, "database", id, "", u)
-	v, parse := database(n)
-	if e != nil {
-		return v, e
+	if parseErr != nil {
+		return receipt, &propertyVerificationError{cause: protocol(op, r, parseErr)}
 	}
-	return v, parse
+	return receipt, nil
+}
+
+func (c *Client) UpdateDatabase(ctx context.Context, id string, u Update) (value.MetadataDatabase, error) {
+	return update(ctx, c, "database", id, "", u, database)
 }
 func (c *Client) UpdateTable(ctx context.Context, id string, u Update) (value.MetadataTable, error) {
-	n, e := c.update(ctx, "table", id, "", u)
-	v, parse := table(n)
-	if e != nil {
-		return v, e
-	}
-	return v, parse
+	return update(ctx, c, "table", id, "", u, table)
 }
 func (c *Client) UpdateColumn(ctx context.Context, parent, id string, u Update) (value.MetadataColumn, error) {
-	n, e := c.update(ctx, "column", id, parent, u)
-	v, parse := column(n)
-	if e != nil {
-		return v, e
-	}
-	return v, parse
+	return update(ctx, c, "column", id, parent, u, column)
 }
 
 func target(t LabelTarget, labels bool) error {

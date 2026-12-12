@@ -42,6 +42,9 @@ func TestCLIPropertyReceipt(t *testing.T) {
 		{"database", "missing contact", `<tsResponse><database id="item" name="Observed" description="After"/></tsResponse>`, []string{"description"}},
 		{"table", "different description", `<tsResponse><table id="item" name="Observed" description="Wrong"><contact id="user"/></table></tsResponse>`, []string{"contact"}},
 		{"database", "different description", `<tsResponse><database id="item" name="Observed" description="Wrong"><contact id="user"/></database></tsResponse>`, []string{"contact"}},
+		{"database", "empty tag", `<tsResponse><database id="item" name="Observed" description="After"><contact id="user"/><tags><tag label=""/></tags></database></tsResponse>`, []string{"description", "contact"}},
+		{"table", "duplicate tags", `<tsResponse><table id="item" name="Observed" description="After"><contact id="user"/><tags/><tags/></table></tsResponse>`, []string{"description", "contact"}},
+		{"column", "missing tag label", `<tsResponse><column id="item" name="Observed" parentTableId="parent" description="After"><tags><tag/></tags></column></tsResponse>`, []string{"description"}},
 	} {
 		t.Run(tc.kind+"/"+tc.name, func(t *testing.T) {
 			reads, writes := 0, 0
@@ -77,7 +80,7 @@ func TestCLIPropertyReceipt(t *testing.T) {
 			err := command.ExecuteContext(t.Context())
 			failure, ok := errors.AsType[*errs.Error](err)
 			if !ok || failure.Phase != errs.PhaseVerification || failure.TableauRequestID != "receipt-request" || failure.Retryable == nil || *failure.Retryable || reads != 2 || writes != 1 {
-				t.Fatalf("failure=%+v err=%v reads=%d writes=%d", failure, err, reads, writes)
+				t.Fatalf("failure=%#v err=%v reads=%d writes=%d", failure, err, reads, writes)
 			}
 			carrier, ok := errors.AsType[interface {
 				error
