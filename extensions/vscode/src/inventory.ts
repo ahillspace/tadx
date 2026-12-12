@@ -161,16 +161,16 @@ export class Inventory {
   }
 
   selection(key: string): ArtifactSelection | undefined {
-    this.projectArtifacts();
-    return this.projection?.selections.get(key);
+    return this.projectArtifacts().selections.get(key);
   }
 
   transferSelection(keys: readonly string[], location: 'remote'): Extract<ArtifactSelection, { location: 'remote' }>[];
   transferSelection(keys: readonly string[], location: 'local'): Extract<ArtifactSelection, { location: 'local' }>[];
   transferSelection(keys: readonly string[], location: 'local' | 'remote'): ArtifactSelection[] {
     if (keys.length < 1 || keys.length > 100 || new Set(keys).size !== keys.length) throw new Error('Select 1 to 100 unique artifacts.');
+    const projection = this.projectArtifacts();
     const selections = keys.map(key => {
-      const selected = this.selection(key);
+      const selected = projection.selections.get(key);
       if (!selected) throw new Error('The selected artifact is unavailable. Reload the inventory and select it again.');
       return selected;
     });
@@ -183,10 +183,10 @@ export class Inventory {
     return selections;
   }
 
-  private projectArtifacts(): PanelArtifact[] {
+  private projectArtifacts() {
     const previous = this.projection;
     if (previous && previous.environments === this.environments && previous.workspaces === this.workspaces
-      && sameEntries(previous.sites, this.sites) && sameEntries(previous.locals, this.locals)) return previous.artifacts;
+      && sameEntries(previous.sites, this.sites) && sameEntries(previous.locals, this.locals)) return previous;
     const artifacts: PanelArtifact[] = [];
     const selections = new Map<string, ArtifactSelection>();
     for (const environment of this.environments) {
@@ -234,7 +234,7 @@ export class Inventory {
       }
     }
     this.projection = { environments: this.environments, workspaces: this.workspaces, sites: new Map(this.sites), locals: new Map(this.locals), artifacts, selections };
-    return artifacts;
+    return this.projection;
   }
 
   private pending(key: string, selected: boolean): boolean {
@@ -243,7 +243,7 @@ export class Inventory {
   }
 
   snapshot(operationBusy = false): PanelSnapshot {
-    const artifacts = this.projectArtifacts();
+    const { artifacts } = this.projectArtifacts();
     return {
       sources: {
         sites: this.environments.map(environment => {
