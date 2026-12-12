@@ -105,23 +105,30 @@ export class TadxClient {
   private compatibility?: Promise<CLICompatibility>;
   private report?: CLICompatibility;
   private running = 0;
-  private maintenance = false;
+  private maintenance?: 'active' | 'retained';
   constructor(readonly executable: string, private readonly options: ClientOptions = {}) {
     this.runner = options.runner ?? runCommand;
   }
 
   get compatibilityReport(): CLICompatibility | undefined { return this.report; }
 
+  assertMaintenanceClear(): void {
+    if (this.maintenance === 'retained') {
+      throw new TadxError('TADX setup remains locked. Stop the installer and its children before reloading the window.', 'busy');
+    }
+    if (this.maintenance) throw new TadxError('TADX CLI setup is in progress. Wait for TADX commands and setup to finish before retrying.', 'busy');
+  }
+
   /** Excludes this client's subprocesses while an explicit installer changes its executable. */
   async withMaintenance<T>(task: () => Promise<T>): Promise<T> {
-    if (this.maintenance || this.running > 0) throw new TadxError('Wait for TADX commands in this window to finish before changing the CLI installation.', 'busy');
-    this.maintenance = true;
-    let retainExclusion = false;
+    this.assertMaintenanceClear();
+    if (this.running > 0) throw new TadxError('Wait for TADX commands in this window to finish before changing the CLI installation.', 'busy');
+    this.maintenance = 'active';
     try { return await task(); }
     catch (error) {
-      retainExclusion = error instanceof MaintenanceError && error.retainExclusion;
+      if (error instanceof MaintenanceError && error.retainExclusion) this.maintenance = 'retained';
       throw error;
-    } finally { if (!retainExclusion) this.maintenance = false; }
+    } finally { if (this.maintenance === 'active') this.maintenance = undefined; }
   }
 
   /** Starts a new compatibility generation, including recovery after replacing the executable. */
@@ -146,7 +153,7 @@ export class TadxClient {
   }
 
   private async execute(args: readonly string[], signal?: AbortSignal): Promise<OperationResult> {
-    if (this.maintenance) throw new TadxError('TADX CLI setup is in progress. Retry this command after setup finishes.', 'busy');
+    this.assertMaintenanceClear();
     requiredInput(this.executable, 'TADX executable', 'start');
     this.running++;
     let result: CommandResult;

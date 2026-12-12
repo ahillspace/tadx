@@ -450,6 +450,8 @@ export class Controller implements vscode.Disposable {
   }
   private async exclusive(task: () => Promise<void>): Promise<void> {
     if (this.choosing || this.operations.busy) throw new Error('Finish or cancel the current action before starting another.');
+    // Setup inspections and executable selection can launch processes outside the active client.
+    this.client.assertMaintenanceClear();
     this.choosing = true;
     this.update();
     try { await task(); } finally { this.choosing = false; this.update(); }

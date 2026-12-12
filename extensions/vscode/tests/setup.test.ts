@@ -309,8 +309,8 @@ test('unconfirmed setup termination keeps CLI commands and installer retries exc
   await assert.rejects(client.withMaintenance(async () => {
     throw new SetupError('The installer process tree could not be confirmed stopped.', 'unknown', true);
   }), /could not be confirmed stopped/);
-  await assert.rejects(client.withMaintenance(async () => undefined), /Wait for TADX commands/);
-  await assert.rejects(client.version(), /setup is in progress/);
+  await assert.rejects(client.withMaintenance(async () => undefined), /Stop the installer and its children before reloading/);
+  await assert.rejects(client.version(), /Stop the installer and its children before reloading/);
 });
 
 test('Unix cancellation stops a redirected stubborn descendant after its parent closes',
@@ -382,8 +382,8 @@ test('Windows termination-helper launch failure retains maintenance while the in
       abort.abort();
       await failed;
       assert.equal(processAlive(pid), true);
-      await assert.rejects(client.withMaintenance(async () => undefined), /Wait for TADX commands/);
-      await assert.rejects(client.version(), /setup is in progress/);
+      await assert.rejects(client.withMaintenance(async () => undefined), /Stop the installer and its children before reloading/);
+      await assert.rejects(client.version(), /Stop the installer and its children before reloading/);
     } finally {
       if (pid && processAlive(pid)) process.kill(pid, 'SIGKILL');
       await rm(root, { recursive: true, force: true });
