@@ -252,14 +252,16 @@ func TestLogoutRejectsSharedCredential(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, preview := range []bool{true, false} {
-				args := []string{"auth", "logout", "--environment", "broken", "--json"}
-				if preview {
-					args = append(args, "--preview")
-				}
-				code, out := resilienceRun(t, Options{ConfigPath: path, PATStore: store}, args...)
-				if code == 0 || !strings.Contains(out, "shared credential_ref") || strings.Contains(out, string(reference)) {
-					t.Errorf("preview=%v, want safe recovery for a shared reference: %s", preview, out)
+			for _, mode := range []string{"--preview", "--preview=false"} {
+				for _, args := range [][]string{
+					{"auth", "logout", "--environment", "broken", mode, "--json"},
+					{"env", "remove", "broken", mode, "--json"},
+					{"env", "update", "broken", "--site", "other", mode, "--json"},
+				} {
+					code, out := resilienceRun(t, Options{ConfigPath: path, PATStore: store}, args...)
+					if code == 0 || !strings.Contains(out, "shared credential_ref") || strings.Contains(out, "auth logout") || strings.Contains(out, string(reference)) {
+						t.Errorf("%v, want safe recovery for a shared reference: %s", args, out)
+					}
 				}
 			}
 			if _, err := (authCredentialStore{runtime: runtime}).Remove(t.Context(), target); err == nil {
@@ -267,7 +269,7 @@ func TestLogoutRejectsSharedCredential(t *testing.T) {
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(before, after) || len(store.deleted) != 0 || len(store.records) != 1 {
-				t.Error("logout changed the configuration or deleted a shared credential")
+				t.Error("blocked command changed the configuration or deleted a shared credential")
 			}
 		})
 	}

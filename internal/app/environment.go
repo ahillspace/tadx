@@ -132,10 +132,6 @@ func (s configProfileStore) Update(_ context.Context, alias string, patch profil
 			return config.Config{}, err
 		}
 		invalid, quarantined := configuration.InvalidEnvironments[alias]
-		credentialRef := environment.Auth.CredentialRef
-		if quarantined {
-			credentialRef = invalid.CredentialRef
-		}
 		changed = make([]string, 0, 6)
 		fields := make(map[string]any)
 		apply := func(field profile.StringField, name, path, current string) {
@@ -153,8 +149,10 @@ func (s configProfileStore) Update(_ context.Context, alias string, patch profil
 			fields["cache_max_concurrency"] = field.Value
 			changed = append(changed, "cache_max_concurrency")
 		}
-		if credentialRef != "" && (fields["url"] != nil || fields["site_content_url"] != nil) {
-			return config.Config{}, &storedPATProfileError{alias: alias, action: "changing its Tableau target"}
+		if fields["url"] != nil || fields["site_content_url"] != nil {
+			if err := requireNoStoredPAT(configuration, alias, "changing its Tableau target"); err != nil {
+				return config.Config{}, err
+			}
 		}
 		if len(changed) == 0 && !quarantined {
 			return config.Config{}, config.ErrNoChange
@@ -176,25 +174,16 @@ func (s configProfileStore) Update(_ context.Context, alias string, patch profil
 
 func (s configProfileStore) Remove(_ context.Context, alias string) error {
 	_, err := s.updateConfig(false, func(configuration config.Config) (config.Config, error) {
-		environment, err := configuration.EnvironmentForRepair(alias)
-		if err != nil {
-			return config.Config{}, err
-		}
-		invalid, quarantined := configuration.InvalidEnvironments[alias]
 		isDefault := configuration.DefaultEnvironment == alias
-		if isDefault && !quarantined {
+		if _, valid := configuration.Environments[alias]; isDefault && valid {
 			return config.Config{}, &errs.Error{
 				Kind:             errs.KindOperation,
 				Summary:          fmt.Sprintf("environment %q is the default and cannot be removed", alias),
 				CorrectiveAction: "Select another valid default with tadx env default <alias> before removing this environment. Add an environment first if needed.",
 			}
 		}
-		credentialRef := environment.Auth.CredentialRef
-		if quarantined {
-			credentialRef = invalid.CredentialRef
-		}
-		if credentialRef != "" {
-			return config.Config{}, &storedPATProfileError{alias: alias, action: "removing it"}
+		if err := requireNoStoredPAT(configuration, alias, "removing it"); err != nil {
+			return config.Config{}, err
 		}
 		if isDefault {
 			configuration.DefaultEnvironment = ""
@@ -205,6 +194,17 @@ func (s configProfileStore) Remove(_ context.Context, alias string) error {
 		return configuration, nil
 	})
 	return err
+}
+
+func requireNoStoredPAT(configuration config.Config, alias, action string) error {
+	environment, _, err := configuration.EnvironmentForLogout(alias)
+	if err != nil {
+		return err
+	}
+	if environment.Auth.CredentialRef != "" {
+		return &storedPATProfileError{alias: alias, action: action}
+	}
+	return nil
 }
 
 type storedPATProfileError struct{ alias, action string }
