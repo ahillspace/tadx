@@ -149,10 +149,13 @@ func PreviewWorkspaceSnapshot(ctx context.Context, root string) error {
 			return fmt.Errorf("workspace entry %q must be a real directory or regular file", entry.Name())
 		}
 		name := entry.Name()
+		parent := filepath.Dir(path)
+		if !isRealDirectory(entry) && (path == artifacts || isSnapshotDirectory(artifacts, parent, name)) {
+			return fmt.Errorf("workspace artifact snapshot entry %q must be a real directory", name)
+		}
 		if !isArtifactRecoveryEntry(name) {
 			return nil
 		}
-		parent := filepath.Dir(path)
 		if parent != artifacts && !isSnapshotDirectory(artifacts, filepath.Dir(parent), filepath.Base(parent)) {
 			return nil
 		}
