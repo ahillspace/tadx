@@ -717,7 +717,7 @@ func finishBundleTransaction(workspace string, operations directoryOperations, f
 			}
 		} else if index < touched && entry.HadTarget {
 			if _, err := operations.stat(entry.Backup); err == nil {
-				if err := operations.removeAll(entry.Target); err != nil {
+				if err := removePartialBundleTarget(entry, operations); err != nil {
 					return fmt.Errorf("remove partial artifact %q: %w", entry.Target, err)
 				}
 				if err := operations.rename(entry.Backup, entry.Target); err != nil {
@@ -727,7 +727,7 @@ func finishBundleTransaction(workspace string, operations directoryOperations, f
 				return err
 			}
 		} else if index < touched {
-			if err := operations.removeAll(entry.Target); err != nil {
+			if err := removePartialBundleTarget(entry, operations); err != nil {
 				return fmt.Errorf("remove partial new artifact %q: %w", entry.Target, err)
 			}
 		}
@@ -743,6 +743,19 @@ func finishBundleTransaction(workspace string, operations directoryOperations, f
 		}
 	}
 	return removeBundleJournal(workspace, operations)
+}
+
+func removePartialBundleTarget(entry bundleJournalEntry, operations directoryOperations) error {
+	// A save can arrive after preflight while other entries are restored.
+	if _, err := operations.stat(entry.Target); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := requireBundleOwnership(entry.Target, entry); err != nil {
+		return err
+	}
+	return operations.removeAll(entry.Target)
 }
 
 func removeCommittedBundleBackup(entry bundleJournalEntry, operations directoryOperations) error {
