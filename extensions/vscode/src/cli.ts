@@ -214,6 +214,7 @@ export class TadxClient {
     const warnings: string[] = [];
     const projects: Project[] = [];
     const artifacts: RemoteArtifact[] = [];
+    let projectError: string | undefined;
     let complete = cache.status !== 'uninitialized';
     let site: string | undefined;
     for (const [index, result] of results.entries()) {
@@ -221,7 +222,11 @@ export class TadxClient {
       if (result.status === 'rejected') {
         if (signal?.aborted) throw result.reason;
         complete = false;
-        warnings.push(`${kind}: ${result.reason instanceof Error ? result.reason.message : 'Inventory could not be read.'}`);
+        const warning = `${kind}: ${result.reason instanceof Error ? result.reason.message : 'Inventory could not be read.'}`;
+        warnings.push(warning);
+        if (kind === 'project' && !(result.reason instanceof TadxError && result.reason.details?.id === 'cache.uninitialized')) {
+          projectError = warning;
+        }
         continue;
       }
       const document = result.value;
@@ -245,7 +250,7 @@ export class TadxClient {
           ...(source ? { source } : {}) })));
       }
     }
-    return { environment, ...(site !== undefined ? { site } : {}), cache, projects, artifacts, complete, warnings: [...new Set(warnings)] };
+    return { environment, ...(site !== undefined ? { site } : {}), cache, projects, projectError, artifacts, complete, warnings: [...new Set(warnings)] };
   }
   refreshCache(environment: string, signal?: AbortSignal): Promise<OperationResult> {
     return this.run(['cache', 'refresh', '--environment', requiredInput(environment, 'environment'), '--scope', 'projects,workbooks,datasources,flows'], signal);

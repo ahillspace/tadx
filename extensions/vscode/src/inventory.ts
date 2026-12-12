@@ -22,7 +22,7 @@ export class Inventory {
   private generation = 0;
   private abort = new AbortController();
   private disposed = false;
-  private readonly loading = new Map<string, { promise: Promise<void>; controller: AbortController }>();
+  private readonly loading = new Map<string, { promise: Promise<boolean>; controller: AbortController }>();
   private readonly listeners = new Set<() => void>();
   private projection?: {
     environments: EnvironmentProfile[];
@@ -66,7 +66,7 @@ export class Inventory {
     this.sites.clear();
     this.locals.clear();
     const [environments, workspaces] = results;
-    const reads: Promise<void>[] = [];
+    const reads: Promise<boolean>[] = [];
     if (environments.status === 'rejected') {
       this.environments = [];
       this.errors.set('sites', message(environments.reason));
@@ -93,36 +93,44 @@ export class Inventory {
     this.changed();
   }
 
-  selectSite(alias: string): Promise<void> {
+  selectSite(alias: string): Promise<boolean> {
     if (!this.environments.some(item => item.alias === alias)) throw new Error('The selected environment is no longer configured. Reload the inventory.');
     this.selectedSite = alias;
     this.changed();
     return this.loadSite(alias);
   }
-  selectWorkspace(name: string): Promise<void> {
+  selectWorkspace(name: string): Promise<boolean> {
     if (!this.workspaces.some(item => item.name === name)) throw new Error('The selected workspace is no longer registered. Reload the inventory.');
     this.selectedWorkspace = name;
     this.changed();
     return this.loadWorkspace(name);
   }
-  loadSite(alias: string, reload = false): Promise<void> {
+  async reloadSite(alias: string): Promise<SiteInventory> {
+    const current = await this.loadSite(alias, true);
+    const site = this.sites.get(alias);
+    if (!current || !site) {
+      throw new Error(this.errors.get(`site:${alias}`) ?? 'The site inventory read was superseded. Try again.');
+    }
+    return site;
+  }
+  loadSite(alias: string, reload = false): Promise<boolean> {
     const key = `site:${alias}`;
-    if (!reload && this.sites.has(alias) && !this.loading.has(key)) return Promise.resolve();
+    if (!reload && this.sites.has(alias) && !this.loading.has(key)) return Promise.resolve(true);
     return this.load(key, reload, async signal => {
       const inventory = await this.client.siteInventory(alias, signal);
       return () => this.sites.set(alias, inventory);
     });
   }
-  loadWorkspace(name: string, reload = false): Promise<void> {
+  loadWorkspace(name: string, reload = false): Promise<boolean> {
     const key = `workspace:${name}`;
-    if (!reload && this.locals.has(name) && !this.loading.has(key)) return Promise.resolve();
+    if (!reload && this.locals.has(name) && !this.loading.has(key)) return Promise.resolve(true);
     return this.load(key, reload, async signal => {
       const inventory = await this.client.workspaceInventory(name, signal);
       return () => this.locals.set(name, inventory);
     }, () => this.locals.delete(name));
   }
-  private load(key: string, reload: boolean, read: (signal: AbortSignal) => Promise<() => unknown>, onFailure?: () => void): Promise<void> {
-    if (this.disposed) return Promise.resolve();
+  private load(key: string, reload: boolean, read: (signal: AbortSignal) => Promise<() => unknown>, onFailure?: () => void): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
     const existing = this.loading.get(key);
     if (existing && !reload) return existing.promise;
     existing?.controller.abort();
@@ -132,15 +140,16 @@ export class Inventory {
     // Only the latest read for this source may publish, including when an old client ignores cancellation.
     const current = (): boolean => generation === this.generation && this.loading.get(key)?.promise === pending;
     const pending = read(signal).then(commit => {
-      if (current()) {
-        commit();
-        this.errors.delete(key);
-      }
+      if (!current()) return false;
+      commit();
+      this.errors.delete(key);
+      return true;
     }, error => {
       if (current()) {
         onFailure?.();
         this.errors.set(key, message(error));
       }
+      return false;
     }).finally(() => {
       if (current()) {
         this.loading.delete(key);

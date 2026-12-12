@@ -86,6 +86,7 @@ export interface SiteInventory {
   site?: string;
   cache: CacheStatus;
   projects: Project[];
+  projectError?: string;
   artifacts: RemoteArtifact[];
   complete: boolean;
   warnings: string[];

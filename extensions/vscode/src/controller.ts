@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { TadxClient, TadxError } from './cli.js';
 import { CompatibilityError, upgradeGuide, type CLICompatibility } from './compatibility.js';
 import { Inventory, message, projectPaths, type ArtifactSelection } from './inventory.js';
-import { isArtifactKind, type DownloadBatchRequest, type UploadBatchRequest, type EnvironmentProfile, type Workspace } from './model.js';
+import { isArtifactKind, type DownloadBatchRequest, type UploadBatchRequest, type EnvironmentProfile, type SiteInventory, type Workspace } from './model.js';
 import { Operations } from './operations.js';
 import { PanelManager, type PanelAction, type PanelRequest, type PanelSnapshot } from './panels.js';
 import { tableauUrl, workspaceFile } from './paths.js';
@@ -24,7 +24,7 @@ export class Controller implements vscode.Disposable {
   private readonly setup: SetupService;
   private readonly output = vscode.window.createOutputChannel('TADX');
   private readonly resources: vscode.Disposable[] = [];
-  private readonly cacheRefreshes = new Map<string, Promise<void>>();
+  private readonly cacheRefreshes = new Map<string, Promise<SiteInventory>>();
   private readonly sites: InventoryTree;
   private readonly workspaces: InventoryTree;
   private readonly activity = new ActivityTree();
@@ -233,7 +233,7 @@ export class Controller implements vscode.Disposable {
       ? this.inventory.selectedSite ?? this.inventory.environments[0]?.alias
       : this.inventory.selectedWorkspace ?? this.inventory.workspaces[0]?.name;
     // Selection validates synchronously. A late read can populate rows but must never navigate.
-    let loading: Promise<void> | undefined;
+    let loading: Promise<boolean> | undefined;
     if (source) loading = kind === 'sites' ? this.inventory.selectSite(source) : this.inventory.selectWorkspace(source);
     this.panels.showInventory(kind, source);
     await loading;
@@ -331,14 +331,15 @@ export class Controller implements vscode.Disposable {
         step = 2;
       }
       if (step === 2 && environment) {
-        await this.inventory.loadSite(environment.alias, true);
-        let inventory = this.inventory.sites.get(environment.alias);
-        if (!inventory?.projects.length) {
+        let inventory = await this.inventory.reloadSite(environment.alias);
+        if (inventory.projectError) throw new Error(inventory.projectError);
+        if (!inventory.projects.length) {
           const action = await vscode.window.showInformationMessage('No destination projects are cached for this site.', 'Refresh Site Cache');
           if (action !== 'Refresh Site Cache') return;
-          await this.refreshCache(environment.alias);
-          inventory = this.inventory.sites.get(environment.alias);
-          if (!inventory?.projects.length) return;
+          const refreshed = await this.refreshCache(environment.alias);
+          if (refreshed?.projectError) throw new Error(refreshed.projectError);
+          if (!refreshed?.projects.length) return;
+          inventory = refreshed;
         }
         const paths = projectPaths(inventory.projects);
         const choices = inventory.projects.map(item => ({ label: paths.get(item.id) ?? item.name, description: item.id, value: { id: item.id, path: paths.get(item.id) ?? item.name } }))
@@ -364,8 +365,7 @@ export class Controller implements vscode.Disposable {
         this.panels.showOperation({ title: 'Upload preview', state: 'preview', summary: typeof status.restriction === 'string' ? status.restriction : 'Remote mutations are disabled for this site. This extension does not change saved consent.', details: JSON.stringify(preview, null, 2) });
         return;
       }
-      try { await this.withProgress('Preparing TADX upload', () => this.operations.upload(request, project!.path), () => this.operations.cancel()); }
-      finally { await this.inventory.loadSite(environment.alias, true); }
+      await this.withProgress('Preparing TADX upload', () => this.operations.upload(request, project!.path), () => this.operations.cancel());
       return;
     }
   }
@@ -407,7 +407,7 @@ export class Controller implements vscode.Disposable {
     const selected = await pick(title, choices);
     return selected === back ? undefined : selected;
   }
-  private async refreshCache(alias?: string): Promise<void> {
+  private async refreshCache(alias?: string): Promise<SiteInventory | undefined> {
     await this.ready;
     if (!alias) {
       const environment = await pick('Refresh site cache', this.environmentChoices());
@@ -420,7 +420,7 @@ export class Controller implements vscode.Disposable {
     const pending = this.cacheRefreshes.get(site);
     if (pending) return pending;
     const refresh = this.withProgress(`Refreshing ${site} inventory from Tableau`, signal => this.client.refreshCache(site, signal))
-      .then(() => this.inventory.loadSite(site, true))
+      .then(() => this.inventory.reloadSite(site))
       .finally(() => { this.cacheRefreshes.delete(site); });
     this.cacheRefreshes.set(site, refresh);
     return refresh;
