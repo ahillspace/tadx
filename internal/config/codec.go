@@ -612,40 +612,38 @@ func prepareWrite(candidate Config) (Config, []byte, error) {
 	if err != nil {
 		return Config{}, nil, errors.New("encode configuration fields")
 	}
-	appendEntries := func(field string, nodes map[string]*yaml.Node) {
-		if len(nodes) == 0 {
-			return
-		}
-		mapping := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		for _, name := range slices.Sorted(maps.Keys(nodes)) {
-			mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}, nodes[name])
-		}
-		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: field}, mapping)
+	appendField := func(parent *yaml.Node, name string, value *yaml.Node) {
+		parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}, value)
 	}
-	environments := make(map[string]*yaml.Node)
-	for _, alias := range next.EnvironmentAliases() {
-		node, err := next.environmentNode(alias)
-		if err != nil {
-			return Config{}, nil, err
+	if aliases := next.EnvironmentAliases(); len(aliases) > 0 {
+		environments := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		for _, alias := range aliases {
+			node, err := next.environmentNode(alias)
+			if err != nil {
+				return Config{}, nil, err
+			}
+			removeNodeField(node, "api_version")
+			appendField(environments, alias, node)
 		}
-		removeNodeField(node, "api_version")
-		environments[alias] = node
+		appendField(root, "environments", environments)
 	}
-	appendEntries("environments", environments)
-	workspaces := make(map[string]*yaml.Node)
-	for name, registration := range next.Workspaces {
-		node, err := valueNode(registration)
-		if err != nil {
-			return Config{}, nil, err
+	if names := next.WorkspaceNames(); len(names) > 0 {
+		workspaces := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		for _, name := range names {
+			if invalid, ok := next.InvalidWorkspaces[name]; ok {
+				appendField(workspaces, name, cloneNode(invalid.node))
+				continue
+			}
+			node, err := valueNode(next.Workspaces[name])
+			if err != nil {
+				return Config{}, nil, err
+			}
+			appendField(workspaces, name, node)
 		}
-		workspaces[name] = node
+		appendField(root, "workspaces", workspaces)
 	}
-	for name, invalid := range next.InvalidWorkspaces {
-		workspaces[name] = cloneNode(invalid.node)
-	}
-	appendEntries("workspaces", workspaces)
 	for _, name := range slices.Sorted(maps.Keys(next.unknownFields)) {
-		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}, cloneNode(next.unknownFields[name]))
+		appendField(root, name, cloneNode(next.unknownFields[name]))
 	}
 	data, err := yaml.Marshal(root)
 	if err != nil {
