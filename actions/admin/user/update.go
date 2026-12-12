@@ -2,7 +2,6 @@ package user
 
 import (
 	"context"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -94,8 +93,12 @@ type UpdateValidator interface {
 	ValidateUpdate(context.Context, UpdateRequest) error
 }
 
+func (in UpdateInput) request() UpdateRequest {
+	return UpdateRequest{in.FullName, in.Email, in.SiteRole, in.AuthSetting, in.IdentityPoolName, in.IdPConfigurationID, in.Language, in.Locale}
+}
+
 func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in UpdateInput, preview bool) (UpdateOutput, error) {
-	req := UpdateRequest{in.FullName, in.Email, in.SiteRole, in.AuthSetting, in.IdentityPoolName, in.IdPConfigurationID, in.Language, in.Locale}
+	req := in.request()
 	if in.UserLUID == "" {
 		selected, err := resolver.ResolveUser(ctx, Selector{Username: in.Username})
 		if err != nil {
@@ -111,7 +114,7 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 		return UpdateOutput{}, updateTargetChanged(in)
 	}
 	user := updateUser(record)
-	changes := userChanges(user, record.PresentFields, req)
+	changes := userChanges(record, req)
 	plan := UpdatePlan{Mode: "preview", Operation: "admin.user.update", Environment: in.Environment, Site: in.Site, Target: user, Changes: changes, NoOp: len(changes) == 0}
 	out := UpdateOutput{Plan: plan}
 	if preview {
@@ -123,7 +126,7 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 	if err != nil {
 		return UpdateOutput{}, err
 	}
-	if !reflect.DeepEqual(updateUser(current), user) || !reflect.DeepEqual(userChanges(updateUser(current), current.PresentFields, req), changes) {
+	if updateUser(current) != user || !slices.Equal(userChanges(current, req), changes) {
 		return UpdateOutput{}, updateTargetChanged(in)
 	}
 	if plan.NoOp {
@@ -203,14 +206,20 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 	return out, nil
 }
 
-func verifyUserUpdate(before, updated Record, req UpdateRequest, changes []UpdateChange) ([]UpdateFieldResult, []string, []string, []string) {
-	requested := []struct {
-		field string
-		value *string
-	}{
+type requestedField struct {
+	field string
+	value *string
+}
+
+func (req UpdateRequest) fields() []requestedField {
+	return []requestedField{
 		{"full_name", req.FullName}, {"email", req.Email}, {"site_role", req.SiteRole}, {"auth_setting", req.AuthSetting},
 		{"identity_pool_name", req.IdentityPoolName}, {"idp_configuration_id", req.IdPConfigurationID}, {"language", req.Language}, {"locale", req.Locale},
 	}
+}
+
+func verifyUserUpdate(before, updated Record, req UpdateRequest, changes []UpdateChange) ([]UpdateFieldResult, []string, []string, []string) {
+	requested := req.fields()
 	results := make([]UpdateFieldResult, 0, len(requested))
 	var confirmed, failed, unknown []string
 	for _, item := range requested {
@@ -296,23 +305,19 @@ func updateTargetChanged(in UpdateInput) error {
 func updateUsage(field, message string) error {
 	return &errs.Error{ID: "admin.user.update.usage", Kind: errs.KindUsage, Operation: "admin.user.update", Summary: message, Retryable: errs.Bool(false), CorrectiveAction: "Correct the user update input and review a new preview.", Validation: []errs.ValidationDetail{{Field: field, Code: "invalid", Message: message}}}
 }
-func userChanges(u UpdateUser, present map[string]bool, r UpdateRequest) []UpdateChange {
-	v := []UpdateChange{}
-	add := func(field, before string, after *string) {
-		attribute, _ := userField(Record{}, field)
-		if after != nil && (!userFieldMatches(field, before, *after) || (*after == "" && !present[attribute])) {
-			v = append(v, UpdateChange{field, before, *after})
+func userChanges(u Record, req UpdateRequest) []UpdateChange {
+	changes := []UpdateChange{}
+	for _, item := range req.fields() {
+		if item.value == nil {
+			continue
+		}
+		attribute, before := userField(u, item.field)
+		after := *item.value
+		if !userFieldMatches(item.field, before, after) || (after == "" && !u.PresentFields[attribute]) {
+			changes = append(changes, UpdateChange{item.field, before, after})
 		}
 	}
-	add("full_name", u.FullName, r.FullName)
-	add("email", u.Email, r.Email)
-	add("site_role", u.SiteRole, r.SiteRole)
-	add("auth_setting", u.AuthSetting, r.AuthSetting)
-	add("identity_pool_name", u.IdentityPoolName, r.IdentityPoolName)
-	add("idp_configuration_id", u.IdPConfigurationID, r.IdPConfigurationID)
-	add("language", u.Language, r.Language)
-	add("locale", u.Locale, r.Locale)
-	return v
+	return changes
 }
 
 // ValidateInput checks local options without requiring a resolved site or remote session.
@@ -326,8 +331,7 @@ func ValidateUpdateInput(in UpdateInput) error {
 	if in.AuthSetting != nil && !validAuthSetting(*in.AuthSetting) {
 		return updateUsage("auth_setting", authSettingGuidance)
 	}
-	req := UpdateRequest{in.FullName, in.Email, in.SiteRole, in.AuthSetting, in.IdentityPoolName, in.IdPConfigurationID, in.Language, in.Locale}
-	if reflect.DeepEqual(req, UpdateRequest{}) {
+	if in.request() == (UpdateRequest{}) {
 		return updateUsage("fields", "admin user update requires at least one explicit field")
 	}
 	return nil
