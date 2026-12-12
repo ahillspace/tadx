@@ -99,7 +99,33 @@ func (r *recordingBindingResolver) ReadDatasource(ctx context.Context, luid stri
 	return r.publishResolver.ReadDatasource(ctx, luid)
 }
 
-func TestPublishReadsEachDatasourceTargetOncePerPlan(t *testing.T) {
+func TestPublishStopsWhenDatasourceChangesDuringPreparation(t *testing.T) {
+	for _, change := range []string{"deleted and URL reused", "URL changed"} {
+		t.Run(change, func(t *testing.T) {
+			resolver := publishBindingResolver()
+			resolver.site = slices.Clone(resolver.site)
+			publisher := &publishPublisher{onPrepare: func() {
+				if change == "URL changed" {
+					resolver.datasources["ds-name"] = value.Datasource{LUID: "ds-name", ContentURL: "Renamed"}
+					return
+				}
+				delete(resolver.datasources, "ds-name")
+				resolver.site[0].LUID = "replacement"
+			}}
+			input := publishBindingInput(workbookops.DatasourceBinding{Source: "SalesMargin", TargetLUID: "ds-name"})
+			_, err := publishBindingAction(publisher, resolver).Execute(t.Context(), input, false)
+			if publisher.calls != 0 || publisher.closes != 1 {
+				t.Fatalf("commits = %d, closes = %d", publisher.calls, publisher.closes)
+			}
+			var failure *errs.Error
+			if !errors.As(err, &failure) || failure.Resource != "ds-name" || failure.Outcome != errs.OutcomeNotAttempted {
+				t.Fatalf("error = %#v", err)
+			}
+		})
+	}
+}
+
+func TestPublishReadsEachDatasourceTargetOncePerPhase(t *testing.T) {
 	resolver := &recordingBindingResolver{publishResolver: publishBindingResolver()}
 	publisher := &publishPublisher{result: workbookops.PublishResult{Status: "succeeded", WorkbookLUID: "wb-new", WorkbookName: "Finance", ProjectLUID: "project-1"}}
 	action := publishBindingAction(publisher, resolver)
@@ -114,7 +140,11 @@ func TestPublishReadsEachDatasourceTargetOncePerPlan(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(resolver.reads, []string{"ds-orders", "ds-name"}) {
+		wantReads := []string{"ds-orders", "ds-name"}
+		if !preview {
+			wantReads = append(wantReads, "ds-orders", "ds-name")
+		}
+		if !slices.Equal(resolver.reads, wantReads) {
 			t.Fatalf("preview=%t target reads = %v", preview, resolver.reads)
 		}
 		ordersURL := resolver.datasources["ds-orders"].ContentURL
