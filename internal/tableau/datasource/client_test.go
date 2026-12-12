@@ -51,6 +51,19 @@ func TestClientUpdatesOnlyExplicitDatasourceFields(t *testing.T) {
 	}
 }
 
+func TestClientRejectsBlankDatasourceNameAfterMove(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<tsResponse><datasource id="ds-1" name="   "><project id="project-2" name="New"/><owner id="owner-1"/></datasource></tsResponse>`)
+	}))
+	defer server.Close()
+	client := tableaudatasource.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+	project := "project-2"
+	result, err := client.Update(t.Context(), tableaudatasource.UpdateRequest{LUID: "ds-1", ProjectLUID: &project})
+	if err == nil || result.Status != "unknown" || result.DatasourceLUID != "ds-1" {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
 func TestClientRejectsIncompleteDatasourceUpdatesBeforeSending(t *testing.T) {
 	var requests int
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
@@ -234,6 +247,7 @@ func TestClientRejectsInvalidDatasourceListResponse(t *testing.T) {
 		{name: "duplicate pagination", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="0"/><pagination pageNumber="1" pageSize="2" totalAvailable="0"/><datasources/></tsResponse>`, want: "pagination elements"},
 		{name: "missing container", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="0"/></tsResponse>`, want: "datasources elements"},
 		{name: "wrong page", body: `<tsResponse><pagination pageNumber="2" pageSize="2" totalAvailable="1"/><datasources/></tsResponse>`, want: "page number"},
+		{name: "blank name", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="1"/><datasources><datasource id="ds-1" name="   "><project id="p-1" name="Shared"/></datasource></datasources></tsResponse>`, want: "incomplete authoritative identity"},
 		{name: "incomplete identity", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="1"/><datasources><datasource name="Sales"><project id="p-1" name="Shared"/></datasource></datasources></tsResponse>`, want: "incomplete authoritative identity"},
 		{name: "missing project name", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="1"/><datasources><datasource id="ds-1" name="Sales"><project id="p-1"/></datasource></datasources></tsResponse>`, want: "incomplete authoritative identity"},
 		{name: "conflicting duplicate", body: `<tsResponse><pagination pageNumber="1" pageSize="2" totalAvailable="2"/><datasources><datasource id="ds-1" name="Sales"><project id="p-1" name="One"/></datasource><datasource id="ds-1" name="Changed"><project id="p-1" name="One"/></datasource></datasources></tsResponse>`, want: `conflicting records for LUID "ds-1"`},
@@ -307,6 +321,7 @@ func TestClientRejectsInvalidDatasourceIdentityResponse(t *testing.T) {
 		{name: "malformed XML", body: `<tsResponse><datasource`, want: "decode datasource response"},
 		{name: "missing LUID", body: `<tsResponse><datasource name="Sales"><project id="project-1" name="Analytics"/></datasource></tsResponse>`, want: `returned LUID "", expected "ds-1"`},
 		{name: "different LUID", body: `<tsResponse><datasource id="ds-2" name="Sales"><project id="project-1" name="Analytics"/></datasource></tsResponse>`, want: `returned LUID "ds-2", expected "ds-1"`},
+		{name: "blank name", body: `<tsResponse><datasource id="ds-1" name="   "><project id="project-1" name="Analytics"/></datasource></tsResponse>`, want: "omitted name"},
 		{name: "missing name", body: `<tsResponse><datasource id="ds-1"><project id="project-1" name="Analytics"/></datasource></tsResponse>`, want: "omitted name"},
 		{name: "missing project LUID", body: `<tsResponse><datasource id="ds-1" name="Sales"><project name="Analytics"/></datasource></tsResponse>`, want: "omitted project LUID"},
 		{name: "missing project name", body: `<tsResponse><datasource id="ds-1" name="Sales"><project id="project-1"/></datasource></tsResponse>`, want: "omitted project name"},

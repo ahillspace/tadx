@@ -59,10 +59,9 @@ func ValidateInspectInput(input InspectInput) error {
 
 func inspectNormalizeInput(input InspectInput) (InspectInput, error) {
 	input.Selector.LUID = identity.LUID(strings.TrimSpace(string(input.Selector.LUID)))
-	input.Selector.Name = strings.TrimSpace(input.Selector.Name)
 	input.Selector.ProjectPath = strings.TrimSpace(input.Selector.ProjectPath)
 	input.Selector.ProjectLUID = identity.LUID(strings.TrimSpace(string(input.Selector.ProjectLUID)))
-	if input.Selector.LUID == "" && (input.Selector.Name == "" || (input.Selector.ProjectPath == "" && input.Selector.ProjectLUID == "")) {
+	if input.Selector.LUID == "" && (strings.TrimSpace(input.Selector.Name) == "" || (input.Selector.ProjectPath == "" && input.Selector.ProjectLUID == "")) {
 		message := "datasource selection requires a LUID or exact name and project path or project LUID"
 		return input, &errs.Error{ID: "datasource.inspect.usage", Kind: errs.KindUsage, Operation: "datasource.inspect", Summary: "Datasource selection requires a LUID or exact name and project path or project LUID.", Retryable: new(false), CorrectiveAction: "Provide a LUID or an exact name with --project or --project-id.", Validation: []errs.ValidationDetail{{Field: "selector", Code: "required", Message: message}}}
 	}

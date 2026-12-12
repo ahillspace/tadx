@@ -437,11 +437,11 @@ func (a *Adapter) FindDatasources(ctx context.Context, name, projectLUID string)
 	if a == nil || a.client == nil {
 		return nil, errors.New("datasource resource adapter is not configured")
 	}
-	name, projectLUID = strings.TrimSpace(name), strings.TrimSpace(projectLUID)
-	nameKey := identity.CollisionNameKey(name)
-	if name == "" || projectLUID == "" {
+	projectLUID = strings.TrimSpace(projectLUID)
+	if strings.TrimSpace(name) == "" || projectLUID == "" {
 		return nil, errors.New("datasource collision lookup requires name and project LUID")
 	}
+	nameKey := identity.CollisionNameKey(name)
 	const pageSize = 1000
 	seen := map[string]tableaudatasource.Datasource{}
 	result := []Datasource{}

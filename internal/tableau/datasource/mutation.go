@@ -182,7 +182,7 @@ func (c *Client) Update(ctx context.Context, input UpdateRequest) (MutationResul
 		return MutationResult{Status: "unknown", DatasourceLUID: input.LUID, TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("datasource.update", response, fmt.Errorf("decode datasource update response: %w", err), false)
 	}
 	datasource := normalizeDatasource(envelope.Datasource)
-	if datasource.LUID != input.LUID || datasource.Name == "" || datasource.ProjectLUID == "" || datasource.OwnerLUID == "" {
+	if datasource.LUID != input.LUID || strings.TrimSpace(datasource.Name) == "" || datasource.ProjectLUID == "" || datasource.OwnerLUID == "" {
 		return MutationResult{Status: "unknown", DatasourceLUID: input.LUID, TableauRequestID: response.TableauRequestID}, tableau.NewProtocolError("datasource.update", response, errors.New("datasource update response omitted or changed authoritative identity"), false)
 	}
 	if (input.Name != nil && datasource.Name != *input.Name) || (input.ProjectLUID != nil && datasource.ProjectLUID != *input.ProjectLUID) || (input.OwnerLUID != nil && datasource.OwnerLUID != *input.OwnerLUID) {
