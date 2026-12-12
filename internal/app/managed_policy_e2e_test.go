@@ -304,3 +304,16 @@ func TestManagedPolicyDiscoveryRetainsDeniedAvailability(t *testing.T) {
 		t.Fatalf("action overwrote policy denial: %s", &out)
 	}
 }
+
+func TestPolicyInstallHelperSkipsOrdinaryCommandsWithoutAllocating(t *testing.T) {
+	for _, args := range [][]string{nil, {"--help"}, {"version"}, {"policy", "install"}} {
+		allocs := testing.AllocsPerRun(100, func() {
+			if handled, code := RunPolicyInstallHelper(args); handled || code != 0 {
+				t.Fatalf("args %q: handled=%t code=%d", args, handled, code)
+			}
+		})
+		if allocs != 0 {
+			t.Errorf("args %q: helper dispatch allocated %v times", args, allocs)
+		}
+	}
+}

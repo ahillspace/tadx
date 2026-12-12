@@ -252,7 +252,7 @@ func TestPrivilegedUnixNoTerminalOrPrivilege(t *testing.T) {
 		if err == nil || out.Phase != "elevation" || !strings.Contains(err.Error(), "sudo tadx policy install") {
 			t.Fatalf("nonterminal result=%+v error=%v", out, err)
 		}
-		if handled, code := RunInstallHelper([]string{installHelperArgument, "/never-write", "superuser"}, testCatalog()); !handled || code == 0 {
+		if handled, code := RunInstallHelper([]string{installHelperArgument, "/never-write", "superuser"}, testCatalog); !handled || code == 0 {
 			t.Fatal("unprivileged helper accepted")
 		}
 		return
