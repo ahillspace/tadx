@@ -53,9 +53,18 @@ func Fork(ctx context.Context, reader ForkReader, creator ForkCreator, reconcile
 		if created.MetricLUID != "" {
 			output.Result = &ForkResult{Status: forkStatus(created.Created), MetricLUID: created.MetricLUID, MetricName: created.MetricName, Created: created.Created, RequestID: created.RequestID}
 		}
-		output.Help = forkExecutionRecoveryHelp(input, created.MetricLUID)
-		retryable, corrective := errs.CompleteRetryAdvice(err, commandhint.Environment(input.Environment, "pulse", "metric", "list", "--definition-id", plan.DefinitionLUID, "--all")+"; reconcile the remote outcome before retrying.")
-		return output, &errs.Error{ID: "pulse.metric.fork.failed", Kind: errs.KindOperation, Operation: "pulse.metric.fork", Resource: input.MetricLUID, Environment: input.Environment, Site: input.Site, Summary: "Pulse metric fork failed.", Cause: err, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(err), Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "pulse.metric.fork.failed", Kind: errs.KindOperation, Operation: "pulse.metric.fork",
+			Resource: input.MetricLUID, Environment: input.Environment, Site: input.Site,
+			Summary: "Pulse metric fork failed.", Cause: err,
+		}, "")
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.CorrectiveAction = commandhint.Environment(input.Environment, "pulse", "metric", "list", "--definition-id", plan.DefinitionLUID, "--all")
+		}
+		if created.MetricLUID != "" || failure.Outcome == errs.OutcomeUnknown {
+			output.Help = forkExecutionRecoveryHelp(input, created.MetricLUID)
+		}
+		return output, failure
 	}
 	if created.MetricLUID == "" {
 		output.Help = forkExecutionRecoveryHelp(input, "")
