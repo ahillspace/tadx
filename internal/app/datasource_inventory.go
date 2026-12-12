@@ -13,25 +13,7 @@ import (
 	tableaudatasource "github.com/ahillspace/tadx/internal/tableau/datasource"
 )
 
-type datasourceDiscovery struct {
-	projects *resourceproject.DiscoveryPaths
-}
-
-func (c *remoteContentCommands) ListDatasources(ctx context.Context, input datasourceops.ListInput) (datasourceops.ListOutput, error) {
-	if input.Cursor != "" {
-		_, environment, err := c.runtime.environment(input.Environment, false)
-		if err != nil {
-			return datasourceops.ListOutput{}, err
-		}
-		input.Environment, input.Site = environment.Alias, environment.SiteContentURL
-	}
-	if err := datasourceops.ValidateListInput(input); err != nil {
-		return datasourceops.ListOutput{}, err
-	}
-	return c.listDatasources(ctx, input, &datasourceDiscovery{})
-}
-
-func (c *remoteContentCommands) listDatasources(ctx context.Context, input datasourceops.ListInput, discovery *datasourceDiscovery) (result datasourceops.ListOutput, resultErr error) {
+func (c *remoteContentCommands) ListDatasources(ctx context.Context, input datasourceops.ListInput) (result datasourceops.ListOutput, resultErr error) {
 	if input.Cursor != "" {
 		_, environment, err := c.runtime.environment(input.Environment, false)
 		if err != nil {
@@ -80,10 +62,7 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 			}
 			return datasourceops.ListOutput{}, err
 		}
-		if discovery.projects == nil {
-			discovery.projects = resourceproject.NewDiscoveryPaths(connection.projects)
-		}
-		output, err := datasourceops.List(ctx, datasourceListReader{snapshot: &snapshot, projects: discovery.projects}, input)
+		output, err := datasourceops.List(ctx, datasourceListReader{snapshot: &snapshot, projects: connection.projects}, input)
 		if err != nil {
 			return output, err
 		}
@@ -128,10 +107,7 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 		}
 		return output, nil
 	}
-	if discovery.projects == nil {
-		discovery.projects = resourceproject.NewDiscoveryPaths(connection.projects)
-	}
-	output, err := datasourceops.List(ctx, datasourceListReader{adapter: connection.datasources, projects: discovery.projects}, input)
+	output, err := datasourceops.List(ctx, datasourceListReader{adapter: connection.datasources, projects: connection.projects}, input)
 	if err != nil {
 		return output, err
 	}
@@ -185,9 +161,7 @@ func (c *remoteContentCommands) InspectDatasource(ctx context.Context, input dat
 type datasourceListReader struct {
 	adapter  *resourcedatasource.Adapter
 	snapshot *resourcedatasource.Page
-	projects interface {
-		ResolveProjectPaths(context.Context, []string) (map[string]string, error)
-	}
+	projects *resourceproject.Adapter
 }
 
 func (r datasourceListReader) ListDatasources(ctx context.Context, input datasourceops.ListPageRequest) (datasourceops.ListPage, error) {
