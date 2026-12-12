@@ -178,3 +178,45 @@ func TestLocallyEditedOwnedPackageRefreshesWithoutForce(t *testing.T) {
 		t.Fatalf("forced replacement omitted backup: %#v %v", result, err)
 	}
 }
+
+func TestCodexRejectsDamagedPortableReceipt(t *testing.T) {
+	for _, data := range []string{"null", "{}", `{"version":1}`, `{"version":1,"packages":null}`, `{"packages":{}}`} {
+		for _, operation := range []string{"install", "uninstall"} {
+			t.Run(operation+"/"+data, func(t *testing.T) {
+				home := t.TempDir()
+				in := Installer{Home: func() (string, error) { return home, nil }}
+				if _, err := in.Install(t.Context(), "generic", false, false); err != nil {
+					t.Fatal(err)
+				}
+				location := filepath.Join(home, ".agents", ".tadx-skill-receipt.json")
+				if err := os.WriteFile(location, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if result, err := runOperation(in, operation, false, false); err == nil {
+					t.Errorf("accepted damaged receipt: %#v", result)
+				}
+				for _, name := range []string{"tadx", "tadx-pulse"} {
+					if _, err := os.Stat(filepath.Join(home, ".agents", "skills", name, "SKILL.md")); err != nil {
+						t.Errorf("portable %s removed: %v", name, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestEmptyPortableReceiptAllowsLegacyRemoval(t *testing.T) {
+	home := t.TempDir()
+	in := Installer{Home: func() (string, error) { return home, nil }}
+	writeTestBundle(t, home, legacyCodexBase, "tadx")
+	location := filepath.Join(home, ".agents", ".tadx-skill-receipt.json")
+	if err := os.WriteFile(location, []byte(`{"version":1,"packages":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Uninstall(t.Context(), "codex", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "tadx")); !os.IsNotExist(err) {
+		t.Fatalf("legacy package removal: %v", err)
+	}
+}
