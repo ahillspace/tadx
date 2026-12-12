@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -268,17 +269,9 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 		if rows == nil {
 			return originalRun(cmd, args)
 		}
-		resultSelectors := make([]string, len(rows))
 		indices := make([]string, len(rows))
 		for i := range rows {
 			indices[i] = strconv.Itoa(i + 1)
-			resultSelectors[i] = rows[i].selector
-			if resultSelectors[i] == "" {
-				// A selector-less row is only possible for an action whose batch
-				// contract is positional or otherwise has no target flag. Keep the
-				// bounded result self-identifying without exposing unrelated args.
-				resultSelectors[i] = indices[i]
-			}
 		}
 		batchCtx := cmd.Context()
 		var operation *progress.Operation
@@ -310,8 +303,9 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 			return row.capture.value, err
 		})
 		for i := range out.Items {
-			if i < len(resultSelectors) {
-				out.Items[i].Selector = resultSelectors[i]
+			if i < len(rows) {
+				// Identify selector-less rows by index without exposing unrelated args.
+				out.Items[i].Selector = cmp.Or(rows[i].selector, indices[i])
 			}
 		}
 		if renderErr := renderer.Render(out); renderErr != nil {
