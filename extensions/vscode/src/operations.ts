@@ -35,6 +35,7 @@ export class Operations {
   readonly entries: ActivityEntry[] = [];
   busy = false;
   private controller?: AbortController;
+  private readonly lifetime = new AbortController();
   private checking = new Set<string>();
 
   constructor(private readonly client: Client, private readonly ui: OperationUI) {}
@@ -194,22 +195,24 @@ export class Operations {
     }
   }
 
-  async inspect(key: string, signal?: AbortSignal): Promise<ActivityEntry['state'] | undefined> {
+  async inspect(key: string, progress?: AbortSignal): Promise<ActivityEntry['state'] | undefined> {
     const entry = this.entries.find(item => item.key === key);
     if (!entry?.operationId || this.checking.has(entry.key)) return;
+    const signal = progress ? AbortSignal.any([this.lifetime.signal, progress]) : this.lifetime.signal;
+    if (signal.aborted) return;
     this.checking.add(entry.key);
     let result: OperationResult;
     try {
       result = await this.client.inspectOperation(entry.operationId, signal);
     } catch (error) {
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
       // An inspection failure cannot erase the accepted operation identity or its last confirmed result.
       entry.summary = `Status check failed: ${error instanceof Error ? error.message : 'Unknown error'}\nLast known state: ${entry.state}.`;
       this.display(entry);
       this.notify();
       throw error;
     } finally { this.checking.delete(entry.key); }
-    if (signal?.aborted) return;
+    if (signal.aborted) return;
     entry.result = result;
     entry.state = operationState(result);
     entry.summary = [entry.context, `Operation ID: ${entry.operationId}`, `Status: ${entry.state}`].filter(Boolean).join('\n');
@@ -233,7 +236,7 @@ export class Operations {
       .map(({ operationId, title, startedAt }) => ({ operationId, title, startedAt }));
   }
   cancel(): void { this.controller?.abort(); }
-  dispose(): void { this.cancel(); }
+  dispose(): void { this.lifetime.abort(); this.cancel(); }
   display(entry: ActivityEntry): void {
     this.ui.display({ title: entry.title, state: entry.state, summary: entry.summary,
       items: entry.result ? operationItems(entry.result) : undefined,

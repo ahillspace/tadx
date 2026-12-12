@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { TadxClient, TadxError } from '../src/cli.js';
 import { Operations } from '../src/operations.js';
@@ -89,4 +90,39 @@ test('Check Operation refreshes only for its own completed inspection and releas
   assert.equal(entry.state, 'partial');
   assert.equal(refreshes, 3);
   assert.deepEqual(host.state.get('operations'), receipts);
+});
+
+test('disposing the controller cancels independent checks and ignores late success and failure', async () => {
+  const receipts = ['op-1', 'op-2'].map(operationId => ({ operationId, title: 'Download', startedAt: '2026-01-01' }));
+  const signals: AbortSignal[] = [];
+  let finish!: () => void;
+  const delayed = new Promise<void>(resolve => { finish = resolve; });
+  const host = controllerHost({
+    state: new Map([['operations', receipts]]),
+    client: {
+      inspectOperation: async (operationId, signal) => {
+        assert.ok(signal);
+        signals.push(signal);
+        await delayed;
+        if (operationId === 'op-2') throw new Error('Late failure');
+        return { operation_id: operationId, status: 'succeeded' };
+      },
+    },
+  });
+  await host.controller.ready;
+  let refreshes = 0;
+  host.controller.inventory.refresh = async () => { refreshes++; };
+  const entries = structuredClone(host.controller.operations.entries);
+  const pending = entries.map(entry => host.command('inspectOperation', entry.key));
+  await setImmediate();
+  assert.deepEqual(signals.map(signal => signal.aborted), [false, false]);
+  host.controller.dispose();
+  finish();
+  await Promise.all(pending);
+  assert.deepEqual(signals.map(signal => signal.aborted), [true, true]);
+  assert.deepEqual(host.controller.operations.entries, entries);
+  assert.deepEqual(host.state.get('operations'), receipts);
+  assert.equal(host.operationPanel.displayed, undefined);
+  assert.deepEqual(host.errors, []);
+  assert.equal(refreshes, 0);
 });
