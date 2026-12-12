@@ -83,11 +83,7 @@ func (r Runtime) Install(ctx context.Context, release action.Release, targets []
 	if err != nil {
 		return err
 	}
-	expected := "tadx"
-	if runtime.GOOS == "windows" {
-		expected += ".exe"
-	}
-	if !strings.EqualFold(filepath.Base(executable), expected) {
+	if !installerExecutableName(runtime.GOOS, filepath.Base(executable)) {
 		return errors.New("run tadx update from the installed tadx executable")
 	}
 	program, err := installerProgram()
@@ -95,6 +91,14 @@ func (r Runtime) Install(ctx context.Context, release action.Release, targets []
 		return err
 	}
 	return install(ctx, runtime.GOOS, program, filepath.Dir(executable), release, targets, r.runner())
+}
+
+func installerExecutableName(platform, name string) bool {
+	if platform == "windows" {
+		return strings.EqualFold(name, "tadx.exe")
+	}
+	// The Unix installer always replaces the literal path <install-dir>/tadx.
+	return name == "tadx"
 }
 
 type runner func(context.Context, time.Duration, string, ...string) ([]byte, error)

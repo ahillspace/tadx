@@ -32,6 +32,23 @@ func TestInstallationTargetAcceptsArbitraryExecutableBasename(t *testing.T) {
 	}
 }
 
+func TestInstallerExecutableName(t *testing.T) {
+	for _, tc := range []struct {
+		platform, name string
+		want           bool
+	}{
+		{"linux", "tadx", true},
+		{"linux", "TADX", false},
+		{"darwin", "Tadx", false},
+		{"windows", "TADX.EXE", true},
+		{"windows", "tadx", false},
+	} {
+		if got := installerExecutableName(tc.platform, tc.name); got != tc.want {
+			t.Errorf("%s installer accepts %q = %t, want %t", tc.platform, tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestUpdaterCancellationStopsDescendants(t *testing.T) {
 	for _, startupDelay := range []time.Duration{0, 4 * time.Second} {
 		t.Run(startupDelay.String(), func(t *testing.T) {
