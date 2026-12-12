@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -27,7 +26,7 @@ func Inspect(ctx context.Context, reader InspectReader, input InspectInput) (Ins
 			return InspectOutput{}, err
 		}
 		var response interface{ HTTPStatus() int }
-		if !input.Cache && errors.As(err, &response) && response.HTTPStatus() == http.StatusNotFound {
+		if !input.Cache && errors.As(err, &response) && response.HTTPStatus() == 404 {
 			return InspectOutput{}, &errs.Error{
 				ID: "pulse.definition.inspect.not_found", Kind: errs.KindOperation, Operation: "pulse.definition.inspect",
 				Resource: input.LUID, Environment: input.Environment, Site: input.Site,
