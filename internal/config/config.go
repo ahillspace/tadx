@@ -672,7 +672,8 @@ func updateTransaction(path string, createIfMissing bool, mutate func(Config) (C
 		if !existed {
 			return os.Remove(path)
 		}
-		return Save(path, current)
+		// Re-encoding the loaded model would commit migrations and expand YAML aliases.
+		return saveBytes(path, original)
 	}
 	next, rollback, postSave, err := mutate(cloneConfig(current))
 	if err != nil {
