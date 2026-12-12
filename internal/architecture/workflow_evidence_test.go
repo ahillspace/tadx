@@ -187,7 +187,7 @@ func TestWorkflowEvidence(t *testing.T) {
 
 	allGoFiles, packageFiles, packagePaths := packageIndexes(t, root)
 	selection, trace, summary, selectionRules, limitations := workbookPullSelection(t, root, allGoFiles)
-	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packagePaths)
+	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packageFiles)
 	compiledTargets, diagnostics := compiledTargetIndex(t, root)
 
 	files := collectWorkflowFileEvidence(t, root, selection, packageFiles, packagePaths, packageConsumers, compiledTargets)
@@ -463,7 +463,7 @@ func writeWorkflowCatalogEvidence(t *testing.T, root string) {
 	t.Helper()
 	definitions := capability.All()
 	allGoFiles, packageFiles, packagePaths := packageIndexes(t, root)
-	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packagePaths)
+	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packageFiles)
 	compiledTargets, diagnostics := compiledTargetIndex(t, root)
 	selection := newWorkflowSelection()
 	workflowPaths := make(map[string]map[string]struct{}, len(definitions))
@@ -744,26 +744,22 @@ func packageIndexes(t *testing.T, root string) ([]string, map[string][]string, m
 	return files, packageFiles, packagePaths
 }
 
-func importIndexes(t *testing.T, root string, files []string, packagePaths map[string]string) (map[string][]string, []workflowPackageImport) {
+func importIndexes(t *testing.T, root string, files []string, packageFiles map[string][]string) (map[string][]string, []workflowPackageImport) {
 	t.Helper()
 	consumers := make(map[string][]string)
 	var edges []workflowPackageImport
 	seenEdges := make(map[string]struct{})
 	for _, path := range files {
 		absolute := filepath.Join(root, filepath.FromSlash(path))
-		imports, _ := fileImports(t, absolute)
-		for _, imported := range imports {
-			if !strings.HasPrefix(imported, workflowEvidenceModule) {
-				continue
-			}
+		_, localImports := fileImports(t, absolute)
+		for _, imported := range localImports {
 			consumers[imported] = append(consumers[imported], path)
 			key := path + "\x00" + imported
 			if _, exists := seenEdges[key]; exists {
 				continue
 			}
 			seenEdges[key] = struct{}{}
-			resolved := append([]string(nil), packagePathsForImport(imported, packagePaths)...)
-			edges = append(edges, workflowPackageImport{FromFile: path, Imported: imported, ResolvedFiles: resolved, Evidence: "parsed import declaration"})
+			edges = append(edges, workflowPackageImport{FromFile: path, Imported: imported, ResolvedFiles: packageFiles[imported], Evidence: "parsed import declaration"})
 		}
 	}
 	for packagePath := range consumers {
@@ -776,17 +772,6 @@ func importIndexes(t *testing.T, root string, files []string, packagePaths map[s
 		return edges[i].Imported < edges[j].Imported
 	})
 	return consumers, edges
-}
-
-func packagePathsForImport(imported string, packagePaths map[string]string) []string {
-	var result []string
-	for path, packagePath := range packagePaths {
-		if packagePath == imported {
-			result = append(result, path)
-		}
-	}
-	sort.Strings(result)
-	return result
 }
 
 func compiledTargetIndex(t *testing.T, root string) (map[string][]string, []string) {
@@ -854,8 +839,6 @@ func fileImports(t *testing.T, path string) ([]string, []string) {
 			local = append(local, value)
 		}
 	}
-	sort.Strings(imports)
-	sort.Strings(local)
 	return uniqueSorted(imports), uniqueSorted(local)
 }
 
