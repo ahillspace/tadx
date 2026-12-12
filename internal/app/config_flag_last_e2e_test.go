@@ -75,3 +75,25 @@ func TestConfigFlagWithoutUserConfigDirectory(t *testing.T) {
 		t.Fatalf("positional --config bypassed default resolution: code=%d %s", code, out.String())
 	}
 }
+
+func TestConfigFlagPreservesUnrelatedLastResultOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "last-result.json")
+	const original = `{"recorded_at":"2025-04-10T00:00:00Z","operation":"import","notes":"work in progress"}`
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, warnings strings.Builder
+	args := []string{"--config", filepath.Join(dir, "config.yaml"), "capability", "get", "not-a-capability", "--json"}
+	code := app.Run(t.Context(), args, &out, app.Options{Stderr: &warnings})
+	if code == 0 || !strings.Contains(out.String(), "not-a-capability") {
+		t.Fatalf("lost command failure: code=%d output=%s", code, out.String())
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != original {
+		t.Fatalf("unrelated file changed: %q, %v", got, err)
+	}
+	if !strings.Contains(warnings.String(), "last_result_save_failed") {
+		t.Fatalf("missing save warning: %s", warnings.String())
+	}
+}

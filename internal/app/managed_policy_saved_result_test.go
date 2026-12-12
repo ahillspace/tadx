@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -165,8 +166,23 @@ func TestLastDistinguishesDeniedFromUnavailableResults(t *testing.T) {
 	if err := store.Save(t.Context(), record); err != nil {
 		t.Fatal(err)
 	}
+	incomplete, err := os.ReadFile(store.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	check("last.unavailable", "")
 	record.RecordedAt = time.Now()
+	if err := store.Save(t.Context(), record); err == nil {
+		t.Fatal("save replaced an incomplete result")
+	}
+	if got, err := os.ReadFile(store.Path); err != nil || !bytes.Equal(got, incomplete) {
+		t.Fatalf("incomplete result changed: %v", err)
+	}
+	check("last.unavailable", "")
+
+	validRoot := t.TempDir()
+	options.ConfigPath = filepath.Join(validRoot, "config.yaml")
+	store.Path = filepath.Join(validRoot, "last-result.json")
 	if err := store.Save(t.Context(), record); err != nil {
 		t.Fatal(err)
 	}

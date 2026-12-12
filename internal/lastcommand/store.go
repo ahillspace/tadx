@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"github.com/ahillspace/tadx/internal/fsreplace"
 	"github.com/ahillspace/tadx/internal/lock"
 	"github.com/ahillspace/tadx/internal/value"
@@ -71,10 +70,13 @@ func (s Store) Save(ctx context.Context, out value.SavedExecution) error {
 		return err
 	}
 	defer h.Release()
-	if info, err := os.Lstat(s.Path); err == nil && !info.Mode().IsRegular() {
-		return fmt.Errorf("saved result target is not a regular file")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+	// A project-local configuration can share its directory with unrelated files.
+	previous, err := s.Read(ctx)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if err == nil && len(previous.Result) == 0 && previous.Unavailable == "" {
+		return errors.New("saved result has no output or unavailability reason")
 	}
 	f, err := os.CreateTemp(dir, ".last-*")
 	if err != nil {
