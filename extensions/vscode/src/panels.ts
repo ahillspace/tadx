@@ -154,6 +154,8 @@ export class PanelManager implements VSCode.Disposable {
     this.sendState('inventory', panel, true);
   }
 
+  isCurrentOperation(operation: PanelOperation): boolean { return this.operation === operation; }
+
   showOperation(operation: PanelOperation): void {
     this.operation = operation;
     const panel = this.open('operation');
@@ -210,6 +212,7 @@ export class PanelManager implements VSCode.Disposable {
     });
     panel.onDidDispose(() => {
       if (view === 'inventory') this.inventoryReady = false;
+      if (view === 'operation') this.operation = undefined;
       receive.dispose();
       this.panels.delete(view);
     });

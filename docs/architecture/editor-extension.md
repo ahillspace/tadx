@@ -132,6 +132,8 @@ Immediate failure, unknown outcomes, or cancellation stop remaining submissions 
 Upload destinations use exact project IDs; displayed project paths help selection but do not authorize a write.
 `Operations` copies request values before previewing, so later selection changes cannot mutate that request.
 The confirmation is nonmodal so the operation preview remains readable.
+Closing the preview or replacing it with an Activity result invalidates the pending confirmation.
+Start the action again to review a new preview.
 Moving backward through destination selection creates a new request before previewing.
 
 Preview success does not authorize execution.

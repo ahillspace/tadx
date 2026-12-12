@@ -52,7 +52,6 @@ async function uploadHost(t: TestContext) {
     },
   });
   t.after(() => host.controller.dispose());
-  host.controller.panels.showOperation = () => {};
   await host.controller.ready;
   const key = host.controller.getSnapshot().artifacts[0]!.key;
   return { ...host, calls, scenario, upload: () => host.command('upload', key) };

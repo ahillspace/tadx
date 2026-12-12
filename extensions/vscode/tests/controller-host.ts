@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { compileFunction } from 'node:vm';
 import { buildSync } from 'esbuild';
 import type { ExtensionContext } from 'vscode';
+import type { PanelOperation } from '../src/panels.js';
 import * as cli from '../src/cli.js';
 import * as compatibility from '../src/compatibility.js';
 import * as setup from '../src/setup.js';
@@ -44,6 +45,7 @@ export function controllerHost(options: HostOptions = {}) {
     ...options.workspace,
   };
   const lines: string[] = [], errors: string[] = [], warnings: string[] = [], information: string[] = [];
+  const operationPanel: { displayed?: PanelOperation; close(): void } = { close() {} };
   let shows = 0;
   const vscode = {
     workspace, env: options.env ?? {},
@@ -61,6 +63,18 @@ export function controllerHost(options: HostOptions = {}) {
     window: {
       createOutputChannel: () => ({ ...disposable, appendLine: (line: string) => lines.push(line), show: () => shows++ }),
       createTreeView: () => disposable,
+      createWebviewPanel(kind: string) {
+        if (kind !== 'tadx.operation') throw new Error(`Unexpected panel ${kind}`);
+        return {
+          reveal() {}, dispose() { operationPanel.close(); },
+          onDidDispose(listener: () => void) { operationPanel.close = () => { delete operationPanel.displayed; listener(); }; },
+          webview: {
+            cspSource: 'fixture:', asWebviewUri: () => 'fixture:/media',
+            postMessage(message: { operation?: PanelOperation }) { if (message.operation) operationPanel.displayed = message.operation; },
+            onDidReceiveMessage: () => disposable,
+          },
+        };
+      },
       showErrorMessage: async (message: string) => { errors.push(message); },
       showWarningMessage: async (message: string) => { warnings.push(message); },
       showInformationMessage: async (message: string) => { information.push(message); },
@@ -93,5 +107,5 @@ export function controllerHost(options: HostOptions = {}) {
     extensionUri: { fsPath: 'fixture' },
     workspaceState: { get: (key: string) => state.get(key), update: async (key: string, value: unknown) => { state.set(key, value); } },
   } as unknown as ExtensionContext);
-  return { controller, command, state, settings, workspace, lines, errors, warnings, information, get shows() { return shows; } };
+  return { controller, command, operationPanel, state, settings, workspace, lines, errors, warnings, information, get shows() { return shows; } };
 }

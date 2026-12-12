@@ -43,9 +43,12 @@ export class Controller implements vscode.Disposable {
     this.sites = new InventoryTree(this.inventory, 'sites');
     this.workspaces = new InventoryTree(this.inventory, 'workspaces');
     this.operations = new Operations(this.client, {
-      confirm: async title => {
-        const result = await vscode.window.showWarningMessage(`${title}: review the preview in the editor, then select Run.`, 'Run', 'Cancel');
-        return result === 'Run' && !this.disposed;
+      confirm: async (title, preview) => {
+        const result = await vscode.window.showWarningMessage(`${title}\n${preview.summary}\nReview the preview in the editor, then select Run.`, 'Run', 'Cancel');
+        if (result !== 'Run' || this.disposed) return false;
+        if (this.panels.isCurrentOperation(preview)) return true;
+        void vscode.window.showInformationMessage('The preview was closed or replaced. Start the action again to review a new preview.');
+        return false;
       },
       display: operation => this.panels.showOperation(operation),
       afterDownloadAttempt: async workspace => { await this.inventory.loadWorkspace(workspace, true); },

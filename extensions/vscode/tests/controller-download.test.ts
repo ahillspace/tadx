@@ -48,7 +48,6 @@ for (const { outcome, expected, error, bulk } of [
       },
     });
     t.after(() => host.controller.dispose());
-    host.controller.panels.showOperation = () => {};
     await host.controller.ready;
     assert.deepEqual(calls, ['scan work']);
     calls.length = 0;

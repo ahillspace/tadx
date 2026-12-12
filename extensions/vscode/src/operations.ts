@@ -14,7 +14,7 @@ export interface ActivityEntry {
   result?: OperationResult;
 }
 export interface OperationUI {
-  confirm(title: string, summary: string, preview: OperationResult): Promise<boolean>;
+  confirm(title: string, preview: PanelOperation): Promise<boolean>;
   display(operation: PanelOperation): void;
   afterDownloadAttempt?(workspace: string): Promise<void>;
   changed(entries: readonly ActivityEntry[], busy: boolean): void;
@@ -77,7 +77,6 @@ export class Operations {
     try {
       const preview = await this.previewTransfers(requests, signal);
       if (signal.aborted) return false;
-      this.ui.display({ title: `${title} preview`, state: 'preview', summary: context, details: JSON.stringify(preview, null, 2) });
       if (!await this.confirm(title, context, preview, signal)) return false;
       executing = true;
       for (const request of requests) {
@@ -132,10 +131,12 @@ export class Operations {
   }
 
   private async confirm(title: string, summary: string, preview: OperationResult, signal: AbortSignal): Promise<boolean> {
+    const operation: PanelOperation = { title: `${title} preview`, state: 'preview', summary, details: JSON.stringify(preview, null, 2) };
+    this.ui.display(operation);
     if (signal.aborted) return false;
     let onAbort!: () => void;
     const canceled = new Promise<boolean>(resolve => { onAbort = () => resolve(false); signal.addEventListener('abort', onAbort, { once: true }); });
-    try { return await Promise.race([this.ui.confirm(title, summary, preview), canceled]) && !signal.aborted; }
+    try { return await Promise.race([this.ui.confirm(title, operation), canceled]) && !signal.aborted; }
     finally { signal.removeEventListener('abort', onAbort); }
   }
   move(request: MoveRequest): Promise<boolean> {
@@ -158,7 +159,6 @@ export class Operations {
     try {
       const plan = await preview(this.controller.signal);
       if (this.controller.signal.aborted) return false;
-      this.ui.display({ title: `${title} preview`, state: 'preview', summary, details: JSON.stringify(plan, null, 2) });
       const signal = this.controller.signal;
       if (!await this.confirm(title, summary, plan, signal)) return false;
       executing = true;
