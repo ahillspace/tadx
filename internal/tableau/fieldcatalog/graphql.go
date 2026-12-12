@@ -167,10 +167,15 @@ var (
 	singleFQNPattern = regexp.MustCompile(`^\[([^\]]+)\]$`)
 )
 
+type formulaReference struct {
+	name  string
+	inLOD bool
+}
+
 type analyzedField struct {
 	node          graphQLNode
 	name          string
-	references    []string
+	references    []formulaReference
 	exclusion     string
 	requiresUser  bool
 	directUserAgg bool
@@ -229,7 +234,7 @@ func classifyFields(nodes []graphQLNode, sourceFields map[string]Field) []rawFie
 				continue
 			}
 			for _, reference := range entry.references {
-				for _, dependency := range byName[reference] {
+				for _, dependency := range byName[reference.name] {
 					if dependency.exclusion != "" {
 						entry.exclusion = dependency.exclusion
 						changed = true
@@ -255,7 +260,11 @@ func classifyFields(nodes []graphQLNode, sourceFields map[string]Field) []rawFie
 				continue
 			}
 			for _, reference := range entry.references {
-				for _, dependency := range byName[reference] {
+				// Level-of-detail expressions contain aggregation, but still inherit exclusions.
+				if reference.inLOD {
+					continue
+				}
+				for _, dependency := range byName[reference.name] {
 					if dependency.exclusion == "" && dependency.requiresUser {
 						entry.requiresUser = true
 						changed = true
@@ -349,8 +358,9 @@ func canonicalFieldID(node graphQLNode) string {
 	return strings.TrimSpace(node.Name)
 }
 
-func prepareFormula(value string) (string, []string) {
-	var references []string
+func prepareFormula(value string) (string, []formulaReference) {
+	var references []formulaReference
+	lodDepth := 0
 	var builder strings.Builder
 	for index := 0; index < len(value); {
 		if value[index] == '[' {
@@ -361,7 +371,7 @@ func prepareFormula(value string) (string, []string) {
 				break
 			}
 			if end > 1 {
-				references = append(references, value[index+1:index+end])
+				references = append(references, formulaReference{name: value[index+1 : index+end], inLOD: lodDepth > 0})
 			}
 			builder.WriteString("[]")
 			index += end + 1
@@ -399,6 +409,12 @@ func prepareFormula(value string) (string, []string) {
 				index++
 			}
 			continue
+		}
+		switch value[index] {
+		case '{':
+			lodDepth++
+		case '}':
+			lodDepth = max(0, lodDepth-1)
 		}
 		builder.WriteByte(value[index])
 		index++
