@@ -109,14 +109,14 @@ func TestPreviewSetDefaultProjectsOnlyLegacyManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{"unknown: extra\n", "workspace: {}\n", "---\nbroken: [", "---\nversion: 1\n", ""} {
+	for _, suffix := range []string{"unknown: extra\n", "workspace: {}\n", "workspace: null\n", "workspace:\n", "---\nbroken: [", "---\nversion: 1\n", ""} {
 		data := []byte("version: 1\n" + suffix)
 		if err := os.WriteFile(manifest, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		preview, err := m.PreviewSetDefault(t.Context(), "DEV")
 		if (err == nil) != (suffix == "") {
-			t.Fatalf("preview %q = %+v, %v", suffix, preview, err)
+			t.Errorf("preview %q = %+v, %v", suffix, preview, err)
 		}
 		if got, err := os.ReadFile(manifest); err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("preview changed manifest to %q, %v", got, err)
@@ -124,7 +124,15 @@ func TestPreviewSetDefaultProjectsOnlyLegacyManifest(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before) {
 			t.Fatalf("preview changed configuration, %v", err)
 		}
-		if suffix == "" {
+		if suffix != "" {
+			page, err := m.List(t.Context(), 1, 0)
+			if err != nil || len(page.Items) != 1 || page.Items[0].ManifestValid {
+				t.Errorf("list %q = %+v, %v", suffix, page, err)
+			}
+			if got, err := os.ReadFile(manifest); err != nil || !bytes.Equal(got, data) {
+				t.Errorf("list changed manifest %q to %q, %v", suffix, got, err)
+			}
+		} else {
 			cfg, err := config.Load(path)
 			if err != nil {
 				t.Fatal(err)

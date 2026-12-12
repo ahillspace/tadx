@@ -1046,6 +1046,13 @@ func readManifest(root string, allowLegacy bool) (manifestFile, error) {
 		return manifestFile{}, errors.New("workspace manifest must contain a single YAML document")
 	}
 	if allowLegacy && parsed.Version == manifestVersion && parsed.Workspace == nil {
+		// A nil pointer also represents an explicit YAML null. Only a
+		// version-only document may inherit the registered identity.
+		legacy := yaml.NewDecoder(bytes.NewReader(data))
+		legacy.KnownFields(true)
+		if err := legacy.Decode(&struct{ Version int }{}); err != nil {
+			return manifestFile{}, err
+		}
 		return manifestFile{Manifest: Manifest{Version: manifestVersion}, legacyData: data, mode: mode}, nil
 	}
 	if parsed.Version != manifestVersion || parsed.Workspace == nil || parsed.Workspace.ID == "" || parsed.Workspace.Name == "" {
