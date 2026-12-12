@@ -701,9 +701,6 @@ func (c *Client) enrichFieldPage(ctx context.Context, datasource string, nodes [
 		}
 		observed := make([]value.MetadataColumn, 0, len(columns))
 		for _, column := range columns {
-			if column.ID == "" || column.Name == "" {
-				return errors.New("upstream column identity incomplete")
-			}
 			observed = append(observed, graphColumn(column))
 		}
 		field.UpstreamColumns, *totalColumns = observed, total
@@ -741,9 +738,13 @@ func (c *Client) fieldColumns(ctx context.Context, datasource, field string, fir
 	seen := map[string]graphNode{}
 	cursors := map[string]bool{}
 	p := first
+	var pageResponse tableau.Response
 	var coverage graphCoverage
 	for {
 		for _, n := range p.Nodes {
+			if n.ID == "" || n.Name == "" {
+				return out, protocol("catalog.metadata.read", pageResponse, errors.New("upstream column identity incomplete"))
+			}
 			if old, ok := seen[n.ID]; ok {
 				if !reflect.DeepEqual(old, n) {
 					return out, errors.New("conflicting upstream column identity")
@@ -812,7 +813,7 @@ func (c *Client) fieldColumns(ctx context.Context, datasource, field string, fir
 		if len(fields.Nodes) != 1 || fields.Nodes[0].ID != field || *fields.Info.More || *fields.Total != 1 {
 			return out, protocol("catalog.metadata.read", r, errors.New("field identity changed while paging columns"))
 		}
-		p = fields.Nodes[0].Columns
+		p, pageResponse = fields.Nodes[0].Columns, r
 		if e = validatePage(p, 100, cursor); e != nil {
 			return out, protocol("catalog.metadata.read", r, e)
 		}

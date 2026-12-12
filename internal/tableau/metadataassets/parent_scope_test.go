@@ -71,3 +71,39 @@ func TestScopedTableDiscoveryChecksBothParentIdentities(t *testing.T) {
 		})
 	}
 }
+
+func TestDatasourceFieldColumnsRetainPrefixBeforeUnnamedColumn(t *testing.T) {
+	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, variables := workbookGraphRequest(t, r)
+		var page string
+		switch variables["after"] {
+		case nil:
+			page = `{"totalCount":5,"pageInfo":{"hasNextPage":true,"endCursor":"second"},"nodes":[{"id":"a","name":"A"}]}`
+		case "second":
+			page = `{"totalCount":5,"pageInfo":{"hasNextPage":true,"endCursor":"third"},"nodes":[{"id":"b","name":"B"}]}`
+		case "third":
+			w.Header().Set("X-Tableau-Request-Id", "bad-column")
+			page = `{"totalCount":5,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"c","name":"C"},{"id":"d"},{"id":"e","name":"E"}]}`
+		default:
+			t.Errorf("unexpected cursor %v", variables)
+			return
+		}
+		fmt.Fprintf(w, `{"data":{"parents":{"nodes":[{"id":"ds-meta","luid":"ds-1","name":"Sales","items":{
+			"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{
+				"id":"field-meta","name":"Sales","fullyQualifiedName":"[Sales]",
+				"upstreamColumnsConnection":%s
+			}]
+		}}]}}}`, page)
+	})
+	got, err := c.DatasourceFieldDescriptions(t.Context(), "ds-1")
+	if got.Complete || len(got.Fields) != 1 {
+		t.Fatalf("expected partial field descriptions, got %+v, error %v", got, err)
+	}
+	columns := got.Fields[0].UpstreamColumns
+	if len(columns) != 3 || columns[0].MetadataID != "a" || columns[1].MetadataID != "b" || columns[2].MetadataID != "c" {
+		t.Errorf("expected confirmed columns a, b, c, got %+v", columns)
+	}
+	if protocol, ok := errors.AsType[*tableau.ProtocolError](err); !ok || protocol.RequestID() != "bad-column" {
+		t.Errorf("expected failing column request ID, got %v", err)
+	}
+}
