@@ -693,6 +693,10 @@ func initialFieldRows(page *graphPage) ([]graphNode, error) {
 
 func (c *Client) enrichFieldPage(ctx context.Context, datasource string, nodes []graphNode, fields []value.FieldDescription, totalColumns, requests *int, embedded bool, budget *int) error {
 	for i, n := range nodes {
+		// observeFieldPage already validated and recorded the inline columns.
+		if !*n.Columns.Info.More {
+			continue
+		}
 		field := &fields[i]
 		columns, err := c.fieldColumns(ctx, datasource, n.ID, n.Columns, requests, embedded, budget)
 		total := *totalColumns - len(field.UpstreamColumns) + len(columns)
