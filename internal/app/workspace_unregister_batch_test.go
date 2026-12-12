@@ -25,6 +25,15 @@ func unregisterFixture(t *testing.T, names ...string) Options {
 }
 
 func TestWorkspaceUnregisterDuplicates(t *testing.T) {
+	testWorkspaceRemovalDuplicates(t, "unregister")
+}
+
+func TestWorkspaceDeleteDuplicates(t *testing.T) {
+	testWorkspaceRemovalDuplicates(t, "delete")
+}
+
+func testWorkspaceRemovalDuplicates(t *testing.T, operation string) {
+	t.Helper()
 	options := unregisterFixture(t, "keep", "other")
 	file := filepath.Join(t.TempDir(), "rows.json")
 	if err := os.WriteFile(file, []byte(`{"items":[{"args":["other"]},{"args":["OTHER"]}]}`), 0600); err != nil {
@@ -40,13 +49,16 @@ func TestWorkspaceUnregisterDuplicates(t *testing.T) {
 	}
 	for _, args := range [][]string{{"other", "OTHER"}, {"--batch-file", file}, {"--batch-file", spaced}, {"keep", "KEEP"}} {
 		for _, preview := range []bool{true, false} {
-			argv := append([]string{"workspace", "unregister", "--json"}, args...)
+			argv := append([]string{"workspace", operation, "--json"}, args...)
 			if preview {
 				argv = append(argv, "--preview")
 			}
 			code, out := resilienceRun(t, options, argv...)
 			if code != 2 || !strings.Contains(out, "duplicates batch item") {
 				t.Fatalf("%v exit=%d output=%s", argv, code, out)
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(options.ConfigPath), "other", config.WorkspaceConfigName)); err != nil {
+				t.Fatal(err)
 			}
 			if after, err := os.ReadFile(options.ConfigPath); err != nil || !bytes.Equal(before, after) {
 				t.Fatal("registration changed", err)

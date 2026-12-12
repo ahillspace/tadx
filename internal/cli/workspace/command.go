@@ -136,7 +136,7 @@ func newDeleteWorkspace(deps Dependencies) *cobra.Command {
 			return err
 		}
 		input.Name = args[0]
-		return nil
+		return prepareWorkspaceDelete(command.Context(), deps, input.Name)
 	}, RunE: func(command *cobra.Command, _ []string) error {
 		result, err := deps.WorkspaceDeleter.DeleteWorkspace(command.Context(), input, preview)
 		if err != nil {
