@@ -52,3 +52,25 @@ func TestInitialBatchObserverReportsAllStartedItemsAsPending(t *testing.T) {
 		t.Fatalf("final batch = %+v, want three pending items", got)
 	}
 }
+
+func TestNestedPublicationsKeepBatchRowPending(t *testing.T) {
+	var observed Output
+	ctx := WithObserver(t.Context(), func(out Output) {
+		out.Items = append([]Item(nil), out.Items...)
+		observed = out
+	})
+
+	got, err := Run(ctx, "workbook.publish", []string{"row"}, func(ctx context.Context, _ string) (any, error) {
+		return Run(ctx, "workbook.publish", []string{"one", "two"}, func(context.Context, string) (pendingPublication, error) {
+			return pendingPublication{State: "pending"}, nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]Output{"result": got, "observer": observed} {
+		if out.Status != "running" || out.Pending != 1 || out.Succeeded != 0 || len(out.Items) != 1 || out.Items[0].Status != "running" {
+			t.Errorf("%s should report one pending row, got %+v", name, out)
+		}
+	}
+}

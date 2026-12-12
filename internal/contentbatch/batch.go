@@ -56,6 +56,9 @@ type Output struct {
 	Help      []string `json:"help"`
 }
 
+// OperationStatus lets an enclosing batch count this selection as one row.
+func (o Output) OperationStatus() string { return o.Status }
+
 func (o Output) CompactOutput() any { return o.project(false) }
 func (o Output) FullOutput() any    { return o.project(true) }
 
