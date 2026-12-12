@@ -48,6 +48,7 @@ export class Controller implements vscode.Disposable {
         return result === 'Run' && !this.disposed;
       },
       display: operation => this.panels.showOperation(operation),
+      afterDownloadAttempt: async workspace => { await this.inventory.loadWorkspace(workspace, true); },
       changed: entries => {
         this.activity.entries = entries;
         this.activity.refresh();
@@ -327,8 +328,7 @@ export class Controller implements vscode.Disposable {
     const request: DownloadBatchRequest = { environment: first.environment.alias, workspace: workspace.name,
       items: selected.map(item => ({ kind: item.artifact.kind, id: item.artifact.id })), overwrite: chosen.some(item => item.id === 'overwrite'),
       ...(selected.some(item => item.artifact.kind === 'workbook') ? { includeExtract: chosen.some(item => item.id === 'extract'), includePds: chosen.some(item => item.id === 'pds') } : {}) };
-    try { await this.withProgress('Preparing TADX download', () => this.operations.download(request), () => this.operations.cancel()); }
-    finally { await this.inventory.loadWorkspace(workspace.name, true); }
+    await this.withProgress('Preparing TADX download', () => this.operations.download(request), () => this.operations.cancel());
   }
 
   private async upload(keys: string[]): Promise<void> {

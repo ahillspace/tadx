@@ -15,6 +15,7 @@ export interface ActivityEntry {
 export interface OperationUI {
   confirm(title: string, summary: string, preview: OperationResult): Promise<boolean>;
   display(operation: PanelOperation): void;
+  afterDownloadAttempt?(workspace: string): Promise<void>;
   changed(entries: readonly ActivityEntry[], busy: boolean): void;
 }
 type Client = Pick<TadxClient, 'previewDownload' | 'download' | 'previewUpload' | 'upload' | 'previewMove' | 'move' | 'previewDelete' | 'deleteArtifact' | 'inspectOperation'>;
@@ -113,6 +114,7 @@ export class Operations {
       this.busy = false;
       this.controller = undefined;
       this.notify();
+      if (action === 'Download' && attempted > 0) await this.ui.afterDownloadAttempt?.(requests[0]!.workspace);
     }
   }
 
