@@ -321,6 +321,31 @@ for completion_shell in bash zsh fish; do
     [ "$(cat "$completion_profile")" = '# user configuration' ]
 done
 
+# Replacing either marker must keep a managed dotfile linked to its source.
+export SHELL='/bin/bash'
+linked_home="${test_root}/linked-home"
+mkdir -p "$linked_home/dot files"
+linked_source="$linked_home/dot files/bashrc"
+printf '%s\n' '# managed configuration' > "$linked_source"
+ln -s 'dot files/bashrc' "$linked_home/.bashrc"
+if [ -L "$linked_home/.bashrc" ]; then
+    for action in install install uninstall; do
+        HOME="$linked_home" sh "${repository_root}/scripts/install.sh" "$action" --install-dir "$install_directory" >/dev/null
+        if [ ! -L "$linked_home/.bashrc" ]; then
+            printf '%s\n' "$action replaced the linked Bash profile." >&2
+            exit 1
+        fi
+        if [ "$action" = install ]; then
+            [ "$(grep -c '# tadx-installer-path' "$linked_source")" -eq 1 ]
+            [ "$(grep -c '# tadx-installer-completion' "$linked_source")" -eq 1 ]
+        fi
+    done
+    [ "$(cat "$linked_source")" = '# managed configuration' ]
+    cmp "$linked_source" "$linked_home/.bashrc.tadx-backup"
+else
+    printf '%s\n' 'Profile link check skipped: this shell copies link targets instead of creating native links.'
+fi
+
 # Uninstall with completion disabled must leave even an installer-marked profile byte-for-byte intact.
 no_completion_home="${test_root}/no-completion-home"
 no_completion_install_directory="${no_completion_home}/install space"

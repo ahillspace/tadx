@@ -135,15 +135,28 @@ prepare_profile() {
     fi
 }
 
-remove_managed_completion() {
+remove_managed_lines() {
     profile=$(profile_path)
     [ -f "$profile" ] || return 0
-    grep -Fq "$completion_marker" "$profile" || return 0
+    grep -Fq "$1" "$profile" || return 0
     prepare_profile
-    temporary_profile="${profile}.tadx.$$"
-    cp -p "$profile" "$temporary_profile"
-    awk -v marker="$completion_marker" 'substr($0, length($0)-length(marker)+1) != marker' "$profile" > "$temporary_profile"
-    mv -f "$temporary_profile" "$profile"
+    # Append follows a symlink, but rename would replace the link itself.
+    profile_target=$profile
+    # Resolve one hop at a time for systems without readlink -f.
+    while [ -L "$profile_target" ]; do
+        # Preserve trailing newlines in the name by stripping only readlink's newline and sentinel.
+        link=$(readlink "$profile_target" && printf .) || fail "Could not resolve linked shell profile '$profile'."
+        link=${link%??}
+        case "$link" in
+            /*) profile_target=$link ;;
+            *) profile_target=${profile_target%/*}/$link ;;
+        esac
+        [ -f "$profile_target" ] || fail "Could not resolve linked shell profile '$profile'."
+    done
+    temporary_profile=$(mktemp "${profile_target}.tadx.XXXXXXXX")
+    cp -p "$profile_target" "$temporary_profile"
+    awk -v marker="$1" 'substr($0, length($0)-length(marker)+1) != marker' "$profile_target" > "$temporary_profile"
+    mv -f "$temporary_profile" "$profile_target"
 }
 
 add_managed_completion() {
@@ -152,7 +165,7 @@ add_managed_completion() {
         *) printf '%s\n' 'Completion setup skipped: use tadx completion --help for supported shells.'; return 0 ;;
     esac
     prepare_profile
-    remove_managed_completion
+    remove_managed_lines "$completion_marker"
     escaped_binary=$(printf '%s' "${install_dir}/tadx" | sed "s/'/'\\\\''/g")
     case "$SHELL" in
         */bash) printf "[ ! -x '%s' ] || source <('%s' completion bash) %s\n" "$escaped_binary" "$escaped_binary" "$completion_marker" >> "$profile" ;;
@@ -165,17 +178,6 @@ add_managed_completion() {
     printf 'Completion is enabled in %s. Open a new shell to load it.\n' "$profile"
 }
 
-remove_managed_path() {
-    profile=$(profile_path)
-    [ -f "$profile" ] || return 0
-    grep -Fq "$path_marker" "$profile" || return 0
-    prepare_profile
-    temporary_profile="${profile}.tadx.$$"
-    cp -p "$profile" "$temporary_profile"
-    awk -v marker="$path_marker" 'substr($0, length($0)-length(marker)+1) != marker' "$profile" > "$temporary_profile"
-    mv -f "$temporary_profile" "$profile"
-}
-
 add_managed_path() {
     profile=$(profile_path)
     if ! { [ -f "$profile" ] && grep -Fq "$path_marker" "$profile"; }; then
@@ -185,7 +187,7 @@ add_managed_path() {
     fi
 
     prepare_profile
-    remove_managed_path
+    remove_managed_lines "$path_marker"
 
     escaped_dir=$(printf '%s' "$install_dir" | sed "s/'/'\\\\''/g")
     case "${SHELL:-}" in
@@ -284,8 +286,8 @@ if [ "$action" = 'uninstall' ]; then
         acquire_install_lock
         rm -f "${install_dir}/tadx"
     fi
-    if [ "$modify_path" -eq 1 ]; then remove_managed_path; fi
-    if [ "$completion" -eq 1 ]; then remove_managed_completion; fi
+    if [ "$modify_path" -eq 1 ]; then remove_managed_lines "$path_marker"; fi
+    if [ "$completion" -eq 1 ]; then remove_managed_lines "$completion_marker"; fi
     if [ "$owns_install_lock" -eq 1 ]; then
         release_install_lock
         if [ -z "$(ls -A "$install_dir")" ]; then rmdir "$install_dir"; fi
