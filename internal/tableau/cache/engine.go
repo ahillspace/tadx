@@ -106,6 +106,8 @@ type runOptions struct {
 	filter            string
 	limiter           *adaptiveLimiter
 	maxRows           int
+	// Inventory callers retain the same set used to exclude personal permissions.
+	personalSpaceWorkbooks map[string]struct{}
 }
 
 func (e *Engine) run(ctx context.Context, input RunRequest, writer BatchWriter, options runOptions) (Result, error) {
@@ -131,7 +133,7 @@ func (e *Engine) run(ctx context.Context, input RunRequest, writer BatchWriter, 
 	if limiter == nil {
 		limiter = newAdaptiveLimiter(e.config.InitialConcurrency, e.config.MaxConcurrency)
 	}
-	state := newRunState(collected)
+	state := newRunState(collected, options.personalSpaceWorkbooks)
 	runner := runExecutor{engine: e, limiter: limiter, pump: pump, state: state, tolerateMalformed: options.tolerateMalformed, maxRowsScope: options.rootScope, maxRows: options.maxRows}
 	listRequest := func(definition collectorDefinition, page int) Request {
 		request := e.listRequest(definition, page)
@@ -579,11 +581,14 @@ type runState struct {
 	deniedPermissions      atomic.Int64
 }
 
-func newRunState(scopes []Scope) *runState {
+func newRunState(scopes []Scope, personalSpaceWorkbooks map[string]struct{}) *runState {
+	if personalSpaceWorkbooks == nil {
+		personalSpaceWorkbooks = make(map[string]struct{})
+	}
 	state := &runState{
 		seen: make(map[Scope]map[string]struct{}), counts: make(map[Scope]int64),
 		requestIDs: make(map[string]struct{}), skipped: make(map[Scope]int),
-		personalSpaceWorkbooks: make(map[string]struct{}),
+		personalSpaceWorkbooks: personalSpaceWorkbooks,
 	}
 	for _, scope := range scopes {
 		state.counts[scope] = 0

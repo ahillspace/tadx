@@ -34,7 +34,7 @@ func TestFullLiveWorkbookListRefreshesSnapshotAndCacheContinuesWithoutTableau(t 
 		case request.Method == http.MethodGet && request.URL.Path == "/api/3.29/sites/site-1/workbooks" && request.URL.Query().Get("filter") == "":
 			inventoryReads.Add(1)
 			writer.Header().Set("X-Tableau-Request-Id", "workbooks-request")
-			_, _ = io.WriteString(writer, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="2"/><workbooks><workbook id="workbook-b" name="Beta" updatedAt="2026-09-02T00:00:00Z"><project id="project-ops"/><owner id="user-1"/></workbook><workbook id="workbook-a" name="Alpha" contentUrl="alpha" description="Alpha reporting" createdAt="2026-08-01T00:00:00Z" updatedAt="2026-09-01T00:00:00Z"><project id="project-ops"/><owner id="user-1"/><tags><tag label="daily"/></tags></workbook></workbooks></tsResponse>`)
+			_, _ = io.WriteString(writer, `<tsResponse><pagination pageNumber="1" pageSize="1000" totalAvailable="2"/><workbooks><workbook id="workbook-b" name="Beta" updatedAt="2026-09-02T00:00:00Z"><location type="PersonalSpace"/><owner id="user-1"/></workbook><workbook id="workbook-a" name="Alpha" contentUrl="alpha" description="Alpha reporting" createdAt="2026-08-01T00:00:00Z" updatedAt="2026-09-01T00:00:00Z"><project id="project-ops"/><owner id="user-1"/><tags><tag label="daily"/></tags></workbook></workbooks></tsResponse>`)
 		default:
 			http.Error(writer, fmt.Sprintf("unexpected %s %s?%s", request.Method, request.URL.Path, request.URL.RawQuery), http.StatusNotFound)
 		}
@@ -60,6 +60,10 @@ func TestFullLiveWorkbookListRefreshesSnapshotAndCacheContinuesWithoutTableau(t 
 	if item := first.Workbooks[0]; item.ContentURL != "alpha" || item.Description != "Alpha reporting" || item.CreatedAt != "2026-08-01T00:00:00Z" || len(item.Tags) != 1 || item.Tags[0] != "daily" {
 		t.Fatalf("complete workbook projection = %#v", item)
 	}
+	personal := first.Workbooks[1]
+	if personal.LUID != "workbook-b" || personal.ProjectLUID != "" || personal.ProjectPath != "" || personal.OwnerLUID != "user-1" {
+		t.Fatalf("personal workbook = %#v", personal)
+	}
 	if first.Source == nil || first.Source.Mode != readsource.Tableau || !first.Source.CacheRefreshed || first.Source.CacheGeneration == "" {
 		t.Fatalf("source/help = %#v / %#v", first.Source, first.Help)
 	}
@@ -78,6 +82,10 @@ func TestFullLiveWorkbookListRefreshesSnapshotAndCacheContinuesWithoutTableau(t 
 	}
 	if signins.Load() != 1 || inventoryReads.Load() != 2 || len(second.Workbooks) != 1 || second.Workbooks[0].LUID != "workbook-b" || second.Source == nil || second.Source.Mode != readsource.Cache {
 		t.Fatalf("continuation = %#v; sign-ins = %d; reads = %d", second, signins.Load(), inventoryReads.Load())
+	}
+
+	if item := second.Workbooks[0]; item.ProjectLUID != "" || item.ProjectPath != "" || item.OwnerLUID != personal.OwnerLUID {
+		t.Fatalf("cached personal workbook = %#v", item)
 	}
 
 	store := targetCacheFixture(t, runtime.configPath, runtime.now)

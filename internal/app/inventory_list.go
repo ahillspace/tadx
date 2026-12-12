@@ -214,7 +214,7 @@ func inventoryResourceEntries(snapshot tableaucache.InventorySnapshot, environme
 	entries := make([]corecache.ResourceEntry, 0, len(snapshot.Rows))
 	skippedRows := snapshot.SkippedRows
 	for _, row := range snapshot.Rows {
-		entry, err := inventoryResourceEntry(snapshot.Scope, row, projects, environment, site, observedAt)
+		entry, err := inventoryResourceEntry(snapshot, row, projects, environment, site, observedAt)
 		if err != nil {
 			skippedRows++
 			continue
@@ -312,7 +312,8 @@ func inventoryProjects(snapshot tableaucache.InventorySnapshot, tolerant ...bool
 	return projects, nil
 }
 
-func inventoryResourceEntry(scope tableaucache.Scope, row []any, projects map[string]inventoryProject, environment, site string, observedAt time.Time) (corecache.ResourceEntry, error) {
+func inventoryResourceEntry(snapshot tableaucache.InventorySnapshot, row []any, projects map[string]inventoryProject, environment, site string, observedAt time.Time) (corecache.ResourceEntry, error) {
+	scope := snapshot.Scope
 	text := func(index int) (string, error) {
 		if index >= len(row) {
 			return "", errors.New("inventory row is incomplete")
@@ -365,8 +366,9 @@ func inventoryResourceEntry(scope tableaucache.Scope, row []any, projects map[st
 			return corecache.ResourceEntry{}, err
 		}
 		projectID, ownerID, updatedAt := values[0], values[1], values[2]
-		project, ok := projects[projectID]
-		if !ok || project.path == "" {
+		project := projects[projectID]
+		_, personal := snapshot.PersonalSpaceWorkbooks[id]
+		if project.path == "" && !personal {
 			return corecache.ResourceEntry{}, fmt.Errorf("workbook %q references unknown project %q", id, projectID)
 		}
 		entry.ProjectPath, entry.Owner = project.path, ownerID

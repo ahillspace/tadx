@@ -25,6 +25,8 @@ type InventorySnapshot struct {
 	TableauRequestIDs []string
 	FinalConcurrency  int
 	SkippedRows       int
+	// PersonalSpaceWorkbooks identifies explicitly projectless workbooks by LUID.
+	PersonalSpaceWorkbooks map[string]struct{}
 }
 
 // InventoryTable contains the valid rows from one implicit dependency scope.
@@ -69,7 +71,11 @@ func (e *Engine) CollectInventory(ctx context.Context, scope Scope, options ...I
 		}
 		limiter = newAdaptiveLimiter(e.config.InitialConcurrency, e.config.MaxConcurrency)
 	}
-	result, err := e.run(ctx, RunRequest{RequestedScopes: []Scope{scope}}, writer, runOptions{tolerateMalformed: selected.SkipMalformedRecords, rootScope: scope, filter: selected.Filter, limiter: limiter, maxRows: selected.MaxRows})
+	optionsForRun := runOptions{tolerateMalformed: selected.SkipMalformedRecords, rootScope: scope, filter: selected.Filter, limiter: limiter, maxRows: selected.MaxRows}
+	if scope == ScopeWorkbooks {
+		optionsForRun.personalSpaceWorkbooks = make(map[string]struct{})
+	}
+	result, err := e.run(ctx, RunRequest{RequestedScopes: []Scope{scope}}, writer, optionsForRun)
 	if err != nil {
 		return InventorySnapshot{}, err
 	}
@@ -117,16 +123,17 @@ func (e *Engine) CollectInventory(ctx context.Context, scope Scope, options ...I
 		dependencies = append(dependencies, InventoryTable{Scope: dependencyScope, Columns: dependencyColumns, Rows: dependencyRows})
 	}
 	return InventorySnapshot{
-		Scope:             scope,
-		Filter:            selected.Filter,
-		Columns:           columns,
-		Rows:              rows,
-		Dependencies:      dependencies,
-		Total:             len(rows),
-		Requests:          result.Requests,
-		TableauRequestIDs: append([]string(nil), result.TableauRequestIDs...),
-		FinalConcurrency:  result.FinalConcurrency,
-		SkippedRows:       result.SkippedRows[scope],
+		Scope:                  scope,
+		Filter:                 selected.Filter,
+		Columns:                columns,
+		Rows:                   rows,
+		Dependencies:           dependencies,
+		Total:                  len(rows),
+		Requests:               result.Requests,
+		TableauRequestIDs:      append([]string(nil), result.TableauRequestIDs...),
+		FinalConcurrency:       result.FinalConcurrency,
+		SkippedRows:            result.SkippedRows[scope],
+		PersonalSpaceWorkbooks: optionsForRun.personalSpaceWorkbooks,
 	}, nil
 }
 
