@@ -471,16 +471,18 @@ func (t *Transport) send(ctx context.Context, session auth.Session, input Reques
 		redact: func(value string) string { return sanitizeDiagnostic(value, redactionSecrets) },
 	}
 	success := response.StatusCode >= 200 && response.StatusCode < 300
+	var retryAfter time.Duration
+	var retryAfterSet bool
 	readFailure := func(err error) error {
 		if stall := watchdog.expired(); stall != nil {
 			err = stall
 		}
 		retryable, correctiveAction := responseReadAdvice(ctx, input.Method, input.Operation, response.StatusCode)
-		failure := &responseReadError{operation: input.Operation, requestID: requestID, statusCode: response.StatusCode, cause: redact(err, effectiveSecrets), retryable: retryable, correctiveAction: correctiveAction}
-		if !success {
-			failure.retryAfter, failure.retryAfterSet = parseRetryAfter(response.Header)
+		return &responseReadError{
+			operation: input.Operation, requestID: requestID, statusCode: response.StatusCode,
+			retryAfter: retryAfter, retryAfterSet: retryAfterSet,
+			cause: redact(err, effectiveSecrets), retryable: retryable, correctiveAction: correctiveAction,
 		}
-		return failure
 	}
 	if success && input.OpenResponseBody != nil {
 		writer, err := input.OpenResponseBody(result)
@@ -501,18 +503,25 @@ func (t *Transport) send(ctx context.Context, session auth.Session, input Reques
 		return result, request.Header, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(progressBody{ReadCloser: response.Body, watchdog: watchdog}, maxResponseBytes+1))
+	if !success {
+		retryAfter, retryAfterSet = parseRetryAfter(response.Header)
+	}
 	if err != nil {
 		return Response{}, request.Header, readFailure(err)
 	}
 	if int64(len(body)) > maxResponseBytes {
-		return Response{}, request.Header, &responseReadError{operation: input.Operation, requestID: requestID, statusCode: response.StatusCode, cause: fmt.Errorf("body exceeded %d-byte limit", maxResponseBytes), correctiveAction: "Narrow the request with filters or paging; content downloads stream to disk without this limit."}
+		return Response{}, request.Header, &responseReadError{
+			operation: input.Operation, requestID: requestID, statusCode: response.StatusCode,
+			retryAfter: retryAfter, retryAfterSet: retryAfterSet,
+			cause:            fmt.Errorf("body exceeded %d-byte limit", maxResponseBytes),
+			correctiveAction: "Narrow the request with filters or paging; content downloads stream to disk without this limit.",
+		}
 	}
 	if success {
 		result.Body = body
 		return result, request.Header, nil
 	}
 	code, summary, detail := parseError(body, effectiveSecrets)
-	retryAfter, retryAfterSet := parseRetryAfter(response.Header)
 	return Response{}, request.Header, &UpstreamError{
 		Operation: input.Operation, StatusCode: response.StatusCode, Code: code,
 		Summary: summary, Detail: detail, TableauRequestID: requestID,

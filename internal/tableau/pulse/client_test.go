@@ -194,27 +194,48 @@ func TestCreateDefinitionWaitsForOwnedDefaultOrCompleteSingleton(t *testing.T) {
 	}
 }
 
-func TestCreateDefinitionStopsOnRateLimitedDefaultMetric(t *testing.T) {
-	polls := 0
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			w.Header().Set("X-Tableau-Request-Id", "create-request")
-			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{"definition":{"metadata":{"id":"definition-1"}}}`)
-			return
-		}
-		polls++
-		w.Header().Set("X-Tableau-Request-Id", "poll-request")
-		w.Header().Set("Retry-After", "60")
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
-	client.SetPollPolicy(time.Millisecond, 100*time.Millisecond)
-	result, err := client.CreateDefinition(t.Context(), createRequest())
-	server.Close()
-	delay, ok := tableau.RetryAfter(err)
-	if !ok || delay != time.Minute || polls != 1 || result.DefinitionLUID != "definition-1" || result.TableauRequestID != "create-request" || result.PollRequestID != "poll-request" {
-		t.Fatalf("polls=%d result=%#v err=%v delay=%s", polls, result, err, delay)
+func TestCreateDefinitionStopsOnDefaultMetricRetryAfter(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			polls := 0
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.Header().Set("X-Tableau-Request-Id", "create-request")
+					w.WriteHeader(http.StatusCreated)
+					_, _ = io.WriteString(w, `{"definition":{"metadata":{"id":"definition-1"}}}`)
+					return
+				}
+				polls++
+				w.Header().Set("X-Tableau-Request-Id", "poll-request")
+				w.Header().Set("Retry-After", "60")
+				if polls > 1 {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(status)
+				if status == http.StatusNotFound {
+					_, _ = w.Write(make([]byte, (8<<20)+1))
+				}
+			}))
+			client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			client.SetPollPolicy(time.Millisecond, 3*time.Second)
+			result, err := client.CreateDefinition(t.Context(), createRequest())
+			server.Close()
+			delay, ok := tableau.RetryAfter(err)
+			if !ok || delay != time.Minute || polls != 1 || result.DefaultMetricStatus != "pending" || result.DefinitionLUID != "definition-1" || result.TableauRequestID != "create-request" || result.PollRequestID != "poll-request" {
+				t.Fatalf("polls=%d result=%#v err=%v delay=%s", polls, result, err, delay)
+			}
+			if status == http.StatusNotFound {
+				var advice interface {
+					HTTPStatus() int
+					Retryable() bool
+					CorrectiveAction() string
+				}
+				if !errors.As(err, &advice) || advice.HTTPStatus() != status || advice.Retryable() || !strings.Contains(advice.CorrectiveAction(), "paging") {
+					t.Fatalf("expected nonretryable response limit error, got %v", err)
+				}
+			}
+		})
 	}
 }
 
