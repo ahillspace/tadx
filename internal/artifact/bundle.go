@@ -56,6 +56,7 @@ type preparedDirectory struct {
 	target       string
 	staging      string
 	backupPrefix string
+	original     string
 }
 
 type bundleJournal struct {
@@ -238,14 +239,16 @@ func (m *WorkbookBundleManager) prepareDatasource(ctx context.Context, workspace
 		return preparedDirectory{}, DatasourcePullResult{}, fmt.Errorf("datasource artifact %q disappeared during bundle preparation", target)
 	}
 	var warnings []string
+	var original string
 	if existing != nil {
 		canonical, pathErr := canonicalDatasourcePath(target, existing.CanonicalPayload)
 		if pathErr != nil {
 			return preparedDirectory{}, DatasourcePullResult{}, pathErr
 		}
-		current, fingerprintErr := fingerprintFile(ctx, canonical)
-		if fingerprintErr != nil {
-			return preparedDirectory{}, DatasourcePullResult{}, fmt.Errorf("fingerprint existing canonical datasource: %w", fingerprintErr)
+		var current string
+		original, current, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
+		if err != nil {
+			return preparedDirectory{}, DatasourcePullResult{}, fmt.Errorf("snapshot existing datasource artifact: %w", err)
 		}
 		if current != existing.LocalBaselineFingerprint {
 			return preparedDirectory{}, DatasourcePullResult{}, fmt.Errorf("datasource artifact %q is dirty; dependency overwrite requires separate explicit authorization", target)
@@ -291,7 +294,7 @@ func (m *WorkbookBundleManager) prepareDatasource(ctx context.Context, workspace
 		_ = operations.removeAll(staging)
 		return preparedDirectory{}, DatasourcePullResult{}, fmt.Errorf("datasource artifact path %q escapes workspace %q", target, workspace)
 	}
-	return preparedDirectory{target: target, staging: staging, backupPrefix: datasourceBackupPrefix}, DatasourcePullResult{
+	return preparedDirectory{target: target, staging: staging, backupPrefix: datasourceBackupPrefix, original: original}, DatasourcePullResult{
 		ArtifactPath: target, CanonicalPath: filepath.Join(target, filename), WorkspaceRelativePath: filepath.ToSlash(relative),
 		BaselineFingerprint: baseline, Warnings: warnings, CompositionStatus: metadata.CompositionStatus,
 		ParentDataSourceURLs: append([]string(nil), metadata.ParentDataSourceURLs...),
@@ -357,14 +360,16 @@ func (m *WorkbookBundleManager) prepareWorkbook(ctx context.Context, workspace, 
 		}
 	}
 	var warnings []string
+	var original string
 	if existing != nil {
 		canonical, pathErr := canonicalWorkbookPath(target, existing.CanonicalPayload)
 		if pathErr != nil {
 			return preparedDirectory{}, WorkbookPullResult{}, pathErr
 		}
-		current, fingerprintErr := fingerprintFile(ctx, canonical)
-		if fingerprintErr != nil {
-			return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("fingerprint existing canonical workbook: %w", fingerprintErr)
+		var current string
+		original, current, err = artifactSnapshotFingerprints(ctx, target, canonical, 0, nil)
+		if err != nil {
+			return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("snapshot existing workbook artifact: %w", err)
 		}
 		dirty := current != existing.LocalBaselineFingerprint
 		if dirty && !input.Overwrite {
@@ -413,7 +418,7 @@ func (m *WorkbookBundleManager) prepareWorkbook(ctx context.Context, workspace, 
 		_ = operations.removeAll(staging)
 		return preparedDirectory{}, WorkbookPullResult{}, err
 	}
-	return preparedDirectory{target: target, staging: staging, backupPrefix: ".tadx-workbook-backup-"}, WorkbookPullResult{
+	return preparedDirectory{target: target, staging: staging, backupPrefix: backupPrefix, original: original}, WorkbookPullResult{
 		ArtifactPath: target, CanonicalPath: filepath.Join(target, filename), LineagePath: filepath.Join(target, "lineage.json"), LineageStatus: metadata.LineageStatus, BaselineFingerprint: baseline, Warnings: warnings,
 	}, nil
 }
@@ -462,21 +467,34 @@ func commitPreparedDirectories(workspace string, prepared []preparedDirectory, o
 	if err := writeBundleJournal(workspace, journal, operations); err != nil {
 		return nil, err
 	}
-	rollback := func(cause error) error {
-		if err := recoverBundleTransaction(workspace, operations); err != nil {
-			return fmt.Errorf("%w; artifact transaction rollback failed: %v", cause, err)
+	rollback := func(cause error, firstUninstalled string) error {
+		if err := finishBundleTransaction(workspace, operations, firstUninstalled); err != nil {
+			return fmt.Errorf("%w; artifact transaction rollback failed: %w", cause, err)
 		}
 		return cause
 	}
-	for index, item := range prepared {
-		entry := journal.Entries[index]
+	for _, entry := range journal.Entries {
 		if entry.HadTarget {
-			if err := operations.rename(item.target, entry.Backup); err != nil {
-				return nil, rollback(fmt.Errorf("stage existing artifact %q: %w", item.target, err))
+			if err := operations.rename(entry.Target, entry.Backup); err != nil {
+				return nil, rollback(fmt.Errorf("stage existing artifact %q: %w", entry.Target, err), entry.Owner)
 			}
+			if err := verifyPullSnapshot(context.Background(), entry.Backup, entry.OriginalFingerprint); err != nil {
+				err = fmt.Errorf("verify %q: %w", entry.Target, err)
+				// Return the directory just displaced without replacing a newer
+				// occupant. Retain recovery evidence if this cannot be done.
+				if vacantErr := requireVacantPullDestination(entry.Target); vacantErr != nil {
+					return nil, fmt.Errorf("%w; cannot restore %q: %w", err, entry.Backup, vacantErr)
+				}
+				if restoreErr := operations.rename(entry.Backup, entry.Target); restoreErr != nil {
+					return nil, fmt.Errorf("%w; restore prior artifact from %q: %w", err, entry.Backup, restoreErr)
+				}
+				return nil, rollback(err, entry.Owner)
+			}
+		} else if err := requireVacantPullDestination(entry.Target); err != nil {
+			return nil, rollback(err, entry.Owner)
 		}
-		if err := operations.rename(item.staging, item.target); err != nil {
-			return nil, rollback(fmt.Errorf("install artifact %q: %w", item.target, err))
+		if err := operations.rename(entry.Staging, entry.Target); err != nil {
+			return nil, rollback(fmt.Errorf("install artifact %q: %w", entry.Target, err), "")
 		}
 	}
 	parents := make(map[string]struct{})
@@ -485,12 +503,12 @@ func commitPreparedDirectories(workspace string, prepared []preparedDirectory, o
 	}
 	for _, parent := range slices.Sorted(maps.Keys(parents)) {
 		if err := operations.syncDir(parent); err != nil {
-			return nil, rollback(fmt.Errorf("sync artifact transaction root %q: %w", parent, err))
+			return nil, rollback(fmt.Errorf("sync artifact transaction root %q: %w", parent, err), "")
 		}
 	}
 	journal.State = bundleStateCommitted
 	if err := writeBundleJournal(workspace, journal, operations); err != nil {
-		return nil, rollback(fmt.Errorf("mark artifact transaction committed: %w", err))
+		return nil, rollback(fmt.Errorf("mark artifact transaction committed: %w", err), "")
 	}
 	// The durable record is the only recovery and cleanup owner, during this
 	// process and after a restart. Keep it intact if cleanup cannot finish.
@@ -515,14 +533,16 @@ func prepareBundleJournal(prepared []preparedDirectory, operations directoryOper
 		if err != nil {
 			return journal, err
 		}
-		if _, err := operations.stat(item.target); err == nil {
+		// Bind the journal to the same tree as the dirty check. Never adopt
+		// an edit or a new occupant that appeared while preparing later items.
+		if item.original != "" {
+			if err := verifyPullSnapshot(context.Background(), item.target, item.original); err != nil {
+				return journal, fmt.Errorf("verify %q: %w", item.target, err)
+			}
 			entry.HadTarget = true
 			entry.Backup = filepath.Join(filepath.Dir(item.target), item.backupPrefix+filepath.Base(item.target)+"-"+uniqueSuffix())
-			entry.OriginalFingerprint, err = artifactTreeFingerprint(context.Background(), item.target)
-			if err != nil {
-				return journal, err
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+			entry.OriginalFingerprint = item.original
+		} else if err := requireVacantPullDestination(item.target); err != nil {
 			return journal, err
 		}
 		journal.Entries[index] = entry
@@ -594,6 +614,14 @@ func writeBundleJournal(workspace string, journal bundleJournal, operations dire
 }
 
 func recoverBundleTransaction(workspace string, operations directoryOperations) error {
+	// After a restart any target might have been installed.
+	return finishBundleTransaction(workspace, operations, "")
+}
+
+// Only the running installer can identify the first untouched destination by
+// its unique journal owner. Roll back earlier targets and every owned stage,
+// leaving that destination and all later ones alone.
+func finishBundleTransaction(workspace string, operations directoryOperations, firstUninstalled string) error {
 	if err := validateManagedDirectory(workspace, filepath.Join(workspace, "artifacts")); err != nil {
 		return err
 	}
@@ -606,6 +634,9 @@ func recoverBundleTransaction(workspace string, operations directoryOperations) 
 		path = bundleJournalPath(workspace)
 		info, err = operations.stat(path)
 		if errors.Is(err, os.ErrNotExist) {
+			if firstUninstalled != "" {
+				return errors.New("artifact transaction journal disappeared during installation")
+			}
 			return nil
 		}
 	}
@@ -651,10 +682,17 @@ func recoverBundleTransaction(workspace string, operations directoryOperations) 
 	if !committed && journal.State != bundleStatePrepared {
 		return errors.New("prepared artifact transaction journal has invalid state")
 	}
+	touched := len(journal.Entries)
+	if firstUninstalled != "" {
+		touched = slices.IndexFunc(journal.Entries, func(entry bundleJournalEntry) bool { return entry.Owner == firstUninstalled })
+		if committed || touched < 0 {
+			return errors.New("artifact transaction journal changed during installation")
+		}
+	}
 	if !committed {
 		// Validate the complete rollback before deleting any path. An abandoned
 		// journal cannot authorize removing another generation or local edits.
-		if err := validateBundleRollback(journal, operations); err != nil {
+		if err := validateBundleRollback(journal, touched, operations); err != nil {
 			return err
 		}
 	}
@@ -666,12 +704,10 @@ func recoverBundleTransaction(workspace string, operations directoryOperations) 
 			if err := removeBundleOwner(entry, operations); err != nil {
 				return err
 			}
-			if entry.Backup != "" {
-				if err := operations.removeAll(entry.Backup); err != nil {
-					return fmt.Errorf("remove committed artifact backup %q: %w", entry.Backup, err)
-				}
+			if err := removeCommittedBundleBackup(entry, operations); err != nil {
+				return err
 			}
-		} else if entry.HadTarget {
+		} else if index < touched && entry.HadTarget {
 			if _, err := operations.stat(entry.Backup); err == nil {
 				if err := operations.removeAll(entry.Target); err != nil {
 					return fmt.Errorf("remove partial artifact %q: %w", entry.Target, err)
@@ -682,7 +718,7 @@ func recoverBundleTransaction(workspace string, operations directoryOperations) 
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
-		} else {
+		} else if index < touched {
 			if err := operations.removeAll(entry.Target); err != nil {
 				return fmt.Errorf("remove partial new artifact %q: %w", entry.Target, err)
 			}
@@ -701,8 +737,28 @@ func recoverBundleTransaction(workspace string, operations directoryOperations) 
 	return removeBundleJournal(workspace, operations)
 }
 
-func validateBundleRollback(journal bundleJournal, operations directoryOperations) error {
-	for _, entry := range journal.Entries {
+func removeCommittedBundleBackup(entry bundleJournalEntry, operations directoryOperations) error {
+	if entry.Backup == "" {
+		return nil
+	}
+	if _, err := operations.stat(entry.Backup); errors.Is(err, os.ErrNotExist) {
+		return nil // Cleanup may already have removed this backup.
+	} else if err != nil {
+		return err
+	}
+	if entry.OriginalFingerprint != "" {
+		if err := requireBundleFingerprint(entry.Backup, entry.OriginalFingerprint); err != nil {
+			return err
+		}
+	}
+	if err := operations.removeAll(entry.Backup); err != nil {
+		return fmt.Errorf("remove committed artifact backup %q: %w", entry.Backup, err)
+	}
+	return nil
+}
+
+func validateBundleRollback(journal bundleJournal, touched int, operations directoryOperations) error {
+	for index, entry := range journal.Entries {
 		// Stage cleanup needs its own proof even when the original target never moved.
 		if entry.Staging != "" {
 			if _, err := operations.stat(entry.Staging); err == nil {
@@ -712,6 +768,16 @@ func validateBundleRollback(journal bundleJournal, operations directoryOperation
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
+		}
+		if index >= touched {
+			if entry.Backup != "" {
+				if _, err := operations.stat(entry.Backup); err == nil {
+					return fmt.Errorf("artifact recovery conflict at %q: unexpected backup for an uninstalled target", entry.Backup)
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+			continue
 		}
 		_, targetErr := operations.stat(entry.Target)
 		if targetErr != nil && !errors.Is(targetErr, os.ErrNotExist) {

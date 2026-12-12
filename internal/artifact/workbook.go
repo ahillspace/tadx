@@ -1022,12 +1022,8 @@ func replaceDirectory(ctx context.Context, staging, target, original string, ope
 		}
 		// Editors do not take the workspace lock. Verify the displaced tree
 		// so even a save immediately before the rename participates.
-		displaced, err := artifactTreeFingerprint(ctx, backup)
-		if err != nil {
-			return nil, restore(fmt.Errorf("inspect displaced artifact: %w", err))
-		}
-		if displaced != original {
-			return nil, restore(errors.New("artifact changed during pull; review local changes before retrying"))
+		if err := verifyPullSnapshot(ctx, backup, original); err != nil {
+			return nil, restore(err)
 		}
 	}
 	if err := operations.rename(staging, target); err != nil {

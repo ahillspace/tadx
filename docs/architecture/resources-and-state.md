@@ -107,6 +107,9 @@ It protects local edits with the saved baseline fingerprint and requires overwri
 Standalone workbook, flow, Pulse definition, and lineage pulls compare the displaced directory with the snapshot taken during the edit check.
 If the directory changed during staging, the pull stops and attempts to restore the changed directory, even with `--overwrite`.
 [`WorkbookBundleManager.Pull`](../../internal/artifact/bundle.go) stages the workbook and datasources, journals the installation, and recovers interrupted bundle transactions.
+The bundle journals the original directory fingerprints from the edit checks and verifies each displaced directory before installing its replacement.
+If a save conflicts with installation, the installer restores that directory and rolls back earlier installations.
+Cleanup preserves a changed backup and the journal for recovery.
 Artifact mutations acquire the workspace lifecycle lease and exclusive artifact lock before reconciling shared bundle journals.
 Managed directory admission runs before journal recovery, including legacy marker cleanup, and before acquisition creates roots or stages content.
 Flow, Pulse-definition, and standalone-lineage acquisition share the same parent and destination checks as preview and metadata selection.

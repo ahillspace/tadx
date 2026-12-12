@@ -3,11 +3,14 @@ package artifact
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ahillspace/tadx/internal/commitguard"
 )
 
 func TestWorkbookBundleRejectsLaterDirtyDependencyWithoutChangingAnyArtifact(t *testing.T) {
@@ -350,5 +353,168 @@ func assertFileContent(t *testing.T, path, want string) {
 	}
 	if string(content) != want {
 		t.Fatalf("%s = %q, want %q", path, content, want)
+	}
+}
+
+func TestWorkbookBundlePreservesConcurrentSave(t *testing.T) {
+	for _, kind := range []string{"dependency", "workbook"} {
+		for _, phase := range []string{"admission", "displacement"} {
+			t.Run(kind+"/"+phase, func(t *testing.T) {
+				workspace := createDatasourceWorkspace(t)
+				manager := NewWorkbookBundleManager(nil)
+				first, err := manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v1"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				input := validWorkbookBundle(t, workspace, "v2")
+				path := first.Workbook.CanonicalPath
+				if kind == "dependency" {
+					path = first.Datasources[1].CanonicalPath
+					input.Workbook.Overwrite = true
+				}
+				root := filepath.Dir(filepath.Dir(first.Workbook.ArtifactPath))
+				want := previewTree(t, root)
+				rel, err := filepath.Rel(root, path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want[rel] = "saved"
+				save := func() error { return os.WriteFile(path, []byte("saved"), 0o600) }
+				ctx := t.Context()
+				if phase == "admission" {
+					ctx = commitguard.WithAdmission(ctx, func(context.Context) error { return save() })
+				} else {
+					rename := manager.operations.rename
+					manager.operations.rename = func(from, to string) error {
+						if from == filepath.Dir(path) {
+							if err := save(); err != nil {
+								return err
+							}
+						}
+						return rename(from, to)
+					}
+				}
+				if _, err := manager.Pull(ctx, input); err == nil || !strings.Contains(err.Error(), "changed") {
+					t.Errorf("save conflict = %v", err)
+				}
+				assertFileContent(t, path, "saved")
+				if !maps.Equal(want, previewTree(t, root)) {
+					t.Fatal("bundle changed another file or left transaction state")
+				}
+			})
+		}
+	}
+}
+
+func TestWorkbookBundleRejectsNewlyOccupiedDestination(t *testing.T) {
+	for _, phase := range []string{"admission", "journal"} {
+		t.Run(phase, func(t *testing.T) {
+			workspace := createDatasourceWorkspace(t)
+			input := validWorkbookBundle(t, workspace, "v1")
+			item := input.Datasources[1].Metadata
+			plan, err := PreviewPull(t.Context(), PullPreview{Workspace: workspace, Kind: "datasource", Name: item.Name, LUID: item.TableauID, ServerOrigin: item.SourceServerOrigin, SiteLUID: item.SourceSiteLUID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(workspace, filepath.FromSlash(plan.Path))
+			manager := NewWorkbookBundleManager(nil)
+			ctx := t.Context()
+			if phase == "admission" {
+				ctx = commitguard.WithAdmission(ctx, func(context.Context) error {
+					writeBundleFixture(t, target, "saved")
+					return nil
+				})
+			} else {
+				link := manager.operations.link
+				manager.operations.link = func(from, to string) error {
+					if filepath.Base(to) == filepath.Base(bundleJournalPath(workspace)) {
+						writeBundleFixture(t, target, "saved")
+					}
+					return link(from, to)
+				}
+			}
+			if _, err := manager.Pull(ctx, input); err == nil {
+				t.Error("bundle took a path occupied after preparation")
+			}
+			assertFileContent(t, filepath.Join(target, "payload"), "saved")
+			assertNoArtifactStaging(t, workspace)
+			if _, err := os.Stat(bundleJournalPath(workspace)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("journal remains: %v", err)
+			}
+			entries, err := os.ReadDir(filepath.Dir(target))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("expected only the occupying directory: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestWorkbookBundlePreservesChangedCommittedBackup(t *testing.T) {
+	workspace := createDatasourceWorkspace(t)
+	manager := NewWorkbookBundleManager(nil)
+	first, err := manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backup string
+	rename := manager.operations.rename
+	manager.operations.rename = func(from, to string) error {
+		if from == first.Datasources[0].ArtifactPath {
+			backup = to
+		}
+		return rename(from, to)
+	}
+	link := manager.operations.link
+	manager.operations.link = func(from, to string) error {
+		if filepath.Base(to) == filepath.Base(bundleCommittedPath(workspace)) {
+			if err := os.WriteFile(filepath.Join(backup, "Sales.tdsx"), []byte("saved"), 0o600); err != nil {
+				return err
+			}
+		}
+		return link(from, to)
+	}
+	result, err := manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v2"))
+	if err != nil || !strings.Contains(strings.Join(result.Workbook.Warnings, " "), "cleanup is incomplete") {
+		t.Errorf("committed cleanup: warnings=%v, err=%v", result.Workbook.Warnings, err)
+	}
+	assertFileContent(t, first.Datasources[0].CanonicalPath, "datasource-1-v2")
+	assertFileContent(t, filepath.Join(backup, "Sales.tdsx"), "saved")
+	if err := recoverBundleTransaction(workspace, defaultDirectoryOperations()); err == nil || !strings.Contains(err.Error(), "recovery conflict") {
+		t.Fatalf("restart discarded changed backup: %v", err)
+	}
+	assertFileContent(t, filepath.Join(backup, "Sales.tdsx"), "saved")
+}
+
+func TestWorkbookBundleRetainsSaveWhenRestoreFails(t *testing.T) {
+	workspace := createDatasourceWorkspace(t)
+	manager := NewWorkbookBundleManager(nil)
+	first, err := manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := first.Datasources[0]
+	var backup string
+	rename := manager.operations.rename
+	manager.operations.rename = func(from, to string) error {
+		if from == item.ArtifactPath {
+			backup = to
+			if err := os.WriteFile(item.CanonicalPath, []byte("saved"), 0o600); err != nil {
+				return err
+			}
+		} else if from == backup {
+			return errors.New("restore denied")
+		}
+		return rename(from, to)
+	}
+	_, err = manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v2"))
+	if err == nil || backup == "" || !strings.Contains(err.Error(), "restore denied") || !strings.Contains(err.Error(), filepath.Base(backup)) || strings.Contains(err.Error(), workspace) {
+		t.Fatalf("failed restore = %v", err)
+	}
+	if err := recoverBundleTransaction(workspace, defaultDirectoryOperations()); err == nil || !strings.Contains(err.Error(), "recovery conflict") {
+		t.Fatalf("restart lost the conflict = %v", err)
+	}
+	assertFileContent(t, filepath.Join(backup, filepath.Base(item.CanonicalPath)), "saved")
+	if _, err := os.Stat(bundleJournalPath(workspace)); err != nil {
+		t.Fatalf("missing recovery journal: %v", err)
 	}
 }

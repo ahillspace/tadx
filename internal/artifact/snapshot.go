@@ -18,6 +18,19 @@ func artifactTreeFingerprint(ctx context.Context, root string) (string, error) {
 	return tree, err
 }
 
+// verifyPullSnapshot checks the tree captured with a pull's dirty check.
+// The path may be a temporary backup, so callers report the live destination.
+func verifyPullSnapshot(ctx context.Context, path, original string) error {
+	actual, err := artifactTreeFingerprint(ctx, path)
+	if err != nil {
+		return fmt.Errorf("inspect existing artifact: %w", err)
+	}
+	if actual != original {
+		return errors.New("artifact changed during pull; review local changes before retrying")
+	}
+	return nil
+}
+
 // artifactSnapshotFingerprints feeds the canonical file into both digests in
 // the same read. The tree digest retains its existing byte-for-byte format.
 func artifactSnapshotFingerprints(ctx context.Context, root, canonical string, maxEntries int, observe func(string, bool)) (string, string, error) {
