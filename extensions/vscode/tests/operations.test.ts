@@ -270,6 +270,26 @@ test('upload inspection keeps the operation failure and the confirmed write rece
   assert.deepEqual(entry.result, document);
 });
 
+test('upload inspection reports partial completion and displays both item outcomes', async () => {
+  const document = { operation_id: 'op-1', operation: 'workbook.publish', status: 'partial_failure',
+    error: { summary: 'One upload failed.', outcome: 'partial' },
+    output: { status: 'partial_failure', items: [
+      { selector: 'Revenue', status: 'succeeded' },
+      { selector: 'Costs', status: 'failed', error: { summary: 'Permission denied.' } },
+    ] } };
+  const client = new TadxClient('tadx', { runner: async () => ({ stdout: JSON.stringify(document), stderr: '', exitCode: 0 }) });
+  const h = harness({ inspectOperation: id => client.inspectOperation(id) });
+  await h.operations.upload(upload, 'Department/Ops');
+  const entry = h.operations.entries[0]!;
+  assert.equal(await h.operations.inspect(entry.key), 'partial');
+  assert.equal(entry.state, 'partial');
+  assert.deepEqual(entry.result, document);
+  assert.deepEqual(h.displayed.at(-1)?.items, [
+    { name: 'Revenue', state: 'succeeded', message: undefined },
+    { name: 'Costs', state: 'failed', message: 'Permission denied.' },
+  ]);
+});
+
 test('failed status inspection preserves the prior receipt, identity, and state', async () => {
   let inspected: string | undefined;
   const h = harness({ inspectOperation: async operationId => {

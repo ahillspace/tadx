@@ -165,7 +165,7 @@ export class TadxClient {
     if (!isObject(document)) throw new TadxError('TADX returned an unexpected JSON document.', 'contract', undefined, result.exitCode, result.stderr);
     const inspectedFailure = args[0] === 'job' && args[1] === 'inspect' && args[2] === '--operation-id'
       && document.operation_id === args[3] && typeof document.operation === 'string' && document.operation.length > 0
-      && typeof document.status === 'string' && ['failed', 'partial', 'unknown'].includes(document.status)
+      && typeof document.status === 'string' && ['failed', 'partial', 'partial_failure', 'unknown'].includes(document.status)
       && isObject(document.error);
     if (result.exitCode !== 0 || 'error' in document && !inspectedFailure) {
       const summary = isObject(document.error) && typeof document.error.summary === 'string'
