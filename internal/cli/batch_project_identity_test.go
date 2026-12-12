@@ -76,12 +76,14 @@ func TestProjectCreateBatchRejectsSiblingNameAliases(t *testing.T) {
 
 func TestProjectListBatchDistinguishesFilters(t *testing.T) {
 	for _, tc := range []struct {
-		name, flag, second string
-		duplicate          bool
+		name      string
+		flags     []string
+		second    string
+		duplicate bool
 	}{
-		{"cached", "--cache", "Operations", false},
-		{"bounded", "--limit=5", "Operations", false},
-		{"duplicate", "--cache", "Revenue", true},
+		{"cached", []string{"--cache"}, "Operations", false},
+		{"bounded", []string{"--limit=5", "--parent-id", "parent-1"}, "Operations", false},
+		{"duplicate", []string{"--cache"}, "Revenue", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service := &projectIdentityCreator{}
@@ -98,7 +100,8 @@ func TestProjectListBatchDistinguishesFilters(t *testing.T) {
 			}
 			attachBatchWithOptions(root, command, capability.BatchOptions()["project.list"], capture, factory)
 			file := batchFile(t, `{"items":[{"name":"Revenue"},{"name":"`+tc.second+`"}]}`)
-			root.SetArgs([]string{"content", "project", "list", "--environment", "test", "--parent-id", "parent-1", tc.flag, "--batch-file", file})
+			args := []string{"content", "project", "list", "--environment", "test", "--batch-file", file}
+			root.SetArgs(append(args, tc.flags...))
 			err = root.ExecuteContext(t.Context())
 			if tc.duplicate {
 				if err == nil || !strings.Contains(err.Error(), "duplicates") || service.calls.Load() != 0 {
