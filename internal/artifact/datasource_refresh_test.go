@@ -161,3 +161,133 @@ func TestDatasourceRefreshRejectsRedirectedRoot(t *testing.T) {
 		t.Fatalf("redirected root changed during cleanup: %v, error = %v", entries, err)
 	}
 }
+
+// Leave the previous generation exactly where a cleanup failure would leave
+// it, including the unconfirmed suffix if marking it committed also fails.
+func retainedDatasourceRefresh(t *testing.T, pending bool) (string, DatasourcePullResult, string) {
+	t.Helper()
+	manager, input, _ := datasourceRefresh(t)
+	rename := manager.operations.rename
+	var backup string
+	manager.operations.removeAll = func(path string) error {
+		if strings.HasPrefix(filepath.Base(path), datasourceBackupPrefix) {
+			backup = path
+			return errors.New("backup busy")
+		}
+		return os.RemoveAll(path)
+	}
+	manager.operations.rename = func(from, to string) error {
+		if from == backup {
+			if pending {
+				return errors.New("mark denied")
+			}
+			backup = to
+		}
+		return rename(from, to)
+	}
+	latest, err := manager.Pull(t.Context(), input)
+	if err != nil || len(latest.Warnings) == 0 || backup == "" || strings.HasSuffix(backup, datasourcePendingSuffix) != pending {
+		t.Fatalf("refresh=%#v backup=%q err=%v", latest, backup, err)
+	}
+	assertFileContent(t, filepath.Join(backup, input.Filename), "original")
+	assertFileContent(t, latest.CanonicalPath, "refresh")
+	return input.Workspace, latest, backup
+}
+
+func TestRemovedDatasourceStaysRemovedAfterRecovery(t *testing.T) {
+	for _, operation := range []string{"move", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			workspace, latest, backup := retainedDatasourceRefresh(t, false)
+			metadata := validDatasourceMetadata("Other site", "ds-1")
+			metadata.SourceSiteLUID = "other-site"
+			other, err := NewDatasourceManager(nil).Pull(t.Context(), DatasourcePull{
+				Workspace: createDatasourceWorkspace(t), Filename: "Other.tds",
+				PayloadPath: PayloadFile(t, []byte("other site")), Metadata: metadata,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			unrelated := filepath.Join(filepath.Dir(backup), datasourceBackupPrefix+"other"+datasourcePendingSuffix)
+			if err := os.Rename(other.ArtifactPath, unrelated); err != nil {
+				t.Fatal(err)
+			}
+
+			selector := Selector{Kind: "datasource", LUID: "ds-1"}
+			expected, err := ResolveRemovalSource(t.Context(), workspace, selector)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertFileContent(t, filepath.Join(backup, "Sales.tds"), "original")
+			destination := createMoveTestWorkspace(t, "destination")
+			if operation == "move" {
+				request := MoveRequest{SourceWorkspace: workspace, DestinationWorkspace: destination, Selector: selector}
+				if _, err := PreviewMove(t.Context(), request); err != nil {
+					t.Fatal(err)
+				}
+				assertFileContent(t, filepath.Join(backup, "Sales.tds"), "original")
+				_, err = Move(t.Context(), request)
+			} else {
+				_, err = Delete(t.Context(), DeleteRequest{Workspace: workspace, Expected: expected})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertFileContent(t, filepath.Join(unrelated, "Other.tds"), "other site")
+			_, err = NewDatasourceManager(nil).Pull(t.Context(), DatasourcePull{
+				Workspace: workspace, Filename: "Other.tds",
+				PayloadPath: PayloadFile(t, []byte("other")), Metadata: validDatasourceMetadata("Other", "ds-2"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(latest.ArtifactPath); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("source reappeared after %s: %v", operation, err)
+			}
+			if operation == "move" {
+				assertFileContent(t, filepath.Join(destination, filepath.FromSlash(expected.CanonicalPath)), "refresh")
+			}
+		})
+	}
+}
+
+func TestDatasourceRemovalPreservesUnresolvedBackup(t *testing.T) {
+	for _, operation := range []string{"move", "delete"} {
+		for _, failure := range []string{"pending", "cleanup"} {
+			t.Run(operation+"/"+failure, func(t *testing.T) {
+				workspace, latest, backup := retainedDatasourceRefresh(t, failure == "pending")
+				selector := Selector{Kind: "datasource", LUID: "ds-1"}
+				expected, err := Resolve(t.Context(), workspace, selector)
+				if err != nil {
+					t.Fatal(err)
+				}
+				destination := createMoveTestWorkspace(t, "destination")
+				remove := func(path string) error {
+					if path == backup {
+						return errors.New("cleanup denied")
+					}
+					return os.RemoveAll(path)
+				}
+				if operation == "move" {
+					request := MoveRequest{SourceWorkspace: workspace, DestinationWorkspace: destination, Selector: selector}
+					if _, err := PreviewMove(t.Context(), request); (err != nil) != (failure == "pending") {
+						t.Errorf("move preview error = %v", err)
+					}
+					_, err = moveWithOperations(t.Context(), request, moveOperations{removeAll: remove})
+				} else {
+					if _, err := ResolveRemovalSource(t.Context(), workspace, selector); (err != nil) != (failure == "pending") {
+						t.Errorf("delete preview error = %v", err)
+					}
+					_, err = deleteWithOperations(t.Context(), DeleteRequest{Workspace: workspace, Expected: expected}, deleteOperations{removeAll: remove})
+				}
+				if err == nil || !strings.Contains(err.Error(), filepath.Base(backup)) {
+					t.Errorf("unresolved %s backup: %v", failure, err)
+				}
+				assertFileContent(t, latest.CanonicalPath, "refresh")
+				assertFileContent(t, filepath.Join(backup, "Sales.tds"), "original")
+				if _, err := os.Stat(filepath.Join(destination, filepath.FromSlash(expected.Path))); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("destination changed: %v", err)
+				}
+			})
+		}
+	}
+}

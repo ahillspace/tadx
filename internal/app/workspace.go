@@ -363,7 +363,7 @@ func (a *workspaceRuntime) ResolveArtifact(ctx context.Context, input workspacea
 	if input.ExpectedArtifact != nil {
 		selector.Expected = new(artifactItem(*input.ExpectedArtifact))
 	}
-	item, err := artifact.Resolve(ctx, workspace.Root, selector)
+	item, err := artifact.ResolveRemovalSource(ctx, workspace.Root, selector)
 	if err != nil {
 		return workspaceaction.ArtifactTarget{}, mapArtifactResolutionError("workspace.artifact.delete", workspace.Name, input.LUID, err)
 	}

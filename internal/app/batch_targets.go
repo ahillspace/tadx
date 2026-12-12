@@ -51,7 +51,7 @@ func (r batchTargetResolver) ResolveBatchArtifact(ctx context.Context, input wor
 	if err != nil {
 		return workspaceaction.Workspace{}, workspaceaction.ArtifactTarget{}, batchPreparationError(ctx, "", "", err)
 	}
-	item, err := artifact.Resolve(ctx, workspace.Root, artifact.Selector{Kind: input.Kind, LUID: input.LUID, Path: input.Path, ExpectedWorkspaceID: workspace.ID})
+	item, err := artifact.ResolveRemovalSource(ctx, workspace.Root, artifact.Selector{Kind: input.Kind, LUID: input.LUID, Path: input.Path, ExpectedWorkspaceID: workspace.ID})
 	if err != nil {
 		return workspaceaction.Workspace{}, workspaceaction.ArtifactTarget{}, batchPreparationError(ctx, "", "", mapArtifactResolutionError(batchinput.Operation(ctx), workspace.Name, input.LUID, err))
 	}

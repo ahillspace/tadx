@@ -31,6 +31,19 @@ func defaultDeleteOperations() deleteOperations {
 	return deleteOperations{rename: fsreplace.Rename, removeAll: os.RemoveAll}
 }
 
+// ResolveRemovalSource checks a delete or move source without changing its
+// recovery state. Execution rechecks under the source workspace lock.
+func ResolveRemovalSource(ctx context.Context, workspace string, selector Selector) (Item, error) {
+	source, err := Resolve(ctx, workspace, selector)
+	if err != nil {
+		return Item{}, err
+	}
+	if _, err := datasourceRemovalBackups(ctx, workspace, source); err != nil {
+		return Item{}, withWorkspaceRelativePaths(err, workspace)
+	}
+	return source, nil
+}
+
 // Delete revalidates and removes one exact managed artifact.
 func Delete(ctx context.Context, request DeleteRequest) (Item, error) {
 	item, err := deleteWithOperations(ctx, request, defaultDeleteOperations())
@@ -69,6 +82,9 @@ func deleteWithOperations(ctx context.Context, request DeleteRequest, operations
 	// boundary, so assert non-escape locally before joining onto the root.
 	if pathspec.Escapes(current.Path) {
 		return Item{}, fmt.Errorf("artifact path escapes workspace root: %q", current.Path)
+	}
+	if err := retireDatasourceBackups(ctx, root, current, operations.removeAll); err != nil {
+		return Item{}, err
 	}
 	target := filepath.Join(root, filepath.FromSlash(current.Path))
 	parent := filepath.Dir(target)
