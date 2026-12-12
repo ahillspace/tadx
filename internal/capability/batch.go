@@ -53,7 +53,8 @@ var canonicalBatchOptions = sync.OnceValue(func() map[string]batchspec.Options {
 	selectors("project.create", "name")
 	selectors("project.inspect", "id", "project")
 	selectors("project.update", "id", "project")
-	selectors("project.list", "parent-id")
+	// Live --all can refresh the cache, but the filters still identify independent reads.
+	result["project.list"] = batchspec.Options{Selectors: []string{"parent-id"}, RequestIdentity: true}
 	selectors("content.label.list", "target-id")
 	selectors("content.label.update", "id", "target-id")
 	for _, kind := range []string{"database", "table", "column"} {

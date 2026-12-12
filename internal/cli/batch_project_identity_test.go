@@ -16,7 +16,8 @@ import (
 
 type projectIdentityCreator struct{ calls atomic.Int32 }
 
-func (*projectIdentityCreator) ListProjects(context.Context, projectops.ListInput) (projectops.ListOutput, error) {
+func (p *projectIdentityCreator) ListProjects(context.Context, projectops.ListInput) (projectops.ListOutput, error) {
+	p.calls.Add(1)
 	return projectops.ListOutput{}, nil
 }
 func (*projectIdentityCreator) InspectProject(context.Context, projectops.InspectInput) (projectops.InspectOutput, error) {
@@ -63,6 +64,43 @@ func TestProjectCreateBatchRejectsSiblingNameAliases(t *testing.T) {
 			root.SetArgs([]string{"content", "project", "create", "--environment", "test", "--batch-file", batchFile(t, string(body))})
 			err = root.ExecuteContext(t.Context())
 			if tc.conflict {
+				if err == nil || !strings.Contains(err.Error(), "duplicates") || service.calls.Load() != 0 {
+					t.Fatalf("calls=%d err=%v", service.calls.Load(), err)
+				}
+			} else if err != nil || service.calls.Load() != 2 {
+				t.Fatalf("calls=%d err=%v", service.calls.Load(), err)
+			}
+		})
+	}
+}
+
+func TestProjectListBatchDistinguishesFilters(t *testing.T) {
+	for _, tc := range []struct {
+		name, flag, second string
+		duplicate          bool
+	}{
+		{"cached", "--cache", "Operations", false},
+		{"bounded", "--limit=5", "Operations", false},
+		{"duplicate", "--cache", "Revenue", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &projectIdentityCreator{}
+			factory := func(renderer Renderer) *cobra.Command {
+				root := &cobra.Command{Use: "tadx", SilenceErrors: true, SilenceUsage: true}
+				root.AddCommand(contentcli.New(contentcli.Dependencies{ProjectLister: service, ProjectInspector: service, Renderer: renderer}, "project.list"))
+				return root
+			}
+			capture := &batchCollector{}
+			root := factory(capture)
+			command, _, err := root.Find([]string{"content", "project", "list"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			attachBatchWithOptions(root, command, capability.BatchOptions()["project.list"], capture, factory)
+			file := batchFile(t, `{"items":[{"name":"Revenue"},{"name":"`+tc.second+`"}]}`)
+			root.SetArgs([]string{"content", "project", "list", "--environment", "test", "--parent-id", "parent-1", tc.flag, "--batch-file", file})
+			err = root.ExecuteContext(t.Context())
+			if tc.duplicate {
 				if err == nil || !strings.Contains(err.Error(), "duplicates") || service.calls.Load() != 0 {
 					t.Fatalf("calls=%d err=%v", service.calls.Load(), err)
 				}
