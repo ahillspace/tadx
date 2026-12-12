@@ -90,28 +90,38 @@ func helpPathTokens(args []string) []string {
 // ValidateHelpArgs validates a help-bearing invocation before Cobra dispatches
 // a grouping command's built-in help short circuit.
 func ValidateHelpArgs(root *cobra.Command, args []string) error {
-	if end := slices.Index(args, "--"); end >= 0 {
-		args = args[:end]
-	}
+	// Avoid walking the command tree for ordinary invocations. Only the
+	// flag-aware walk below can distinguish help from an option value.
 	if root == nil || !slices.ContainsFunc(args, isHelpArgument) {
 		return nil
 	}
+	if end := slices.Index(args, "--"); end >= 0 {
+		args = args[:end]
+	}
 	target := root
 	var path []string
+	var findErr error
 	explicit, invalid := false, false
+	helpFlag, pathClosed := false, false
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		if strings.HasPrefix(arg, "-") {
 			if isHelpArgument(arg) {
+				helpFlag = true
 				continue
 			}
 			flag, separate := argumentFlag(target, arg)
 			if flag == nil {
-				break // Leave unrecognized options and their possible values to Cobra.
+				// Keep looking for flags without adding possible option values to the path.
+				pathClosed = true
+				continue
 			}
 			if separate && flag.NoOptDefVal == "" {
 				index++
 			}
+			continue
+		}
+		if pathClosed {
 			continue
 		}
 		if !explicit && len(path) == 0 && arg == "help" {
@@ -124,7 +134,9 @@ func ValidateHelpArgs(root *cobra.Command, args []string) error {
 		}
 		next, remaining, err := target.Find([]string{arg})
 		if err != nil {
-			return helpPathError(root, target, path, err)
+			findErr = err
+			pathClosed = true
+			continue
 		}
 		if len(remaining) != 0 {
 			invalid = true
@@ -135,6 +147,12 @@ func ValidateHelpArgs(root *cobra.Command, args []string) error {
 		if !explicit && target.Runnable() && !target.HasSubCommands() {
 			return nil
 		}
+	}
+	if !helpFlag {
+		return nil
+	}
+	if findErr != nil {
+		return helpPathError(root, target, path, findErr)
 	}
 	// Keep the established root-help fallback for the unregistered config spelling.
 	if invalid && !(len(path) == 1 && path[0] == "config" && !explicit) {
