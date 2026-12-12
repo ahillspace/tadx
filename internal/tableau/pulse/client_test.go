@@ -454,6 +454,17 @@ func TestCreateSubscriptionReceipt(t *testing.T) {
 		wantFollowed bool
 		wantID       string
 	}{
+		{"null acknowledgement fields", 200, `{"subscription_id":"sub-1","metric_id":null,"follower":null}`, true, "sub-1"},
+		{"null metric", 201, `{"subscriptions":[{"id":"sub-1","metric_id":null}]}`, true, "sub-1"},
+		{"null follower", 201, `{"subscriptions":[{"id":"sub-1","follower":null}]}`, true, "sub-1"},
+		{"empty row ID", 201, `{"subscriptions":[{"id":"","follower":{"group_id":"group-1"}}]}`, true, ""},
+		{"null row ID", 201, `{"subscriptions":[{"id":null,"follower":{"group_id":"group-1"}}]}`, true, ""},
+		{"empty envelope ID", 201, `{"subscription_id":"","subscriptions":[{"id":"sub-1"}]}`, true, "sub-1"},
+		{"null envelope ID", 201, `{"subscription_id":null,"subscriptions":[{"id":"sub-1"}]}`, true, "sub-1"},
+		{"padded metric", 201, `{"subscriptions":[{"id":"sub-1","metric_id":" metric-1 "}]}`, false, ""},
+		{"empty metric", 201, `{"subscriptions":[{"id":"sub-1","metric_id":""}]}`, false, ""},
+		{"nonstring ID", 201, `{"subscriptions":[{"id":false,"follower":{"group_id":"group-1"}}]}`, false, ""},
+		{"missing evidence", 201, `{"subscriptions":[{"id":"","follower":null}]}`, false, ""},
 		{"ID acknowledgement", 200, `{"subscription_id":"sub-1"}`, true, "sub-1"},
 		{"matching acknowledgement", 200, `{"subscription_id":"sub-1","id":"sub-1","metric_id":"metric-1","follower":{"group_id":"group-1"}}`, true, "sub-1"},
 		{"different relationship", 200, `{"subscription_id":"sub-1","metric_id":"other","follower":{"user_id":"other"}}`, false, ""},

@@ -714,11 +714,30 @@ func decodeFollower(follower map[string]any) (string, string, string) {
 	return typeName, luid, first(stringValue(follower["name"]), stringValue(user["name"]), stringValue(group["name"]))
 }
 
+// Follow receipts can omit optional identities with nulls or empty IDs.
+// Leave malformed values in place for the shared subscription checks.
+func normalizeFollowReceipt(record map[string]any) {
+	for _, fields := range []map[string]any{record, asMap(record["subscription"])} {
+		for _, key := range []string{"id", "subscription_id", "metric_id", "follower"} {
+			if fields[key] == nil {
+				delete(fields, key)
+			}
+		}
+		if id, ok := fields["id"].(string); ok && strings.TrimSpace(id) == "" {
+			delete(fields, "id")
+		}
+		if fields["subscription_id"] == "" {
+			delete(fields, "subscription_id")
+		}
+	}
+}
+
 func decodeFollowReceipt(response tableau.Response, input CreateSubscriptionRequest) (string, error) {
 	var receipt map[string]any
 	if json.Unmarshal(response.Body, &receipt) != nil {
 		return "", errors.New("invalid Pulse follow response")
 	}
+	normalizeFollowReceipt(receipt)
 	sub := Subscription{MetricLUID: input.MetricLUID, FollowerType: input.FollowerType, FollowerLUID: input.FollowerLUID}
 	switch response.StatusCode {
 	case http.StatusOK:
@@ -732,6 +751,10 @@ func decodeFollowReceipt(response tableau.Response, input CreateSubscriptionRequ
 			return "", errors.New("Pulse follow response requires a single subscription")
 		}
 		row := asMap(rows[0])
+		normalizeFollowReceipt(row)
+		if metric, ok := row["metric_id"].(string); ok && metric != strings.TrimSpace(metric) {
+			return "", errors.New("invalid Pulse follow metric identity")
+		}
 		if stringValue(row["id"]) == "" && row["follower"] == nil {
 			return "", errors.New("Pulse follow response omitted subscription and follower identities")
 		}
