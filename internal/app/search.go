@@ -248,66 +248,54 @@ func (s globalSearchSource) searchAll(ctx context.Context, input searchaction.In
 			nativeTypes = append(nativeTypes, kind)
 		}
 	}
-	if state.Phase == combinedSearchContent {
-		page, err := executeBoundedAppSearch(ctx, s.native, resourcesearch.Input{
+	var page resourcesearch.Page
+	includeContent := state.Phase == combinedSearchContent
+	if includeContent {
+		page, err = executeBoundedAppSearch(ctx, s.native, resourcesearch.Input{
 			Types: nativeTypes, Terms: input.Terms,
 			ProjectPath: input.ProjectPath, Owner: input.Owner, Cursor: state.Source, Limit: input.Limit,
 		}, budget)
 		if err != nil {
 			return searchaction.Result{}, err
 		}
+		page.Total = 0
 		if page.NextCursor != "" {
 			if len(page.NextCursor) > maxCombinedSourceBytes {
 				return searchaction.Result{}, errors.New("native search continuation exceeded the combined cursor bound")
 			}
-			page.Total = 0
-			page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchContent, Source: page.NextCursor})
+			state.Source = page.NextCursor
+			page.NextCursor = encodeCombinedSearchCursor(state)
 			return searchResult(page, nil), nil
 		}
 		// A dedicated cursor cannot recover hits beyond the native search window.
 		page.UnresolvedMoreAvailable = page.UnresolvedMoreAvailable || page.MoreAvailable
+		state.Phase, state.Source = combinedSearchDedicated, ""
 		if len(page.Items) == budget {
-			page.Total = 0
-			page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchDedicated})
+			page.NextCursor = encodeCombinedSearchCursor(state)
 			return searchResult(page, nil), nil
 		}
-		state.Phase = combinedSearchDedicated
-		state.Source = ""
-		remaining := budget - len(page.Items)
-		dedicatedPage, err := executeBoundedAppSearch(ctx, s.dedicated, resourcesearch.Input{
-			Types: dedicatedTypes, Terms: input.Terms,
-			ProjectPath: input.ProjectPath, Owner: input.Owner, Limit: input.Limit,
-		}, remaining)
-		if err != nil {
-			return searchaction.Result{}, err
-		}
-		page.Items = append(page.Items, dedicatedPage.Items...)
-		page.Total = 0
-		page.Warnings = append(page.Warnings, dedicatedPage.Warnings...)
-		if dedicatedPage.TableauRequestID != "" {
-			page.TableauRequestID = dedicatedPage.TableauRequestID
-		}
-		if dedicatedPage.NextCursor != "" {
-			if len(dedicatedPage.NextCursor) > maxCombinedSourceBytes {
-				return searchaction.Result{}, errors.New("dedicated search continuation exceeded the combined cursor bound")
-			}
-			page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchDedicated, Source: dedicatedPage.NextCursor})
-		}
-		return searchResult(page, nil), nil
 	}
-	page, err := executeBoundedAppSearch(ctx, s.dedicated, resourcesearch.Input{
+	dedicated, err := executeBoundedAppSearch(ctx, s.dedicated, resourcesearch.Input{
 		Types: dedicatedTypes, Terms: input.Terms,
 		ProjectPath: input.ProjectPath, Owner: input.Owner, Cursor: state.Source, Limit: input.Limit,
-	}, budget)
+	}, budget-len(page.Items))
 	if err != nil {
 		return searchaction.Result{}, err
 	}
-	page.Total = 0
-	if page.NextCursor != "" {
-		if len(page.NextCursor) > maxCombinedSourceBytes {
+	if includeContent {
+		page.Items = append(page.Items, dedicated.Items...)
+		page.Warnings = append(page.Warnings, dedicated.Warnings...)
+		page.TableauRequestID = cmp.Or(dedicated.TableauRequestID, page.TableauRequestID)
+	} else {
+		page = dedicated
+		page.Total = 0
+	}
+	if dedicated.NextCursor != "" {
+		if len(dedicated.NextCursor) > maxCombinedSourceBytes {
 			return searchaction.Result{}, errors.New("dedicated search continuation exceeded the combined cursor bound")
 		}
-		page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchDedicated, Source: page.NextCursor})
+		state.Source = dedicated.NextCursor
+		page.NextCursor = encodeCombinedSearchCursor(state)
 	}
 	return searchResult(page, nil), nil
 }
