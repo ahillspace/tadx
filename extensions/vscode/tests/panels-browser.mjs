@@ -155,6 +155,35 @@ try {
     await artifact.screenshot({ path: resolve(output, 'artifact-dark.png'), fullPage: true });
   });
 
+  for (const [sourceKind, sourceId] of [['sites', 'production'], ['workspaces', 'work']]) {
+    await check(`bulk selection and type survive when ${sourceKind} load last`, async () => {
+      const page = await open('inventory');
+      await sendState(page, { inventorySource: { sourceKind, sourceId } });
+      const kind = page.locator('#kind');
+      const row = page.getByRole('checkbox', { name: 'Select Revenue overview', exact: true });
+      await kind.selectOption('workbook');
+      await row.check();
+      const pending = { ...snapshot, artifacts: [], busy: true };
+      await sendState(page, { snapshot: pending });
+      await sendState(page, { snapshot: { ...snapshot, busy: true } });
+      assert.equal(await kind.inputValue(), 'workbook');
+      assert.equal(await row.isChecked(), true);
+      assert.equal(await row.isDisabled(), true);
+      await sendState(page);
+      assert.equal(await row.isChecked(), true);
+      assert.equal(await row.isEnabled(), true);
+
+      // An empty inventory becomes authoritative even if only the busy flag changes.
+      await sendState(page, { snapshot: pending });
+      await page.evaluate(() => window.postMessage({ type: 'status', busy: false, errors: [] }, '*'));
+      await page.locator('.notice').filter({ hasText: 'An operation is in progress' }).waitFor({ state: 'detached' });
+      await sendState(page);
+      assert.equal(await kind.inputValue(), '');
+      assert.equal(await row.isChecked(), false);
+      await page.close();
+    });
+  }
+
   const inventory = await open('inventory');
   await check('mixed bulk actions, keyboard selection, filters, and pagination preserve intended keys', async () => {
     await sendState(inventory);

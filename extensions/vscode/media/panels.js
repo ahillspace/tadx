@@ -296,12 +296,25 @@
     else renderInventory();
     if (activeId) document.getElementById(activeId)?.focus();
   }
+  function reconcileSelection() {
+    const validRows = sourceRows();
+    // The other source can finish first during reload, leaving this one temporarily empty.
+    if (snapshot.busy && !validRows.length) return;
+    const action = state.sourceKind === 'sites' ? 'download' : 'upload';
+    state.selected = new Set([...state.selected].filter(key => validRows.some(row => row.key === key && canTransfer(row, action))).slice(0, 100));
+    if (state.kind && !validRows.some(row => row.kind === state.kind)) state.kind = '';
+  }
   window.addEventListener('message', event => {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
     if (message.type === 'error') { error = String(message.message || 'The action failed.'); render(); return; }
     if (message.type === 'status') {
+      const finished = snapshot.busy && !message.busy;
       snapshot = { ...snapshot, busy: message.busy, errors: message.errors };
+      if (finished) {
+        reconcileSelection();
+        persist();
+      }
       render();
       return;
     }
@@ -320,10 +333,7 @@
       state.kind = '';
       state.page = 0;
     }
-    const validRows = sourceRows();
-    const action = state.sourceKind === 'sites' ? 'download' : 'upload';
-    state.selected = new Set([...state.selected].filter(key => validRows.some(row => row.key === key && canTransfer(row, action))).slice(0, 100));
-    if (state.kind && !validRows.some(row => row.kind === state.kind)) state.kind = '';
+    reconcileSelection();
     initialized = true;
     persist();
     render();
