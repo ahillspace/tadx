@@ -119,7 +119,7 @@ export class Inventory {
     return this.load(key, reload, async signal => {
       const inventory = await this.client.siteInventory(alias, signal);
       return () => this.sites.set(alias, inventory);
-    });
+    }, () => this.sites.delete(alias));
   }
   loadWorkspace(name: string, reload = false): Promise<boolean> {
     const key = `workspace:${name}`;
@@ -129,7 +129,7 @@ export class Inventory {
       return () => this.locals.set(name, inventory);
     }, () => this.locals.delete(name));
   }
-  private load(key: string, reload: boolean, read: (signal: AbortSignal) => Promise<() => unknown>, onFailure?: () => void): Promise<boolean> {
+  private load(key: string, reload: boolean, read: (signal: AbortSignal) => Promise<() => unknown>, onFailure: () => void): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
     const existing = this.loading.get(key);
     if (existing && !reload) return existing.promise;
@@ -146,7 +146,7 @@ export class Inventory {
       return true;
     }, error => {
       if (current()) {
-        onFailure?.();
+        onFailure();
         this.errors.set(key, message(error));
       }
       return false;

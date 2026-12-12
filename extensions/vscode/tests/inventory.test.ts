@@ -94,6 +94,28 @@ test('a failed site read is not represented as an empty successful site', async 
   assert.match(inventory.snapshot().errors?.join(' ') ?? '', /Cache generation/);
 });
 
+test('a failed site reread removes stale downloads until ordinary selection retries', async () => {
+  let reads = 0;
+  const inventory = new Inventory(client({ siteInventory: async () => {
+    if (++reads === 2) throw new Error('Cache read failed.');
+    return site(reads === 1 ? 'Original' : 'Recovered');
+  } }));
+  await inventory.refresh();
+  const key = remoteArtifactKey('dev', site().artifacts[0]!);
+  assert.equal(inventory.transferSelection([key], 'remote')[0]?.artifact.name, 'Original');
+
+  await assert.rejects(inventory.reloadSite('dev'), /Cache read failed/);
+  const failed = inventory.snapshot();
+  assert.equal(failed.sources.sites[0]?.status, 'Unavailable');
+  assert.deepEqual(failed.artifacts.map(row => row.sourceKind), ['workspaces']);
+  assert.equal(inventory.selection(key), undefined);
+  assert.throws(() => inventory.transferSelection([key], 'remote'), /unavailable/);
+
+  assert.equal(await inventory.selectSite('dev'), true);
+  assert.deepEqual(inventory.snapshot().errors, []);
+  assert.equal(inventory.transferSelection([key], 'remote')[0]?.artifact.name, 'Recovered');
+});
+
 test('a failed workspace rescan invalidates its rows until ordinary selection retries', async () => {
   let scans = 0;
   const inventory = new Inventory(client({ workspaceInventory: async () => {
