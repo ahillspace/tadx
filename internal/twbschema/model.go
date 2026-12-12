@@ -230,7 +230,7 @@ func (m *contentModel) order() string {
 	if root.kind != "sequence" {
 		return "(" + render(root) + ")"
 	}
-	return "(" + strings.Join(renderKids(root), ", ") + ")"
+	return render(root)
 }
 
 // simplify folds single-member groups into their member, the way a group

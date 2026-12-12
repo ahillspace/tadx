@@ -409,6 +409,28 @@ func TestLookupDescribesAnElementsChildrenAndAttributes(t *testing.T) {
 	}
 }
 
+func TestLookupPreservesSequenceOccurrences(t *testing.T) {
+	schema, err := twbschema.Load("2026.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ path, want string }{
+		{"groupfilter > perspective", "(start, end)*"},
+		{"model-summary", "(clusters, anova)?"},
+	} {
+		for _, root := range []string{"workbook", "datasource"} {
+			elements, err := schema.Lookup(root, tt.path, "")
+			if err != nil {
+				t.Errorf("%s %s: %v", root, tt.path, err)
+			} else if len(elements) != 1 {
+				t.Errorf("%s %s: got %d elements, want 1", root, tt.path, len(elements))
+			} else if got := elements[0].Children; got != tt.want {
+				t.Errorf("%s %s: children = %q, want %q", root, tt.path, got, tt.want)
+			}
+		}
+	}
+}
+
 func TestLookupByPathNarrowsToOneElement(t *testing.T) {
 	elements := lookup(t, "workbook", "worksheet > table", "")
 	if len(elements) != 1 {
