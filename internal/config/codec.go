@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -42,7 +43,7 @@ func decodeConfiguration(data []byte) (Config, bool, error) {
 	if _, exists := fields["workspace"]; exists {
 		return Config{}, false, errors.New("workspace manifest supplied as CLI settings; use --config for CLI settings and --workspace for a registered workspace")
 	}
-	c := Config{Environments: make(map[string]Environment), Workspaces: make(map[string]WorkspaceRegistration), InvalidEnvironments: make(map[string]InvalidEntry), InvalidWorkspaces: make(map[string]InvalidEntry), unknownFields: make(map[string]*yaml.Node)}
+	c := Config{InvalidEnvironments: make(map[string]InvalidEntry), InvalidWorkspaces: make(map[string]InvalidEntry), unknownFields: make(map[string]*yaml.Node)}
 	for _, field := range slices.Sorted(maps.Keys(fields)) {
 		node := fields[field]
 		switch field {
@@ -107,75 +108,51 @@ func decodeConfiguration(data []byte) (Config, bool, error) {
 	if err := validateFile(c); err != nil {
 		return Config{}, false, err
 	}
-	// Decode known fields before migration, without allowing one bad default to stop load.
-	for name, invalid := range c.InvalidEnvironments {
-		invalid.environment, _ = decodeEnvironment(invalid.node)
-		c.InvalidEnvironments[name] = invalid
-		c.Environments[name] = invalid.environment
-	}
-	for name, invalid := range c.InvalidWorkspaces {
-		invalid.workspace, _ = decodeWorkspace(invalid.node)
-		c.InvalidWorkspaces[name] = invalid
-		c.Workspaces[name] = invalid.workspace
-	}
-	diagnosticCandidate := c
-	diagnosticCandidate.Environments = nil
-	diagnosticCandidate.Workspaces = nil
-	initial, err := classifyConfiguration(diagnosticCandidate)
+	classified, err := classifyConfiguration(c)
 	if err != nil {
 		return Config{}, false, err
 	}
-	migrated := false
-	// Migrate each reference separately. Failed migrations retain their original
-	// values and become deferred defaults or entry violations.
-	if looksLikePath(c.DefaultWorkspace) {
-		probe := c
-		probe.Environments = nil
-		probe.Workspaces = maps.Clone(c.Workspaces)
-		if next, changed, err := migrateLegacyWorkspaceDefaults(probe); err == nil && changed {
-			c.DefaultWorkspace, c.Workspaces = next.DefaultWorkspace, next.Workspaces
-			migrated = true
+	// Only legacy defaults need a combined registry, including quarantined roots.
+	// Leave unresolved references unchanged for explicit repair.
+	migrate := func(value string) (string, bool) {
+		if !filepath.IsAbs(value) {
+			return "", false
 		}
+		if c.Workspaces == nil {
+			c.Workspaces = classified.WorkspaceRegistrations()
+		}
+		return migrateLegacyWorkspaceDefault(c.Workspaces, value)
 	}
-	for _, alias := range slices.Sorted(maps.Keys(c.Environments)) {
-		environment := c.Environments[alias]
-		if !looksLikePath(environment.DefaultWorkspace) {
+	migrated := false
+	if name, ok := migrate(c.DefaultWorkspace); ok {
+		c.DefaultWorkspace = name
+		migrated = true
+	}
+	// Path defaults always fail logical name validation. Only migrate entries
+	// where the default is the sole violation.
+	for _, alias := range slices.Sorted(maps.Keys(classified.InvalidEnvironments)) {
+		entry := classified.InvalidEnvironments[alias]
+		if len(entry.Violations) != 1 || entry.Violations[0].Field != "default_workspace" {
 			continue
 		}
-		// Do not migrate another field inside an already quarantined entry.
-		if invalid, exists := initial.InvalidEnvironments[alias]; exists {
-			if len(invalid.Violations) != 1 || invalid.Violations[0].Field != "default_workspace" {
-				continue
+		if name, ok := migrate(entry.environment.DefaultWorkspace); ok {
+			if err := setNodeField(c.InvalidEnvironments[alias].node, "default_workspace", name); err != nil {
+				return Config{}, false, err
 			}
-		}
-		probe := c
-		probe.DefaultWorkspace = ""
-		probe.Environments = map[string]Environment{alias: environment}
-		probe.Workspaces = maps.Clone(c.Workspaces)
-		if next, changed, err := migrateLegacyWorkspaceDefaults(probe); err == nil && changed {
-			c.Environments[alias], c.Workspaces = next.Environments[alias], next.Workspaces
-			invalid := c.InvalidEnvironments[alias]
-			_ = setNodeField(invalid.node, "default_workspace", next.Environments[alias].DefaultWorkspace)
-			c.InvalidEnvironments[alias] = invalid
 			migrated = true
 		}
 	}
-	if !migrated {
-		c = initial
-	} else {
-		// Raw entries are authoritative for pre-existing mappings; generated migration
-		// registrations have no original node and are encoded from their typed values.
-		for alias := range c.InvalidEnvironments {
-			delete(c.Environments, alias)
-		}
+	if migrated {
+		// Keep original YAML authoritative except for newly generated registrations.
 		for name := range c.InvalidWorkspaces {
 			delete(c.Workspaces, name)
 		}
-		c, err = classifyConfiguration(c)
+		classified, err = classifyConfiguration(c)
 		if err != nil {
 			return Config{}, false, err
 		}
 	}
+	c = classified
 	c.sourceInvalidEnvironments = cloneInvalidEntries(c.InvalidEnvironments)
 	c.sourceInvalidWorkspaces = cloneInvalidEntries(c.InvalidWorkspaces)
 	c.sourceDefaultEnvironment, c.sourceDefaultWorkspace = c.DefaultEnvironment, c.DefaultWorkspace

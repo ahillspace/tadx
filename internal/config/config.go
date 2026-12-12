@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -327,115 +326,52 @@ func readBoundedConfigurationFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-func migrateLegacyWorkspaceDefaults(configuration Config) (Config, bool, error) {
-	type workspaceReference struct {
-		label string
-		value string
-		set   func(string)
+// migrateLegacyWorkspaceDefault resolves one absolute path, adding a registration
+// only after ruling out ambiguous roots and conflicting identities.
+func migrateLegacyWorkspaceDefault(workspaces map[string]WorkspaceRegistration, value string) (string, bool) {
+	root, err := canonicalWorkspaceRoot(value)
+	if err != nil {
+		return "", false
 	}
-	references := make([]workspaceReference, 0, len(configuration.Environments)+1)
-	if looksLikePath(configuration.DefaultWorkspace) {
-		references = append(references, workspaceReference{
-			label: "default workspace",
-			value: configuration.DefaultWorkspace,
-			set:   func(name string) { configuration.DefaultWorkspace = name },
-		})
-	}
-	aliases := make([]string, 0, len(configuration.Environments))
-	for alias := range configuration.Environments {
-		aliases = append(aliases, alias)
-	}
-	sort.Strings(aliases)
-	for _, alias := range aliases {
-		environment := configuration.Environments[alias]
-		if !looksLikePath(environment.DefaultWorkspace) {
-			continue
-		}
-		currentAlias := alias
-		references = append(references, workspaceReference{
-			label: fmt.Sprintf("environment %q default workspace", alias),
-			value: environment.DefaultWorkspace,
-			set: func(name string) {
-				updated := configuration.Environments[currentAlias]
-				updated.DefaultWorkspace = name
-				configuration.Environments[currentAlias] = updated
-			},
-		})
-	}
-	if len(references) == 0 {
-		return configuration, false, nil
-	}
-
-	if configuration.Workspaces == nil {
-		configuration.Workspaces = make(map[string]WorkspaceRegistration)
-	}
-	type registeredRoot struct {
-		ambiguous bool
-		name      string
-		root      string
-	}
-	registered := make(map[string]registeredRoot, len(configuration.Workspaces))
-	ids := make(map[string]string, len(configuration.Workspaces))
-	for name, registration := range configuration.Workspaces {
-		root, err := canonicalWorkspaceRoot(registration.Path)
+	key := workspaceRootKey(root)
+	id := legacyWorkspaceID(root)
+	var match string
+	found, idConflict := false, false
+	for name, registration := range workspaces {
+		registered, err := canonicalWorkspaceRoot(registration.Path)
 		if err != nil {
 			continue
 		}
-		key := workspaceRootKey(root)
-		_, duplicate := registered[key]
-		registered[key] = registeredRoot{name: name, root: root, ambiguous: duplicate}
-		ids[registration.ID] = name
-	}
-
-	for _, reference := range references {
-		if !filepath.IsAbs(reference.value) {
-			return Config{}, false, fmt.Errorf(
-				"migrate legacy %s: path %q is not absolute; register it with workspace create, then set the default workspace to its logical name",
-				reference.label,
-				reference.value,
-			)
+		if registration.ID == id {
+			idConflict = true
 		}
-		root, err := canonicalWorkspaceRoot(reference.value)
-		if err != nil {
-			return Config{}, false, fmt.Errorf("migrate legacy %s: resolve path: %w", reference.label, err)
+		if workspaceRootKey(registered) != key {
+			continue
 		}
-		key := workspaceRootKey(root)
-		if existing, ok := registered[key]; ok {
-			if existing.ambiguous {
-				return Config{}, false, fmt.Errorf("migrate legacy %s: path %q has multiple registrations", reference.label, root)
+		if found {
+			return "", false
+		}
+		if registered != root {
+			registeredInfo, registeredErr := os.Stat(registered)
+			rootInfo, rootErr := os.Stat(root)
+			if registeredErr != nil || rootErr != nil || !registeredInfo.IsDir() || !rootInfo.IsDir() || !os.SameFile(registeredInfo, rootInfo) {
+				return "", false
 			}
-			if existing.root != root {
-				registeredInfo, registeredErr := os.Stat(existing.root)
-				rootInfo, rootErr := os.Stat(root)
-				if registeredErr != nil || rootErr != nil || !registeredInfo.IsDir() || !rootInfo.IsDir() || !os.SameFile(registeredInfo, rootInfo) {
-					return Config{}, false, fmt.Errorf(
-						"migrate legacy %s: path %q does not identify registered workspace %q; verify the intended directory and set the default workspace to an explicitly registered logical name",
-						reference.label, root, existing.name,
-					)
-				}
-			}
-			reference.set(existing.name)
-			continue
 		}
-
-		name, err := availableLegacyWorkspaceName(configuration.Workspaces, root)
-		if err != nil {
-			return Config{}, false, fmt.Errorf("migrate legacy %s: %w", reference.label, err)
-		}
-		id := legacyWorkspaceID(root)
-		if previous, exists := ids[id]; exists {
-			return Config{}, false, fmt.Errorf(
-				"migrate legacy %s: generated workspace identity conflicts with registered workspace %q; register the path with workspace create",
-				reference.label,
-				previous,
-			)
-		}
-		configuration.Workspaces[name] = WorkspaceRegistration{ID: id, Path: root}
-		registered[key] = registeredRoot{name: name, root: root}
-		ids[id] = name
-		reference.set(name)
+		match, found = name, true
 	}
-	return configuration, true, nil
+	if found {
+		return match, true
+	}
+	if idConflict {
+		return "", false
+	}
+	name, err := availableLegacyWorkspaceName(workspaces, root)
+	if err != nil {
+		return "", false
+	}
+	workspaces[name] = WorkspaceRegistration{ID: id, Path: root}
+	return name, true
 }
 
 func availableLegacyWorkspaceName(workspaces map[string]WorkspaceRegistration, root string) (string, error) {
