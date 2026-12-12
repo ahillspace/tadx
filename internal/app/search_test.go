@@ -230,6 +230,34 @@ func TestUntypedLiveSearchReturnsNativeContentBeforeDedicatedResults(t *testing.
 	}
 }
 
+func TestUntypedLiveSearchRetainsNativeWindowLimitAcrossDedicatedPages(t *testing.T) {
+	for _, count := range []int{99, 100} {
+		for _, truncated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("native=%d/truncated=%t", count, truncated), func(t *testing.T) {
+				items := make([]resourcesearch.Item, count)
+				for i := range items {
+					items[i] = resourcesearch.Item{LUID: fmt.Sprintf("wb-%d", i), Type: "workbook", Name: "Sales"}
+				}
+				native := &appSearchFake{pages: []resourcesearch.Page{{Items: items, MoreAvailable: truncated}}}
+				dedicated := &appSearchFake{}
+				if count < 100 {
+					dedicated.pages = append(dedicated.pages, resourcesearch.Page{
+						Items: []resourcesearch.Item{{LUID: "group-0", Type: "group", Name: "Sales"}}, NextCursor: "next",
+					})
+				}
+				dedicated.pages = append(dedicated.pages, resourcesearch.Page{
+					Items: []resourcesearch.Item{{LUID: "group-1", Type: "group", Name: "Sales"}},
+				})
+				source := globalSearchSource{native: native, dedicated: dedicated}
+				out, err := executeSearchAction(t.Context(), source, searchaction.Input{Terms: "sales", Limit: 102})
+				if err != nil || len(out.Items) != 101 || out.Items[100].LUID != "group-1" || out.Page.MoreAvailable != truncated {
+					t.Fatalf("rows=%d page=%+v error=%v", len(out.Items), out.Page, err)
+				}
+			})
+		}
+	}
+}
+
 func TestUntypedLiveSearchExactNativeLimitReturnsDedicatedPhaseCursor(t *testing.T) {
 	native := &appSearchFake{pages: []resourcesearch.Page{{Items: []resourcesearch.Item{{LUID: "wb-1", Type: "workbook", Name: "Sales"}}}}}
 	dedicated := &appSearchFake{pages: []resourcesearch.Page{{Items: []resourcesearch.Item{{LUID: "group-1", Type: "group", Name: "Sales"}}}}}

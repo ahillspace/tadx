@@ -269,6 +269,8 @@ func (s globalSearchSource) searchAll(ctx context.Context, input searchaction.In
 			page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchContent, Source: page.NextCursor})
 			return searchResult(page, nil), nil
 		}
+		// A dedicated cursor cannot recover hits beyond the native search window.
+		page.UnresolvedMoreAvailable = page.UnresolvedMoreAvailable || page.MoreAvailable
 		if len(page.Items) == budget {
 			page.Total = 0
 			page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchDedicated})
