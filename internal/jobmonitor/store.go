@@ -27,6 +27,14 @@ var ErrTerminalConflict = errors.New("job observation conflicts with its saved t
 // ErrReceiptConflict means a different environment or monitoring pool owns the job.
 var ErrReceiptConflict = errors.New("job already has a receipt under another environment or monitoring pool")
 
+// ReceiptConflict carries the saved configuration selected under the receipt lock.
+type ReceiptConflict struct {
+	ConfigPath string
+}
+
+func (e *ReceiptConflict) Error() string { return ErrReceiptConflict.Error() }
+func (e *ReceiptConflict) Unwrap() error { return ErrReceiptConflict }
+
 // ReturnedDestination records the name and project supplied by a synchronous
 // publish response when verification failed. Receipt.Name and ProjectID remain
 // the requested target for any unresolved destination checks.
@@ -161,12 +169,17 @@ func (s Store) save(ctx context.Context, r *Receipt) (string, error) {
 	}
 	defer guard.Release()
 	if previous, readErr := readReceipt(path); readErr == nil {
+		terminalConflict := previous.Observation.Terminal() && r.Observation.Terminal() && previous.Observation.Status != r.Observation.Status
 		// The path identifies the remote job across aliases. Replacing its owner
 		// would also leave the original pool pointing at a different credential.
 		if r.Observation.ID != "" && (previous.Environment != r.Environment || previous.CoordinationKey != r.CoordinationKey) {
-			return path, ErrReceiptConflict
+			owner := &ReceiptConflict{ConfigPath: previous.ConfigPath}
+			if terminalConflict {
+				return path, fmt.Errorf("%w: %w", ErrTerminalConflict, owner)
+			}
+			return path, owner
 		}
-		if previous.Observation.Terminal() && r.Observation.Terminal() && previous.Observation.Status != r.Observation.Status {
+		if terminalConflict {
 			return path, ErrTerminalConflict
 		}
 		if (previous.Observation.Terminal() && !r.Observation.Terminal()) || previous.Observation.CheckedAt.After(r.Observation.CheckedAt) {

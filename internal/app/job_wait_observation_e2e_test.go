@@ -30,6 +30,7 @@ func TestJobWaitObservationFailures(t *testing.T) {
 	}{
 		{"missing", "job.wait.inspect", "verification", "unknown"},
 		{"alias", "job.wait.persistence", "persistence", "confirmed"},
+		{"alias-conflict", "job.wait.persistence", "persistence", "unknown"},
 		{"blocked", "job.wait.persistence", "persistence", "confirmed"},
 		{"active", "job.wait.persistence", "persistence", "confirmed"},
 		{"conflict", "job.wait.persistence", "persistence", "unknown"},
@@ -53,7 +54,7 @@ func TestJobWaitObservationFailures(t *testing.T) {
 						_, _ = io.WriteString(w, `<tsResponse><job id="active" type="RefreshExtract" progress="20" finishCode="0"/></tsResponse>`)
 						return
 					}
-					if test.id != "blocked" && test.id != "alias" {
+					if test.id != "blocked" && !strings.HasPrefix(test.id, "alias") {
 						saved, path, err := store.FindByJobID(r.Context(), test.id, "production", "team-site")
 						if err != nil {
 							t.Error(err)
@@ -86,7 +87,11 @@ func TestJobWaitObservationFailures(t *testing.T) {
 			receipt := jobmonitor.Receipt{Version: 1, Operation: "job.wait", Environment: "production", Server: server.URL, Site: "team-site", SiteID: "site-1", ConfigPath: cfg, CoordinationKey: "fixture", TrackingStartedAt: time.Now().UTC(), NextCheck: time.Now().Add(time.Hour), Observation: value.JobStatus{ID: test.id, Type: "RefreshExtract", Status: "pending"}}
 			path := store.Path(receipt)
 			switch test.id {
-			case "alias":
+			case "alias", "alias-conflict":
+				receipt.ConfigPath = filepath.Join(t.TempDir(), "publisher.yml")
+				if test.id == "alias-conflict" {
+					receipt.Observation.Status = "failed"
+				}
 				receipt.Environment, receipt.Operation = "publisher", "workbook.publish"
 				receipt.Name, receipt.ProjectID = "Report", "project-1"
 				receipt.AcceptedAt, receipt.TrackingStartedAt = receipt.TrackingStartedAt, time.Time{}
@@ -114,7 +119,7 @@ func TestJobWaitObservationFailures(t *testing.T) {
 			if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
 				t.Fatal(err)
 			}
-			if test.id == "alias" {
+			if strings.HasPrefix(test.id, "alias") {
 				if saved, err := store.ReadPath(path); err != nil || saved != receipt {
 					t.Fatalf("original publication changed: saved=%+v err=%v", saved, err)
 				}
@@ -143,8 +148,10 @@ func TestJobWaitObservationFailures(t *testing.T) {
 				}
 			} else if result.ReceiptPath != filepath.ToSlash(path) {
 				t.Fatal(out.String())
-			} else if test.id == "conflict" {
-				if !strings.Contains(failure.CorrectiveAction, "job inspect --id conflict") {
+			} else if test.id == "alias" && (!strings.Contains(failure.CorrectiveAction, receipt.ConfigPath) || strings.Contains(failure.CorrectiveAction, cfg)) {
+				t.Fatal(out.String())
+			} else if test.id == "conflict" || test.id == "alias-conflict" {
+				if !strings.Contains(failure.CorrectiveAction, "job inspect --id "+test.id) || !strings.Contains(failure.CorrectiveAction, "--environment production") {
 					t.Fatal(out.String())
 				}
 			} else if !strings.Contains(failure.CorrectiveAction, "--receipt") {

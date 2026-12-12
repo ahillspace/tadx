@@ -310,12 +310,14 @@ func (c *jobCommands) persistenceError(receipt jobmonitor.Receipt, path string, 
 	advice := c.receiptRecoveryHint(receipt, path)
 	if failure, ok := errors.AsType[*jobmonitor.PersistenceError](cause); ok && failure.Peer {
 		summary = "The target job was saved, but a shared job observation could not be saved."
-	} else if errors.Is(cause, jobmonitor.ErrReceiptConflict) {
-		summary = "The job already has a receipt under another environment or monitoring pool. Its saved target was preserved."
 	} else if errors.Is(cause, jobmonitor.ErrTerminalConflict) {
 		summary = "The observed terminal status conflicts with the saved terminal status."
 		outcome = errs.OutcomeUnknown
 		advice = "Inspect the exact job again with " + commandhint.Environment(receipt.Environment, "job", "inspect", "--id", receipt.Observation.ID)
+	} else if owner, conflict := errors.AsType[*jobmonitor.ReceiptConflict](cause); conflict {
+		summary = "The job already has a receipt under another environment or monitoring pool. Its saved target was preserved."
+		receipt.ConfigPath = owner.ConfigPath
+		advice = c.receiptRecoveryHint(receipt, path)
 	} else if !ok && path != "" {
 		summary = "The job receipt was saved, but the local monitoring pool could not be updated."
 	}
