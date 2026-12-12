@@ -676,6 +676,13 @@ func replaceDatasourceDirectory(ctx context.Context, staging, target string, exi
 		return nil, fmt.Errorf("sync datasource artifact root: %w", err)
 	}
 	if backup != "" {
+		// An editor can still save through an open file during installation.
+		// Keep the backup pending if we can no longer confirm it is clean.
+		if !overwrite {
+			if dirty, err := displacedDatasourceDirty(ctx, backup, *existing); err != nil || dirty {
+				return []string{fmt.Sprintf("datasource artifact replacement committed, but the previous files changed or could not be verified. Review backup %q for local edits", filepath.Base(backup))}, nil
+			}
+		}
 		if err := operations.removeAll(backup); err != nil {
 			// Allow ordinary recovery to retry cleanup of this committed backup.
 			committed := strings.TrimSuffix(backup, datasourcePendingSuffix)

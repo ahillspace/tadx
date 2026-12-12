@@ -65,6 +65,39 @@ func TestDatasourceRefreshChecksDisplacedSave(t *testing.T) {
 	}
 }
 
+func TestDatasourceRefreshPreservesSaveDuringParentSync(t *testing.T) {
+	manager, input, first := datasourceRefresh(t)
+	var backup string
+	rename := manager.operations.rename
+	manager.operations.rename = func(from, to string) error {
+		if from == first.ArtifactPath {
+			backup = to
+		}
+		return rename(from, to)
+	}
+	syncDir := manager.operations.syncDir
+	manager.operations.syncDir = func(path string) error {
+		// Write to the displaced file directly because holding an open
+		// descriptor across the rename can block it on Windows.
+		if backup != "" && path == filepath.Dir(first.ArtifactPath) {
+			if err := os.WriteFile(filepath.Join(backup, input.Filename), []byte("saved"), 0o600); err != nil {
+				return err
+			}
+		}
+		return syncDir(path)
+	}
+	result, err := manager.Pull(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFileContent(t, result.CanonicalPath, "refresh")
+	assertFileContent(t, filepath.Join(backup, input.Filename), "saved")
+	warnings := strings.Join(result.Warnings, " ")
+	if !strings.HasSuffix(backup, datasourcePendingSuffix) || !strings.Contains(warnings, filepath.Base(backup)) || strings.Contains(warnings, input.Workspace) {
+		t.Fatalf("expected a relative warning for pending backup %q, got %v", backup, result.Warnings)
+	}
+}
+
 func TestDatasourceRefreshRetainsFailedRestore(t *testing.T) {
 	manager, input, first := datasourceRefresh(t)
 	ctx := commitguard.WithAdmission(t.Context(), func(context.Context) error {
