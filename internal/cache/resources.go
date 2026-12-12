@@ -242,7 +242,7 @@ func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) 
 		return resourceReadPlan{}, metaErr
 	}
 	if query.LUID == "" && query.Name != "" && query.ProjectPath != "" && (query.Kind == "workbook" || query.Kind == "datasource" || query.Kind == "flow") {
-		if err := validateCachedProjectPath(ctx, tx, query, meta); err != nil {
+		if err := bindCachedProjectPath(ctx, tx, &query, meta); err != nil {
 			return resourceReadPlan{}, err
 		}
 	}
@@ -315,7 +315,7 @@ func (e ambiguousProjectPathError) Error() string {
 func (ambiguousProjectPathError) AmbiguousCacheSelector() bool { return true }
 
 // Validate projects independently of the content name, including implicitly hydrated projects.
-func validateCachedProjectPath(ctx context.Context, tx *sql.Tx, query ResourceQuery, meta generationMeta) error {
+func bindCachedProjectPath(ctx context.Context, tx *sql.Tx, query *ResourceQuery, meta generationMeta) error {
 	snapshot, err := currentResourceScopeSnapshot(ctx, tx, query.Environment, query.Site, "project")
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -355,9 +355,10 @@ func validateCachedProjectPath(ctx context.Context, tx *sql.Tx, query ResourceQu
 	if len(ids) > 1 {
 		return ambiguousProjectPathError{query.ProjectPath, ids}
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 || (query.ProjectLUID != "" && query.ProjectLUID != ids[0]) {
 		return resourceNotFoundError{}
 	}
+	query.ProjectLUID = ids[0]
 	return nil
 }
 

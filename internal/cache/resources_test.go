@@ -319,3 +319,38 @@ func TestConcurrentFirstOpensFromSeparateStoresKeepEveryWrite(t *testing.T) {
 		t.Fatalf("cached workbooks = %d, want %d", result.Total, writers)
 	}
 }
+
+func TestCachedContentPathRequiresCurrentProjectLUID(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	store := NewStore(t.TempDir(), func() time.Time { return now })
+	kinds := []string{"workbook", "datasource", "flow"}
+	for _, kind := range kinds {
+		_, err := store.ReplaceResourceScope(ctx, ResourceScopeReplacement{
+			Environment: "test", Kind: kind, Source: "test", GeneratedAt: now,
+			Entries: []ResourceEntry{{LUID: "item", Name: "Report", ProjectPath: "Ops", ProjectLUID: "original"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for index, project := range []string{"original", "replacement"} {
+		_, err := store.ReplaceResourceScope(ctx, ResourceScopeReplacement{
+			Environment: "test", Kind: "project", Source: "test", GeneratedAt: now.Add(time.Duration(index) * time.Minute),
+			Entries: []ResourceEntry{{LUID: project, Name: "Ops", ProjectPath: "Ops"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range kinds {
+			result, err := store.ReadResources(ctx, ResourceQuery{Environment: "test", Kind: kind, Name: "Report", ProjectPath: "Ops", ExactlyOne: true, Limit: 2})
+			if project == "original" {
+				if err != nil || len(result.Entries) != 1 || result.Entries[0].LUID != "item" {
+					t.Fatalf("%s in original project: result=%#v err=%v", kind, result, err)
+				}
+			} else if !errors.As(err, &resourceNotFoundError{}) {
+				t.Errorf("%s after project replacement: got %#v, %v, want not found", kind, result, err)
+			}
+		}
+	}
+}
