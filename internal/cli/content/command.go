@@ -175,16 +175,17 @@ func newPull(deps Dependencies) *cobra.Command {
 			return selection.bind(command, args, deps.BatchTargets, "workbook", input.Environment, input.Workspace)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
-			if selection.err != nil {
-				return selection.err
-			}
 			if command.Flags().Changed("include-extract") {
 				value := includeExtract
 				input.IncludeExtract = &value
 			}
-			input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot = selection.target.WorkspaceID, selection.target.WorkspaceRoot
 			return runContentSelection(command.Context(), "workbook.pull", selection.ids, deps.Renderer, func(ctx context.Context, id string) (workbookops.PullOutput, error) {
+				prepared := selection.prepared[id]
+				if prepared.err != nil {
+					return workbookops.PullOutput{}, prepared.err
+				}
 				item := input
+				item.ExpectedWorkspaceID, item.ExpectedWorkspaceRoot = prepared.target.WorkspaceID, prepared.target.WorkspaceRoot
 				item.LUID, item.Name, item.ProjectPath = id, selection.name, selection.projectPath
 				return deps.Puller.Execute(ctx, item)
 			})

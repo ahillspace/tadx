@@ -95,12 +95,13 @@ func newFlowPull(deps Dependencies) *cobra.Command {
 		return selection.bind(command, args, deps.BatchTargets, "flow", input.Environment, input.Workspace)
 	},
 		RunE: func(command *cobra.Command, _ []string) error {
-			if selection.err != nil {
-				return selection.err
-			}
-			input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot = selection.target.WorkspaceID, selection.target.WorkspaceRoot
 			return runContentSelection(command.Context(), "flow.pull", selection.ids, deps.Renderer, func(ctx context.Context, id string) (flowops.PullOutput, error) {
+				prepared := selection.prepared[id]
+				if prepared.err != nil {
+					return flowops.PullOutput{}, prepared.err
+				}
 				item := input
+				item.ExpectedWorkspaceID, item.ExpectedWorkspaceRoot = prepared.target.WorkspaceID, prepared.target.WorkspaceRoot
 				item.SetSelector(id, selection.name, selection.projectPath)
 				return deps.FlowPuller.PullFlow(ctx, item)
 			})

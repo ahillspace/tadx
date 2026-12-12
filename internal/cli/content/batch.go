@@ -86,8 +86,12 @@ type pullBatchPreparer interface {
 type pullSelection struct {
 	ids               []string
 	name, projectPath string
-	target            batchinput.Target
-	err               error
+	prepared          map[string]preparedPull
+}
+
+type preparedPull struct {
+	target batchinput.Target
+	err    error
 }
 
 func (p *pullSelection) bind(command *cobra.Command, args []string, resolver batchinput.Resolver, kind, environment, workspace string) error {
@@ -95,7 +99,6 @@ func (p *pullSelection) bind(command *cobra.Command, args []string, resolver bat
 	if err := noContentArgs(operation)(command, args); err != nil {
 		return err
 	}
-	var luid string
 	if len(p.ids) > 0 {
 		if err := contentbatch.Validate(p.ids); err != nil {
 			return clierr.Usage(operation, err)
@@ -103,7 +106,6 @@ func (p *pullSelection) bind(command *cobra.Command, args []string, resolver bat
 		if p.name != "" || p.projectPath != "" {
 			return clierr.Usage(operation, errors.New("--id cannot be combined with --name or --project"))
 		}
-		luid = p.ids[0]
 	} else if kind == "workbook" {
 		if p.name == "" {
 			return clierr.Usage(operation, errors.New("one of --id or --name is required"))
@@ -119,17 +121,24 @@ func (p *pullSelection) bind(command *cobra.Command, args []string, resolver bat
 	if !ok {
 		return errors.New("authoritative content pull batch preparation is not configured")
 	}
-	p.target, p.err = preparer.PrepareBatchPull(ctx, environment, workspace, luid, p.name, p.projectPath)
-	// Failed lookups cannot write. Keep the failure on this row, without
-	// retrying the unresolved selector during parallel execution.
-	if p.err == nil {
-		batchinput.Record(ctx, p.target)
-		// Datasource pulls recheck the named list row against detail before
-		// downloading. They verify the prepared ID during that resolution.
-		if kind != "datasource" {
-			p.ids = []string{p.target.ResourceID}
-			p.name, p.projectPath = "", ""
+	ids := p.ids
+	if len(ids) == 0 {
+		ids = []string{""} // A named pull has one selector and no explicit ID.
+	}
+	p.prepared = make(map[string]preparedPull, len(ids))
+	for _, id := range ids {
+		target, err := preparer.PrepareBatchPull(ctx, environment, workspace, id, p.name, p.projectPath)
+		if err == nil {
+			batchinput.Record(ctx, target)
+			// Named datasources must recheck the list row against detail.
+			if id == "" && kind != "datasource" {
+				id = target.ResourceID
+				p.ids = []string{id}
+				p.name, p.projectPath = "", ""
+			}
 		}
+		// A failed lookup cannot write. Report it once alongside its siblings.
+		p.prepared[id] = preparedPull{target: target, err: err}
 	}
 	return nil
 }

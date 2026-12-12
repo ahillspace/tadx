@@ -54,13 +54,14 @@ func newDatasourcePull(deps datasourceLifecycleDependencies) *cobra.Command {
 			return selection.bind(command, args, deps.batchTargets, "datasource", input.Environment, input.Workspace)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
-			if selection.err != nil {
-				return selection.err
-			}
-			input.ExpectedLUID = selection.target.ResourceID
-			input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot = selection.target.WorkspaceID, selection.target.WorkspaceRoot
 			return runContentSelection(command.Context(), "datasource.pull", selection.ids, deps.renderer, func(ctx context.Context, id string) (datasourceops.PullOutput, error) {
+				prepared := selection.prepared[id]
+				if prepared.err != nil {
+					return datasourceops.PullOutput{}, prepared.err
+				}
 				item := input
+				item.ExpectedWorkspaceID, item.ExpectedWorkspaceRoot = prepared.target.WorkspaceID, prepared.target.WorkspaceRoot
+				item.ExpectedLUID = prepared.target.ResourceID
 				item.SetSelector(id, selection.name, selection.projectPath)
 				return deps.puller.PullDatasource(ctx, item)
 			})

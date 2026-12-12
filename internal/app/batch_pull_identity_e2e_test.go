@@ -222,6 +222,7 @@ func TestContentPullBatchRejectsAliasedDestinations(t *testing.T) {
 	for _, tc := range []struct{ kind, items string }{
 		{"workbook", `[{"id":"wb-1","include-extract":true},{"name":"Shared Workbook","project":"Operations","include-extract":false}]`},
 		{"flow", `[{"name":"Shared Flow","project":"Operations"},{"id":"flow-1"}]`},
+		{"flow", `[{"id":["other","flow-1"],"workspace":"work"},{"name":"Shared Flow","project":"Operations","workspace":"WORK"}]`},
 		{"datasource", `[{"id":"ds-1"},{"name":"Shared Datasource","project":"Operations"}]`},
 		{"workbook", `[{"id":"wb-1","workspace":"work"},{"id":"wb-1","workspace":"WORK"}]`},
 		{"workbook", `[{"id":"wb-1","workspace":"work"},{"id":"wb-1"}]`},
@@ -272,5 +273,51 @@ func TestContentPullBatchKeepsIndependentRows(t *testing.T) {
 	}
 	for _, root := range []string{first, second} {
 		requirePullIdentityArtifacts(t, root, "flow", 1)
+	}
+}
+
+func TestContentPullBatchKeepsNestedIDs(t *testing.T) {
+	for _, kind := range []string{"workbook", "datasource", "flow"} {
+		t.Run(kind, func(t *testing.T) {
+			fixture := projectSelectorFixture(t)
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/3.29/sites/site-1/"+kind+"s/found" {
+					fmt.Fprintf(w, `<tsResponse><%[1]s id="found" name="Found"><project id="project-1" name="Operations"/></%[1]s></tsResponse>`, kind)
+					return
+				}
+				fixture(w, r)
+			}))
+			defer server.Close()
+			options := diagnosticOptions(t, server)
+			root := createNamedWorkspace(t, options.ConfigPath, "work")
+			args := []string{"content", kind, "pull", "--workspace", "work", "--preview"}
+			items := `[{"id":["missing","found","invalid "]}]`
+			if kind == "flow" {
+				args = append(args, "--id", "missing", "--id", "found", "--id", "invalid ")
+				items = `[{}]`
+			}
+			code, doc := resultContractJSON(t, append(args, "--batch-file", writePullIdentityBatch(t, items)), options)
+			rows, _ := doc["items"].([]any)
+			if code != 1 || len(rows) != 1 || contractObject(t, rows[0])["status"] != "failed" {
+				t.Fatalf("code=%d doc=%v", code, doc)
+			}
+			row := contractObject(t, rows[0])
+			results, _ := contractObject(t, row["result"])["items"].([]any)
+			want := []struct{ selector, status string }{
+				{"missing", "failed"},
+				{"found", "succeeded"},
+				{"invalid ", "failed"}, // An inexact LUID fails during preparation.
+			}
+			if len(results) != len(want) {
+				t.Fatalf("doc=%v", doc)
+			}
+			for i, expected := range want {
+				item := contractObject(t, results[i])
+				if item["selector"] != expected.selector || item["status"] != expected.status {
+					t.Fatalf("item %d=%v", i+1, item)
+				}
+			}
+			requirePullIdentityArtifacts(t, root, kind, 0)
+		})
 	}
 }
