@@ -92,7 +92,8 @@ func moveDestination(ctx context.Context, root string, source Item) (string, err
 		return destination, nil
 	}
 	// A rename can give the same Tableau source a different directory.
-	// Use each pull's identity lookup, without invoking pull recovery.
+	// Include standalone backups without running pull recovery. Installing
+	// a live identity can cause recovery to discard its displaced backup.
 	parent := filepath.Dir(destination)
 	if _, err := os.Lstat(parent); errors.Is(err, os.ErrNotExist) {
 		return destination, nil
@@ -103,9 +104,11 @@ func moveDestination(ctx context.Context, root string, source Item) (string, err
 	var err error
 	switch source.Kind {
 	case "workbook":
-		existing, _, err = findBySourceIdentity(parent, source.ServerOrigin, source.SiteLUID, source.LUID)
+		existing, _, err = findWorkbookIdentity(parent, source.ServerOrigin, source.SiteLUID, source.LUID, true)
 	case "datasource":
-		existing, _, err = newDatasourceLookup(source.LUID).findManaged(ctx, parent, source.ServerOrigin, source.SiteLUID, source.LUID)
+		lookup := newDatasourceLookup(source.LUID)
+		lookup.includeBackups = true
+		existing, _, err = lookup.findManaged(ctx, parent, source.ServerOrigin, source.SiteLUID, source.LUID)
 	case "flow":
 		existing, _, err = findFlow(parent, source.ServerOrigin, source.SiteLUID, source.LUID)
 	case "pulse-definition":
@@ -115,6 +118,9 @@ func moveDestination(ctx context.Context, root string, source Item) (string, err
 		return "", err
 	}
 	if existing != "" {
+		if hiddenArtifactEntry(filepath.Base(existing)) {
+			return "", fmt.Errorf("destination %s backup %q has the same Tableau source identity. Complete recovery before moving", source.Kind, filepath.Base(existing))
+		}
 		return "", fmt.Errorf("destination already contains a %s artifact with the same Tableau source identity", source.Kind)
 	}
 	return destination, nil

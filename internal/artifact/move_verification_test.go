@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -126,5 +127,113 @@ func TestMoveRejectsRenamedDatasource(t *testing.T) {
 	}
 	if _, err := Resolve(t.Context(), source, request.Selector); err != nil {
 		t.Fatalf("source not preserved: %v", err)
+	}
+}
+
+func TestMovePreservesInterruptedWorkbookReplacement(t *testing.T) {
+	for _, site := range []string{"site-1", "site-2"} {
+		t.Run(site, func(t *testing.T) {
+			_, _, source, destination, created := moveSnapshotFixture(t)
+			manager := NewWorkbookManager(nil)
+			pull := func(name, id string) WorkbookPullResult {
+				t.Helper()
+				metadata := moveTestMetadata()
+				metadata.Name, metadata.TableauID, metadata.SourceSiteLUID = name, id, site
+				result, err := manager.Pull(t.Context(), WorkbookPull{Workspace: destination.Root, Filename: name + ".twbx", PayloadPath: PayloadFile(t, []byte(name)), Metadata: metadata})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			prior := pull("Earlier", "wb-1")
+			stage, err := os.MkdirTemp(filepath.Dir(prior.ArtifactPath), stagePrefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := copyManagedDirectory(t.Context(), created.ArtifactPath, stage); err != nil {
+				t.Fatal(err)
+			}
+			var backup string
+			ops := directoryOperations{rename: interruptReplacement(prior.ArtifactPath, &backup)}
+			if _, err := replaceDirectoryWithOperations(stage, prior.ArtifactPath, ops); err == nil || backup == "" {
+				t.Fatalf("expected interrupted replacement, got %v", err)
+			}
+
+			request := MoveRequest{SourceWorkspace: source.Root, DestinationWorkspace: destination.Root, Selector: Selector{Kind: "workbook", LUID: "wb-1"}}
+			for _, move := range []func(context.Context, MoveRequest) (Item, error){PreviewMove, Move} {
+				_, err := move(t.Context(), request)
+				if site == "site-1" {
+					if err == nil || !strings.Contains(err.Error(), "recover") {
+						t.Errorf("expected recovery conflict, got %v", err)
+					}
+					checkMovePayload(t, created.CanonicalPath, "move payload")
+				} else if err != nil {
+					t.Fatalf("different site rejected: %v", err)
+				}
+				checkMovePayload(t, filepath.Join(backup, filepath.Base(prior.CanonicalPath)), "Earlier")
+			}
+			pull("Other", "wb-2")
+			checkMovePayload(t, prior.CanonicalPath, "Earlier")
+		})
+	}
+}
+
+func TestMovePreservesInterruptedDatasourceReplacement(t *testing.T) {
+	source, destination := createMoveTestWorkspace(t, "source"), createMoveTestWorkspace(t, "destination")
+	input := func(root, name, id string) DatasourcePull {
+		return DatasourcePull{Workspace: root, Filename: name + ".tds", PayloadPath: PayloadFile(t, []byte(name)), Metadata: validDatasourceMetadata(name, id)}
+	}
+	manager := NewDatasourceManager(nil)
+	created, err := manager.Pull(t.Context(), input(source, "Incoming", "ds-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, err := manager.Pull(t.Context(), input(destination, "Earlier", "ds-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backup string
+	manager.operations.rename = interruptReplacement(prior.ArtifactPath, &backup)
+	if _, err := manager.Pull(t.Context(), input(destination, "Replacement", "ds-1")); err == nil || !strings.HasSuffix(backup, datasourcePendingSuffix) {
+		t.Fatalf("expected pending backup, got %v", err)
+	}
+
+	if _, err := NewDatasourceManager(nil).Pull(t.Context(), input(source, "Distinct", "ds-3")); err != nil {
+		t.Fatal(err)
+	}
+	request := MoveRequest{SourceWorkspace: source, DestinationWorkspace: destination, Selector: Selector{Kind: "datasource", LUID: "ds-3"}}
+	if _, err := Move(t.Context(), request); err != nil {
+		t.Fatalf("different datasource rejected: %v", err)
+	}
+	request.Selector.LUID = "ds-1"
+	for _, move := range []func(context.Context, MoveRequest) (Item, error){PreviewMove, Move} {
+		if _, err := move(t.Context(), request); err == nil || !strings.Contains(err.Error(), "recover") {
+			t.Errorf("expected recovery conflict, got %v", err)
+		}
+		checkMovePayload(t, created.CanonicalPath, "Incoming")
+		checkMovePayload(t, filepath.Join(backup, filepath.Base(prior.CanonicalPath)), "Earlier")
+	}
+	if _, err := NewDatasourceManager(nil).Pull(t.Context(), input(destination, "Other", "ds-2")); err != nil {
+		t.Fatal(err)
+	}
+	checkMovePayload(t, prior.CanonicalPath, "Earlier")
+}
+
+func interruptReplacement(target string, backup *string) func(string, string) error {
+	return func(from, to string) error {
+		if *backup != "" {
+			return errors.New("interrupted install and rollback")
+		}
+		if from == target {
+			*backup = to
+		}
+		return os.Rename(from, to)
+	}
+}
+
+func checkMovePayload(t *testing.T, path, want string) {
+	t.Helper()
+	if got, err := os.ReadFile(path); err != nil || string(got) != want {
+		t.Errorf("payload at %s = %q, %v, want %q", path, got, err, want)
 	}
 }

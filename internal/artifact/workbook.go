@@ -538,6 +538,10 @@ func validateWorkbookMetadata(metadata WorkbookMetadata) error {
 }
 
 func findBySourceIdentity(root, serverOrigin, siteLUID, workbookLUID string) (string, *WorkbookMetadata, error) {
+	return findWorkbookIdentity(root, serverOrigin, siteLUID, workbookLUID, false)
+}
+
+func findWorkbookIdentity(root, serverOrigin, siteLUID, workbookLUID string, includeBackups bool) (string, *WorkbookMetadata, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return "", nil, err
@@ -545,7 +549,7 @@ func findBySourceIdentity(root, serverOrigin, siteLUID, workbookLUID string) (st
 	var path string
 	var found *WorkbookMetadata
 	for _, entry := range entries {
-		if hiddenArtifactEntry(entry.Name()) {
+		if !identityLookupEntry(entry, backupPrefix, includeBackups) {
 			continue
 		}
 		// A symbolic link inside the managed artifact root is a tamper or
@@ -669,6 +673,13 @@ func recoverWorkbookRoot(root string, operations directoryOperations) ([]string,
 		}
 	}
 	return warnings, nil
+}
+
+// Only move collision checks include backups. Pulls must never select a
+// recovery directory as their live target.
+func identityLookupEntry(entry fs.DirEntry, prefix string, includeBackups bool) bool {
+	return !hiddenArtifactEntry(entry.Name()) ||
+		(includeBackups && strings.HasPrefix(entry.Name(), prefix) && isRealDirectory(entry))
 }
 
 // isRealDirectory reports whether a directory entry is a plain directory. It

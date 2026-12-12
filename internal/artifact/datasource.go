@@ -517,11 +517,12 @@ func ensureDatasourceRoot(workspace string) (string, error) {
 	return current, nil
 }
 
-// A lookup belongs to one preview or locked pull. Filter by requested LUIDs
+// A lookup belongs to one preview, locked pull, or move. Filter by requested LUIDs
 // during discovery, then validate exact matches in dependency order.
 type datasourceLookup struct {
-	requested map[string]bool
-	matches   map[string]datasourceMatch
+	includeBackups bool
+	requested      map[string]bool
+	matches        map[string]datasourceMatch
 }
 
 func newDatasourceLookup(luids ...string) *datasourceLookup {
@@ -575,7 +576,7 @@ func (lookup *datasourceLookup) scan(ctx context.Context, root string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if hiddenArtifactEntry(entry.Name()) {
+		if !identityLookupEntry(entry, datasourceBackupPrefix, lookup.includeBackups) {
 			continue
 		}
 		candidate := filepath.Join(root, entry.Name())
