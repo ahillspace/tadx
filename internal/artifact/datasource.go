@@ -235,7 +235,7 @@ func (m *DatasourceManager) Pull(ctx context.Context, input DatasourcePull) (_ D
 	if err := validateArtifactDirectory(workspace, "datasource", target); err != nil {
 		return DatasourcePullResult{}, err
 	}
-	replaceWarnings, err := replaceDatasourceDirectory(admitted, staging, target, existing, input.Overwrite, operations)
+	replaceWarnings, err := replaceDatasourceDirectory(admitted, workspace, staging, target, existing, input.Overwrite, operations)
 	if err != nil {
 		return DatasourcePullResult{}, err
 	}
@@ -634,7 +634,7 @@ func sameDatasourceSourceIdentity(metadata DatasourceMetadata, origin, siteLUID,
 	return metadata.SourceServerOrigin == origin && metadata.SourceSiteLUID == siteLUID && metadata.TableauID == datasourceLUID
 }
 
-func replaceDatasourceDirectory(ctx context.Context, staging, target string, existing *DatasourceMetadata, overwrite bool, operations directoryOperations) ([]string, error) {
+func replaceDatasourceDirectory(ctx context.Context, workspace, staging, target string, existing *DatasourceMetadata, overwrite bool, operations directoryOperations) ([]string, error) {
 	parent := filepath.Dir(target)
 	var warnings []string
 	var backup string
@@ -673,7 +673,7 @@ func replaceDatasourceDirectory(ctx context.Context, staging, target string, exi
 		return nil, err
 	}
 	if err := operations.syncDir(parent); err != nil {
-		return nil, fmt.Errorf("sync datasource artifact root: %w", err)
+		return nil, installedArtifactSyncError(workspace, target, backup, err)
 	}
 	if backup != "" {
 		// An editor can still save through an open file during installation.

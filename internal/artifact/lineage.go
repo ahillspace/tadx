@@ -189,7 +189,7 @@ func (m *LineageManager) Pull(ctx context.Context, input LineagePull) (_ Lineage
 	if err := writeStagedArtifact(staging, files, m.operations); err != nil {
 		return LineagePullResult{}, err
 	}
-	warnings, err := replaceDirectory(ctx, staging, target, original, m.operations)
+	warnings, err := replaceDirectory(ctx, workspace, staging, target, original, m.operations)
 	if err != nil {
 		return LineagePullResult{}, err
 	}

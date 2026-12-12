@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ahillspace/tadx/internal/commitguard"
+	"github.com/ahillspace/tadx/internal/errs"
 )
 
 func TestWorkbookRefreshPreservesSaveAtAdmission(t *testing.T) {
@@ -315,5 +316,57 @@ func TestFlowRefreshPreservesSaveDuringParentSync(t *testing.T) {
 	warnings := strings.Join(result.Warnings, " ")
 	if !strings.Contains(warnings, filepath.Base(backup)) || strings.Contains(warnings, input.Workspace) {
 		t.Fatalf("expected a relative backup warning, got %v", result.Warnings)
+	}
+}
+
+func TestRefreshReportsInstalledArtifactOnParentSyncFailure(t *testing.T) {
+	t.Run("datasource", func(t *testing.T) {
+		manager, input, first := datasourceRefresh(t)
+		checkRefreshSyncFailure(t, &manager.operations, first.CanonicalPath, first.WorkspaceRelativePath, datasourceBackupPrefix, func() error {
+			_, err := manager.Pull(t.Context(), input)
+			return err
+		})
+	})
+	t.Run("flow", func(t *testing.T) {
+		manager := NewFlowManager(nil)
+		input := FlowPull{Workspace: createFlowWorkspace(t), Filename: "Daily.tfl", PayloadPath: PayloadFile(t, []byte("original")), Metadata: validFlowMetadata(), Lineage: LineageDocument{Direction: "both", Depth: 1}}
+		first, err := manager.Pull(t.Context(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input.PayloadPath = PayloadFile(t, []byte("refresh"))
+		checkRefreshSyncFailure(t, &manager.operations, first.CanonicalPath, first.WorkspaceRelativePath, backupPrefix, func() error {
+			_, err := manager.Pull(t.Context(), input)
+			return err
+		})
+	})
+}
+
+func checkRefreshSyncFailure(t *testing.T, operations *directoryOperations, payload, relative, prefix string, refresh func() error) {
+	t.Helper()
+	root := filepath.Dir(filepath.Dir(payload))
+	syncDir := operations.syncDir
+	failure := errors.New("parent sync failed")
+	operations.syncDir = func(path string) error {
+		if path == root {
+			return &os.PathError{Op: "sync", Path: path, Err: failure}
+		}
+		return syncDir(path)
+	}
+	err := refresh()
+	if !errors.Is(err, failure) {
+		t.Fatalf("refresh error = %v", err)
+	}
+	assertFileContent(t, payload, "refresh")
+	backups, globErr := filepath.Glob(filepath.Join(root, prefix+"*"))
+	if globErr != nil || len(backups) != 1 {
+		t.Fatalf("backups = %v, error = %v", backups, globErr)
+	}
+	assertFileContent(t, filepath.Join(backups[0], filepath.Base(payload)), "original")
+	backup := filepath.ToSlash(filepath.Join(filepath.Dir(relative), filepath.Base(backups[0])))
+	report := errs.Structure(&errs.Error{Kind: errs.KindOperation, Summary: "Pull failed.", Cause: err}).Error
+	if report.Phase != errs.PhasePersistence || report.Outcome != errs.OutcomeConfirmed || report.Retryable == nil || *report.Retryable || report.CorrectiveAction == "" ||
+		!strings.Contains(report.UpstreamCause, relative) || !strings.Contains(report.UpstreamCause, backup) || strings.Contains(report.UpstreamCause, root) || !strings.Contains(report.UpstreamCause, "durability") {
+		t.Fatalf("refresh failure = %+v", report)
 	}
 }

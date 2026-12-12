@@ -90,7 +90,7 @@ func replaceTestDirectory(t *testing.T, staging, target string, operations direc
 	} else if !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	return replaceDirectory(t.Context(), staging, target, original, operations)
+	return replaceDirectory(t.Context(), filepath.Dir(target), staging, target, original, operations)
 }
 
 func TestReplaceDirectorySyncsParentAfterInstall(t *testing.T) {
@@ -142,6 +142,9 @@ func TestReplaceDirectorySurfacesParentSyncFailure(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "disk lost power") {
 		t.Fatalf("replaceDirectory() error = %v, want parent-sync failure surfaced", err)
+	}
+	if !strings.Contains(err.Error(), `"target"`) || strings.Contains(err.Error(), "backup") || strings.Contains(err.Error(), root) {
+		t.Fatalf("fresh install failure = %v", err)
 	}
 }
 

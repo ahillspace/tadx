@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ahillspace/tadx/internal/commitguard"
+	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/fsreplace"
 )
 
@@ -173,7 +174,7 @@ func (m *WorkbookManager) Pull(ctx context.Context, input WorkbookPull) (_ Workb
 	if err != nil {
 		return WorkbookPullResult{}, err
 	}
-	replacementWarnings, err := replaceDirectory(admitted, prepared.staging, prepared.target, prepared.original, operations)
+	replacementWarnings, err := replaceDirectory(admitted, workspace, prepared.staging, prepared.target, prepared.original, operations)
 	if err != nil {
 		return WorkbookPullResult{}, err
 	}
@@ -1032,7 +1033,7 @@ func writeStagedArtifact(staging string, files map[string][]byte, operations dir
 
 // The original digest comes from the same read as the dirty check. An empty
 // digest means the pull selected a vacant path, never an arbitrary replacement.
-func replaceDirectory(ctx context.Context, staging, target, original string, operations directoryOperations) ([]string, error) {
+func replaceDirectory(ctx context.Context, workspace, staging, target, original string, operations directoryOperations) ([]string, error) {
 	operations = operations.withDefaults()
 	parent := filepath.Dir(target)
 	var backup string
@@ -1075,7 +1076,7 @@ func replaceDirectory(ctx context.Context, staging, target, original string, ope
 	// Flush the parent directory so both the removal of the old entry and the
 	// creation of the new one are durable before we report success.
 	if err := operations.syncDir(parent); err != nil {
-		return nil, fmt.Errorf("sync artifact root: %w", err)
+		return nil, installedArtifactSyncError(workspace, target, backup, err)
 	}
 	if backup != "" {
 		// An open editor can still write to the displaced files during install.
@@ -1095,6 +1096,23 @@ func replaceDirectory(ctx context.Context, staging, target, original string, ope
 		}
 	}
 	return nil, nil
+}
+
+// The rename succeeded. A failed sync leaves durability uncertain and any
+// displaced directory pending, so preserve both locations for recovery.
+func installedArtifactSyncError(workspace, target, backup string, err error) error {
+	detail := fmt.Sprintf("live directory %q", target)
+	action := "Inspect the installed artifact and resolve the filesystem error before pulling again."
+	if backup != "" {
+		detail += fmt.Sprintf(", previous artifact retained at %q", backup)
+		action = "Compare the installed artifact with the retained backup and preserve local edits before pulling again."
+	}
+	return &errs.Error{
+		Kind: errs.KindOperation, Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed,
+		Summary:   "Artifact installed with uncertain durability",
+		Cause:     errs.WithWorkspaceRelativePaths(fmt.Errorf("%s: sync artifact root: %w", detail, err), workspace),
+		Retryable: new(false), CorrectiveAction: action,
+	}
 }
 
 // uniqueSuffix returns a collision-resistant token combining a monotonic

@@ -236,7 +236,7 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 	if err := writeStagedArtifact(staging, files, m.operations); err != nil {
 		return PulseDefinitionPullResult{}, err
 	}
-	replaceWarnings, err := replaceDirectory(ctx, staging, target, original, m.operations)
+	replaceWarnings, err := replaceDirectory(ctx, workspace, staging, target, original, m.operations)
 	if err != nil {
 		return PulseDefinitionPullResult{}, err
 	}

@@ -248,7 +248,7 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 	if err != nil {
 		return FlowPullResult{}, err
 	}
-	replaceWarnings, err := replaceDirectory(admitted, staging, target, original, m.operations)
+	replaceWarnings, err := replaceDirectory(admitted, workspace, staging, target, original, m.operations)
 	if err != nil {
 		return FlowPullResult{}, err
 	}
