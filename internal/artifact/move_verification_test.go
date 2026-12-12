@@ -237,3 +237,31 @@ func checkMovePayload(t *testing.T, path, want string) {
 		t.Errorf("payload at %s = %q, %v, want %q", path, got, err, want)
 	}
 }
+
+func TestMovePreservesLateSourceSaveDuringInstallation(t *testing.T) {
+	_, _, source, destination, created := moveSnapshotFixture(t)
+	request := MoveRequest{SourceWorkspace: source.Root, DestinationWorkspace: destination.Root, Selector: Selector{Kind: "workbook", LUID: "wb-1"}}
+	operations := defaultMoveOperations()
+	rename := operations.rename
+	var retained, installed string
+	operations.rename = func(from, to string) error {
+		if err := rename(from, to); err != nil {
+			return err
+		}
+		if strings.HasPrefix(filepath.Base(to), moveSourcePrefix) {
+			retained = to
+		}
+		if strings.HasPrefix(filepath.Base(from), moveStagePrefix) {
+			installed = filepath.Join(to, filepath.Base(created.CanonicalPath))
+			// Write the same file an editor opened before the source rename.
+			return os.WriteFile(filepath.Join(retained, filepath.Base(created.CanonicalPath)), []byte("late save"), 0o600)
+		}
+		return nil
+	}
+	_, err := moveWithOperations(t.Context(), request, operations)
+	if err == nil || !strings.Contains(err.Error(), "source artifact changed") {
+		t.Errorf("expected source change error, got %v", err)
+	}
+	checkMovePayload(t, created.CanonicalPath, "late save")
+	checkMovePayload(t, installed, "move payload")
+}

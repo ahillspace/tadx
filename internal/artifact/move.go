@@ -221,14 +221,24 @@ func moveWithOperations(ctx context.Context, request MoveRequest, operations mov
 	if err == nil && !sameArtifactSnapshot(moved, staged) {
 		err = errors.New("artifact identity or fingerprint changed")
 	}
+	verification := "verify installed destination artifact"
+	if err == nil {
+		// An editor can still save through a file opened before the rename.
+		verification = "verify source artifact before cleanup"
+		var tree string
+		tree, err = artifactTreeFingerprint(ctx, tombstone)
+		if err == nil && tree != source.TreeFingerprint {
+			err = errors.New("source artifact changed during destination installation")
+		}
+	}
 	if err != nil {
 		// The installed directory may contain concurrent edits. Leave it
 		// in place rather than moving it back under deferred stage cleanup.
 		if restoreErr := operations.rename(tombstone, sourcePath); restoreErr != nil {
 			recovery := filepath.ToSlash(filepath.Join(filepath.Dir(source.Path), filepath.Base(tombstone)))
-			return Item{}, fmt.Errorf("verify installed destination artifact %q: %w. Inspect the destination. Source restoration failed, recover from %q: %v", source.Path, err, recovery, restoreErr)
+			return Item{}, fmt.Errorf("%s %q: %w. Inspect the destination. Source restoration failed, recover from %q: %v", verification, source.Path, err, recovery, restoreErr)
 		}
-		return Item{}, fmt.Errorf("verify installed destination artifact %q: %w. Source restored. Inspect the destination before retrying", source.Path, err)
+		return Item{}, fmt.Errorf("%s %q: %w. Source restored. Inspect the destination before retrying", verification, source.Path, err)
 	}
 	if err := operations.removeAll(tombstone); err != nil {
 		moved.Warnings = append(moved.Warnings, "The artifact moved successfully, but source transaction cleanup is incomplete.")
