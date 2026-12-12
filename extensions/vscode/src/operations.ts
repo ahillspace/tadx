@@ -8,6 +8,7 @@ export interface ActivityEntry {
   title: string;
   state: PanelOperation['state'];
   summary: string;
+  readonly context?: string;
   startedAt: string;
   operationId?: string;
   result?: OperationResult;
@@ -91,7 +92,7 @@ export class Operations {
           const result = error instanceof TadxError ? error.document : undefined;
           const state = failureState(error, true);
           const message = `${error instanceof Error ? error.message : 'The action failed.'}${state === 'unknown' ? '\nThe outcome is unknown. Check Activity before retrying.' : ''}`;
-          const entry = this.record(transferTitle(action, request), `${context}\n${message}`, result, state);
+          const entry = this.record(transferTitle(action, request), context, result, { state, message });
           outcomes.push({ kind: request.kind, count: transferCount(request), state: entry.state, result, message });
           throw error;
         }
@@ -100,8 +101,8 @@ export class Operations {
     } catch (error) {
       if (!executing) {
         if (signal.aborted) return false;
-        this.record(`${title} preview`, `${context}\n${error instanceof Error ? error.message : 'The preview failed.'}\nNo transfers were started.`,
-          error instanceof TadxError ? error.document : undefined, 'failed');
+        this.record(`${title} preview`, context, error instanceof TadxError ? error.document : undefined,
+          { state: 'failed', message: `${error instanceof Error ? error.message : 'The preview failed.'}\nNo transfers were started.` });
       }
       throw error;
     } finally {
@@ -171,7 +172,7 @@ export class Operations {
       const recovery = state === 'unknown' && !findOperationId(result)
         ? '\nThe outcome is unknown. Run Reload Inventory and check the artifact path in each listed workspace before retrying.'
         : '';
-      this.record(executing ? title : `${title} preview`, `${summary}\n${message}${recovery}`, result, state);
+      this.record(executing ? title : `${title} preview`, summary, result, { state, message: message + recovery });
       throw error;
     } finally {
       this.busy = false;
@@ -180,22 +181,28 @@ export class Operations {
     }
   }
 
-  async inspect(key: string): Promise<void> {
+  async inspect(key: string, signal?: AbortSignal): Promise<ActivityEntry['state'] | undefined> {
     const entry = this.entries.find(item => item.key === key);
     if (!entry?.operationId || this.checking.has(entry.key)) return;
     this.checking.add(entry.key);
+    let result: OperationResult;
     try {
-      const result = await this.client.inspectOperation(entry.operationId);
-      entry.result = result;
-      entry.state = operationState(result);
-      entry.summary = resultSummary(result, entry.summary);
-      this.display(entry);
+      result = await this.client.inspectOperation(entry.operationId, signal);
     } catch (error) {
+      if (signal?.aborted) return;
       // An inspection failure cannot erase the accepted operation identity or its last confirmed result.
-      entry.summary = `Status check failed: ${error instanceof Error ? error.message : 'Unknown error'}. Last known state: ${entry.state}.`;
+      entry.summary = `Status check failed: ${error instanceof Error ? error.message : 'Unknown error'}\nLast known state: ${entry.state}.`;
       this.display(entry);
+      this.notify();
       throw error;
-    } finally { this.checking.delete(entry.key); this.notify(); }
+    } finally { this.checking.delete(entry.key); }
+    if (signal?.aborted) return;
+    entry.result = result;
+    entry.state = operationState(result);
+    entry.summary = [entry.context, `Operation ID: ${entry.operationId}`, `Status: ${entry.state}`].filter(Boolean).join('\n');
+    this.display(entry);
+    this.notify();
+    return entry.state;
   }
 
   restore(entries: unknown): void {
@@ -219,10 +226,12 @@ export class Operations {
       items: entry.result ? operationItems(entry.result) : undefined,
       details: entry.result ? JSON.stringify(entry.result, null, 2) : entry.operationId ? `Operation ID: ${entry.operationId}` : undefined });
   }
-  private record(title: string, summary: string, result?: OperationResult, fallback?: ActivityEntry['state']): ActivityEntry {
+  private record(title: string, context: string, result?: OperationResult, failure?: { state: ActivityEntry['state']; message: string }): ActivityEntry {
     const operationId = findOperationId(result);
-    const entry: ActivityEntry = { key: randomUUID(), title, summary: result ? resultSummary(result, summary) : summary,
-      state: fallback ?? (result ? operationState(result) : 'failed'), startedAt: new Date().toISOString(), operationId, result };
+    const summary = [context, failure?.message, operationId && `Operation ID: ${operationId}\nUse Check Operation in Activity to read its current status.`]
+      .filter(Boolean).join('\n');
+    const entry: ActivityEntry = { key: randomUUID(), title, context, summary,
+      state: failure?.state ?? (result ? operationState(result) : 'failed'), startedAt: new Date().toISOString(), operationId, result };
     this.entries.unshift(entry);
     this.entries.splice(100);
     this.display(entry);
@@ -307,10 +316,6 @@ function operationStatus(result: OperationResult): string {
   const source = object(result.output) ? result.output : result;
   const nested = object(source.plan) && object(source.result) ? source.result : undefined;
   return String(source.status ?? nested?.status ?? source.state ?? '').toLowerCase();
-}
-function resultSummary(result: OperationResult, fallback: string): string {
-  const id = findOperationId(result);
-  return `${fallback}${id && !fallback.includes(id) ? `\nOperation ID: ${id}\nUse Check Operation in Activity to read its current status.` : ''}`;
 }
 /** Project the public batch items in their original order; keep the complete receipt alongside them. */
 export function operationItems(result: OperationResult): PanelOperation['items'] {

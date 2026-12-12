@@ -139,8 +139,8 @@ export class Controller implements vscode.Disposable {
       const entry = this.operations.entries.find(item => item.key === key);
       if (!entry) return;
       if (entry.operationId) {
-        await this.withProgress('Checking TADX operation', () => this.operations.inspect(entry.key));
-        if (entry.state === 'succeeded' || entry.state === 'partial') await this.inventory.refresh();
+        const state = await this.withProgress('Checking TADX operation', signal => this.operations.inspect(entry.key, signal));
+        if (state === 'succeeded' || state === 'partial') await this.inventory.refresh();
       } else this.operations.display(entry);
     });
     register('showOutput', () => this.output.show(), 'immediate');

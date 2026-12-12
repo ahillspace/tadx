@@ -189,7 +189,8 @@ Explicit unknown effects retain confirmed item evidence; a confirmed rejection r
 Ordinary errors reach the native notification and output channel.
 
 Controller disposal releases panels, subscriptions, views, and current inventory or operation cancellation controllers.
-The status-inspection path does not pass a cancellation signal to the client; its subprocess remains bounded by the configured timeout.
+Canceling a status check stops the local inspection and preserves the last confirmed result.
+Only a fresh successful or partial operation snapshot triggers an inventory reload after inspection.
 Neither disposal nor cancellation removes CLI journals or accepted remote work.
 
 ## Trust boundaries and identity limits

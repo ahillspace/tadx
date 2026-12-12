@@ -177,12 +177,22 @@ test('a local preview timeout is a failed preview with no execution to reconcile
 test('unknown execution outcome preserves an accepted receipt and avoids automatic retry', async () => {
   let executions = 0;
   const receipt = { operation_id: 'op-unknown', status: 'started' };
-  const h = harness({ download: async () => { executions++; throw new TadxError('Timed out.', 'timeout', receipt); } });
+  const h = harness({
+    download: async () => { executions++; throw new TadxError('Timed out.', 'timeout', receipt); },
+    inspectOperation: async operationId => ({ operation_id: operationId, status: 'succeeded' }),
+  });
   await assert.rejects(h.operations.download(download), TadxError);
   assert.equal(executions, 1);
   assert.equal(h.operations.entries[0]?.operationId, 'op-unknown');
   assert.equal(h.operations.entries[0]?.state, 'unknown');
   assert.deepEqual(h.operations.entries[0]?.result, receipt);
+  const entry = h.operations.entries[0]!;
+  assert.match(entry.summary, /Timed out/);
+  await h.operations.inspect(entry.key);
+  assert.equal(executions, 1);
+  assert.equal(entry.state, 'succeeded');
+  assert.match(entry.summary, /source → work/);
+  assert.doesNotMatch(entry.summary, /Timed out|outcome is unknown|retrying/);
 });
 
 for (const action of ['download', 'upload'] as const) {
@@ -248,7 +258,11 @@ test('mixed CLI startup uncertainty keeps earlier receipts and never submits lat
 
 test('failed status inspection preserves the prior receipt, identity, and state', async () => {
   let inspected: string | undefined;
-  const h = harness({ inspectOperation: async operationId => { inspected = operationId; throw new Error('Status service unavailable.'); } });
+  const h = harness({ inspectOperation: async operationId => {
+    if (inspected) return { operation_id: operationId, status: 'succeeded' };
+    inspected = operationId;
+    throw new Error('Status service unavailable.');
+  } });
   await h.operations.download(download);
   const entry = h.operations.entries[0]!;
   const priorResult = structuredClone(entry.result);
@@ -258,6 +272,45 @@ test('failed status inspection preserves the prior receipt, identity, and state'
   assert.equal(entry.state, 'pending');
   assert.deepEqual(entry.result, priorResult);
   assert.match(entry.summary, /Status check failed/);
+  await h.operations.inspect(entry.key);
+  assert.equal(entry.state, 'succeeded');
+  assert.match(entry.summary, /source → work/);
+  assert.match(entry.summary, /op-1/);
+  assert.doesNotMatch(entry.summary, /failed|unavailable|pending|Check Operation/);
+  assert.equal(h.displayed.at(-1)?.summary, entry.summary);
+});
+
+test('a fresh status replaces restore instructions and any failed check', async () => {
+  for (const failFirst of [false, true]) {
+    let attempts = 0;
+    const h = harness({ inspectOperation: async operationId => {
+      if (failFirst && attempts++ === 0) throw new Error('Temporary error');
+      return { operation_id: operationId, status: 'partial' };
+    } });
+    h.operations.restore([{ operationId: 'op-2', title: 'Upload', startedAt: '2026-01-01' }]);
+    const entry = h.operations.entries[0]!;
+    if (failFirst) await assert.rejects(h.operations.inspect(entry.key), /Temporary error/);
+    await h.operations.inspect(entry.key);
+    assert.equal(entry.state, 'partial');
+    assert.match(entry.summary, /partial/);
+    assert.match(entry.summary, /op-2/);
+    assert.doesNotMatch(entry.summary, /restored|check|error|unknown/i);
+    assert.equal(h.displayed.at(-1)?.summary, entry.summary);
+    assert.equal(h.displayed.at(-1)?.state, 'partial');
+  }
+});
+
+test('a late inspection result after cancellation cannot replace the receipt', async () => {
+  const h = harness();
+  await h.operations.download(download);
+  const entry = h.operations.entries[0]!;
+  const before = structuredClone(entry);
+  const cancel = new AbortController();
+  const pending = h.operations.inspect(entry.key, cancel.signal);
+  cancel.abort();
+  await pending;
+  assert.deepEqual(entry, before);
+  assert.equal(h.displayed.length, 2);
 });
 
 test('concurrent operations cannot preview or mutate twice', async () => {
