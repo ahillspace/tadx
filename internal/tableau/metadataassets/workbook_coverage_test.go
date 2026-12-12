@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/ahillspace/tadx/internal/tableau"
 	"github.com/ahillspace/tadx/internal/value"
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/parser"
@@ -272,8 +273,12 @@ func TestWorkbookRejectsPublishedEnrichmentUnderChangedIdentity(t *testing.T) {
 
 func TestWorkbookEmbeddedAndPublishedAggregateColumnBounds(t *testing.T) {
 	for _, embedded := range []bool{false, true} {
-		for _, fieldCount := range []int{100, 101} {
-			t.Run(fmt.Sprintf("embedded=%t/fields=%d", embedded, fieldCount), func(t *testing.T) {
+		for _, tc := range []struct {
+			fieldCount int
+			incomplete bool
+		}{{100, false}, {101, false}, {101, true}} {
+			fieldCount := tc.fieldCount
+			t.Run(fmt.Sprintf("embedded=%t/fields=%d/incomplete=%t", embedded, fieldCount, tc.incomplete), func(t *testing.T) {
 				columns := make([]map[string]any, 100)
 				for i := range columns {
 					columns[i] = map[string]any{"id": fmt.Sprintf("column-%03d", i), "name": fmt.Sprintf("Column %d", i)}
@@ -295,6 +300,10 @@ func TestWorkbookEmbeddedAndPublishedAggregateColumnBounds(t *testing.T) {
 								t.Errorf("field cursor: %v", variables)
 							}
 							start, count = 100, fieldCount-100
+							if tc.incomplete {
+								w.Header().Set("X-Tableau-Request-Id", "overflow-inline")
+								delete(columns[1], "name")
+							}
 						}
 						more = start+count < fieldCount
 						for i := range count {
@@ -339,6 +348,12 @@ func TestWorkbookEmbeddedAndPublishedAggregateColumnBounds(t *testing.T) {
 				if fieldCount == 100 {
 					if err != nil || !complete || len(fields) != 100 || observedColumns != 10000 {
 						t.Fatalf("boundary fields %d, columns %d, complete %v, error %v", len(fields), observedColumns, complete, err)
+					}
+					return
+				}
+				if tc.incomplete {
+					if pe, ok := errors.AsType[*tableau.ProtocolError](err); !ok || pe.RequestID() != "overflow-inline" || complete || observedColumns != 10000 || len(fields) != 100 {
+						t.Fatalf("overflow fields %d, columns %d, complete %v, error %v", len(fields), observedColumns, complete, err)
 					}
 					return
 				}
@@ -465,9 +480,15 @@ func TestFieldColumnSingletonFilterKeepsExactIdentityGuards(t *testing.T) {
 	}
 }
 
-func TestFieldContinuationFailurePreservesCurrentPageEvidence(t *testing.T) {
-	for _, embedded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("embedded=%t", embedded), func(t *testing.T) {
+func TestFieldColumnFailurePreservesCurrentPageEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		embedded, inlineFailure bool
+		wantContinuations       int
+	}{
+		{false, false, 1}, {true, false, 1},
+		{false, true, 0}, {true, true, 0},
+	} {
+		t.Run(fmt.Sprintf("embedded=%t/inlineFailure=%t", tc.embedded, tc.inlineFailure), func(t *testing.T) {
 			continuations := 0
 			c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
 				root, variables := workbookGraphRequest(t, r)
@@ -489,15 +510,20 @@ func TestFieldContinuationFailurePreservesCurrentPageEvidence(t *testing.T) {
 				fields := []map[string]any{}
 				if workbookItemsField(t, root).Name == "fieldsConnection" {
 					for _, suffix := range []string{"a", "b"} {
+						columns := []map[string]any{{"id": "column-" + suffix, "name": "Column " + suffix}}
+						if tc.inlineFailure && suffix == "b" {
+							w.Header().Set("X-Tableau-Request-Id", "bad-inline")
+							columns = append(columns, map[string]any{"id": "unnamed"}, map[string]any{"id": "later", "name": "Later"})
+						}
 						fields = append(fields, map[string]any{
 							"__typename": "CalculatedField", "id": "field-" + suffix, "name": "Field " + suffix, "fullyQualifiedName": "[Field " + suffix + "]", "description": "Meaning " + suffix, "descriptionInherited": []any{},
-							"upstreamColumnsConnection": page([]map[string]any{{"id": "column-" + suffix, "name": "Column " + suffix}}, suffix == "a"),
+							"upstreamColumnsConnection": page(columns, suffix == "a"),
 						})
 					}
 				}
 				parent := map[string]any{"id": "published-meta", "luid": "ds-1", "name": "Published", "items": page(fields, false)}
 				container := "parents"
-				if embedded {
+				if tc.embedded {
 					container, parent["id"], parent["name"] = "embedded", "emb-1", "Local"
 				}
 				if err := json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{container: map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{parent}}}}); err != nil {
@@ -507,14 +533,19 @@ func TestFieldContinuationFailurePreservesCurrentPageEvidence(t *testing.T) {
 			var fields []value.FieldDescription
 			var complete bool
 			var err error
-			if embedded {
+			if tc.embedded {
 				got, readErr := c.WorkbookFieldDescriptions(t.Context(), "wb-1")
 				fields, complete, err = got.Datasources[0].Fields, got.Complete, readErr
 			} else {
 				got, readErr := c.DatasourceFieldDescriptions(t.Context(), "ds-1")
 				fields, complete, err = got.Fields, got.Complete, readErr
 			}
-			if err == nil || complete || continuations != 1 || len(fields) != 2 {
+			if tc.inlineFailure {
+				if pe, ok := errors.AsType[*tableau.ProtocolError](err); !ok || pe.RequestID() != "bad-inline" {
+					t.Fatalf("expected failing inline request ID, got %v", err)
+				}
+			}
+			if err == nil || complete || continuations != tc.wantContinuations || len(fields) != 2 {
 				t.Fatalf("fields %+v, complete %v, continuations %d, error %v", fields, complete, continuations, err)
 			}
 			for i, suffix := range []string{"a", "b"} {
@@ -613,5 +644,26 @@ func TestWorkbookTagsPreservesCompletedParentsAtRequestLimit(t *testing.T) {
 	err := c.workbookPublishedDetails(t.Context(), &out, &requests, workbookTags)
 	if _, ok := errors.AsType[*ConstraintError](err); !ok || requests != 400 || out.Complete || len(out.Datasources) != 3 || !out.Datasources[1].Complete || out.Datasources[2].TagsObserved {
 		t.Fatalf("requests=%d, datasources=%+v, err=%v", requests, out.Datasources, err)
+	}
+}
+
+func TestDatasourceRejectsInvalidInlineColumnPages(t *testing.T) {
+	for name, page := range map[string]string{
+		"conflict":  `{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"a","name":"A"},{"id":"a","name":"B"}]}`,
+		"short":     `{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"a","name":"A"}]}`,
+		"duplicate": `{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"a","name":"A"},{"id":"a","name":"A"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Tableau-Request-Id", "bad-page")
+				fmt.Fprintf(w, `{"data":{"parents":{"nodes":[{"id":"ds-meta","luid":"ds-1","name":"Sales","items":{
+                    "totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"field-meta","name":"Sales","fullyQualifiedName":"[Sales]","upstreamColumnsConnection":%s}]
+                }}]}}}`, page)
+			})
+			got, err := c.DatasourceFieldDescriptions(t.Context(), "ds-1")
+			if pe, ok := errors.AsType[*tableau.ProtocolError](err); !ok || pe.RequestID() != "bad-page" || got.Complete || len(got.Fields) != 0 {
+				t.Fatalf("got %+v, error %v", got, err)
+			}
+		})
 	}
 }

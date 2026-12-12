@@ -650,10 +650,12 @@ func observeFieldPage(nodes []graphNode, fields *[]value.FieldDescription, total
 			return err
 		}
 		columns, err := initialFieldRows(n.Columns)
-		if err != nil {
+		overBound := *totalColumns+len(columns) > maxItems
+		// Keep the page error and its request ID even when the prefix cannot fit.
+		if err != nil && (err != errIncompleteFieldColumn || overBound) {
 			return err
 		}
-		if *totalColumns+len(columns) > maxItems {
+		if overBound {
 			return &ConstraintError{"field provenance exceeds 10000 column bound"}
 		}
 		for _, column := range columns {
@@ -661,6 +663,9 @@ func observeFieldPage(nodes []graphNode, fields *[]value.FieldDescription, total
 		}
 		*fields = append(*fields, v)
 		*totalColumns += len(columns)
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -670,23 +675,38 @@ func initialFieldRows(page *graphPage) ([]graphNode, error) {
 		return nil, err
 	}
 	rows := make([]graphNode, 0, len(page.Nodes))
-	seen := make(map[string]graphNode)
-	for _, n := range page.Nodes {
+	rows, err := appendFieldColumns(rows, make(map[string]graphNode), page.Nodes)
+	if err != nil {
+		return rows, err
+	}
+	var coverage graphCoverage
+	if err := coverage.Page(*page.Total, len(rows), !*page.Info.More); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+var (
+	errIncompleteFieldColumn  = errors.New("field relation identity incomplete")
+	errConflictingFieldColumn = errors.New("conflicting field relation identity")
+)
+
+func appendFieldColumns(rows []graphNode, seen map[string]graphNode, nodes []graphNode) ([]graphNode, error) {
+	for _, n := range nodes {
 		if n.ID == "" || n.Name == "" {
-			return nil, errors.New("field relation identity incomplete")
+			return rows, errIncompleteFieldColumn
 		}
 		if old, ok := seen[n.ID]; ok {
 			if !reflect.DeepEqual(old, n) {
-				return nil, errors.New("conflicting field relation identity")
+				return rows, errConflictingFieldColumn
 			}
 			continue
 		}
 		seen[n.ID] = n
 		rows = append(rows, n)
-	}
-	var coverage graphCoverage
-	if err := coverage.Page(*page.Total, len(rows), !*page.Info.More); err != nil {
-		return nil, err
+		if len(rows) > maxItems {
+			return rows, &ConstraintError{"field column count exceeds bound"}
+		}
 	}
 	return rows, nil
 }
@@ -745,21 +765,16 @@ func (c *Client) fieldColumns(ctx context.Context, datasource, field string, fir
 	var pageResponse tableau.Response
 	var coverage graphCoverage
 	for {
-		for _, n := range p.Nodes {
-			if n.ID == "" || n.Name == "" {
-				return out, protocol("catalog.metadata.read", pageResponse, errors.New("upstream column identity incomplete"))
-			}
-			if old, ok := seen[n.ID]; ok {
-				if !reflect.DeepEqual(old, n) {
-					return out, errors.New("conflicting upstream column identity")
-				}
-				continue
-			}
-			seen[n.ID] = n
-			out = append(out, n)
-			if len(out) > maxItems {
-				return out, &ConstraintError{"field column count exceeds bound"}
-			}
+		var err error
+		out, err = appendFieldColumns(out, seen, p.Nodes)
+		switch err {
+		case nil:
+		case errIncompleteFieldColumn:
+			return out, protocol("catalog.metadata.read", pageResponse, errors.New("upstream column identity incomplete"))
+		case errConflictingFieldColumn:
+			return out, errors.New("conflicting upstream column identity")
+		default:
+			return out, err
 		}
 		if e := coverage.Page(*p.Total, len(seen), !*p.Info.More); e != nil {
 			return out, e
