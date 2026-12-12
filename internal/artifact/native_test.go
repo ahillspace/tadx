@@ -138,3 +138,56 @@ func TestReadNativeAcceptsAFileLargerThanOneGiB(t *testing.T) {
 		t.Fatalf("result=%#v", result)
 	}
 }
+
+func TestDatasourceReadersAcceptOnlyLeadingUTF8BOM(t *testing.T) {
+	const body = "<datasource><repository-location id='Sales'/><relation datasource-url='parent'/></datasource>"
+	for _, test := range []struct {
+		name, xml string
+		valid     bool
+	}{
+		{"root", "\ufeff" + body, true},
+		{"whitespace", "\ufeff \r\n" + body, true},
+		{"declaration", "\ufeff<?xml version='1.0'?>" + body, true},
+		{"double", "\ufeff\ufeff" + body, false},
+		{"displaced", " \ufeff" + body, false},
+		{"encoded", "&#xFEFF;" + body, false},
+		{"text", "\ufeffextra" + body, false},
+		{"trailing", body + "\ufeff", false},
+		{"wrong root", "\ufeff<workbook/>", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var data bytes.Buffer
+			archive := zip.NewWriter(&data)
+			entry, err := archive.Create("Sales.tds")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := entry.Write([]byte(test.xml)); err != nil {
+				t.Fatal(err)
+			}
+			if err := archive.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for name, content := range map[string][]byte{"Sales.tds": []byte(test.xml), "Sales.tdsx": data.Bytes()} {
+				path := filepath.Join(t.TempDir(), name)
+				if err := os.WriteFile(path, content, 0600); err != nil {
+					t.Fatal(err)
+				}
+				got := classifyTestDefinition(name, content)
+				native, err := ReadNative(context.Background(), path, "datasource")
+				if !test.valid {
+					if err == nil || got.CompositionStatus != CompositionStatusUnknown {
+						t.Errorf("%s accepted invalid XML: %#v, err=%v", name, got, err)
+					}
+					continue
+				}
+				if got.CompositionStatus != CompositionStatusComposed || got.ContentURL != "Sales" || len(got.ParentDataSourceURLs) != 1 || got.ParentDataSourceURLs[0] != "parent" {
+					t.Errorf("%s definition = %#v", name, got)
+				}
+				if err != nil || native.CompositionStatus != CompositionStatusComposed || native.ContentURL != "Sales" || native.Fingerprint != fingerprint(content) {
+					t.Errorf("%s native = %#v, err=%v", name, native, err)
+				}
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -167,7 +168,20 @@ func (r contextReaderAt) ReadAt(data []byte, offset int64) (int, error) {
 }
 
 func validateNativeDatasource(ctx context.Context, source io.Reader) (datasourceDefinition, error) {
-	decoder := xml.NewDecoder(&contextReader{ctx: ctx, reader: source})
+	// Skip only a literal UTF-8 BOM before XML decoding turns character references into text.
+	const bom = "\ufeff"
+	reader := bufio.NewReader(&contextReader{ctx: ctx, reader: source})
+	prefix, err := reader.Peek(len(bom))
+	if err != nil && !errors.Is(err, io.EOF) {
+		if ctx.Err() != nil {
+			return datasourceDefinition{}, ctx.Err()
+		}
+		return datasourceDefinition{}, errors.New("native definition contains invalid XML")
+	}
+	if string(prefix) == bom {
+		_, _ = reader.Discard(len(bom)) // Peek already buffered these bytes.
+	}
+	decoder := xml.NewDecoder(reader)
 	var metadata datasourceDefinitionCollector
 	depth, roots := 0, 0
 	for {
