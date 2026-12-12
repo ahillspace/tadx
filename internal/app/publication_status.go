@@ -185,6 +185,12 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 	}
 	connections := make(map[string]authenticatedTableau)
 	var retained map[string]map[string]any
+	savedResult := func(path string) map[string]any {
+		if retained == nil {
+			retained = savedPublicationResults(record)
+		}
+		return retained[path]
+	}
 	for index, rawPath := range record.ReceiptPaths {
 		if index >= maxOperationReceiptChecks {
 			break
@@ -197,10 +203,17 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		item := jobactions.OperationItem{Key: receiptKey(index, path), ReceiptPath: filepath.ToSlash(path)}
 		if readErr != nil {
 			item.Status = "unknown"
+			if saved := savedResult(item.ReceiptPath); saved != nil {
+				item.Status = saved["status"].(string)
+			}
 			item.Error = readErr.Error()
 			warnings = append(warnings, fmt.Sprintf("receipt %q could not be read: %v", filepath.ToSlash(path), readErr))
 			items = append(items, item)
 			continue
+		}
+		fromOperation := false
+		if receipt.Observation.ID != "" && receipt.Verification != "confirmed" {
+			fromOperation = restorePublicationJob(&receipt, savedResult(item.ReceiptPath))
 		}
 		item.Name, item.Project = receipt.Name, receipt.ProjectID
 		item.JobID = receipt.Observation.ID
@@ -212,10 +225,11 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		workbook := receipt.Operation == "workbook.publish" && (item.Verification == "destination_mismatch" || item.Verification == "destination_unavailable")
 		datasource := receipt.Operation == "datasource.publish" && item.Verification == "destination_mismatch"
 		if (workbook || datasource) && item.JobID == "" && item.Status == "succeeded" && item.ResourceID != "" {
-			if receipt.Returned == nil && retained == nil {
-				retained = savedPublicationResults(record)
+			var saved map[string]any
+			if receipt.Returned == nil {
+				saved = savedResult(item.ReceiptPath)
 			}
-			actual, settled := synchronousDestination(receipt, retained[item.ReceiptPath])
+			actual, settled := synchronousDestination(receipt, saved)
 			// Leave omitted fields empty until an exact lookup confirms them.
 			item.Name, item.Project = actual.Name, actual.ProjectID
 			if settled {
@@ -223,7 +237,7 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 				continue
 			}
 		}
-		if finished && (item.Status != "succeeded" || item.Verification == "confirmed") {
+		if (finished || fromOperation) && (item.Status != "succeeded" || item.Verification == "confirmed") {
 			items = append(items, item)
 			continue
 		}
@@ -240,12 +254,39 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 			item.Status, item.ResourceID = receipt.Observation.Status, receipt.Observation.ResourceID
 		}
 		item, receipt, warnings = r.resolveReceiptItem(ctx, item, receipt, connections, warnings)
-		if _, saveErr := receiptStore.Save(ctx, receipt); saveErr != nil {
-			warnings = append(warnings, fmt.Sprintf("receipt %q was checked but its state could not be saved: %v", filepath.ToSlash(path), saveErr))
+		// A saved result can support destination checks, but cannot rebuild
+		// the job's complete observation for the separate receipt store.
+		if !fromOperation {
+			if _, saveErr := receiptStore.Save(ctx, receipt); saveErr != nil {
+				warnings = append(warnings, fmt.Sprintf("receipt %q was checked but its state could not be saved: %v", filepath.ToSlash(path), saveErr))
+			}
 		}
 		items = append(items, item)
 	}
 	return warnings, items, environment, site
+}
+
+// The operation update can succeed even when writing the receipt fails.
+// Recover only stronger evidence for the same receipt path and job.
+func restorePublicationJob(receipt *jobmonitor.Receipt, saved map[string]any) bool {
+	if saved["tableau_job_id"] != receipt.Observation.ID {
+		return false
+	}
+	status := saved["status"].(string)
+	verification, _ := saved["verification"].(string)
+	if receipt.Observation.Terminal() {
+		if receipt.Observation.Status != "succeeded" || status != "succeeded" || verification != "confirmed" || receipt.Verification == "destination_mismatch" {
+			return false
+		}
+	}
+	kind := strings.TrimSuffix(receipt.Operation, ".publish")
+	id, _ := saved[kind+"_luid"].(string)
+	if receipt.Observation.ResourceID != "" && receipt.Observation.ResourceID != id {
+		return false
+	}
+	receipt.Observation.Status, receipt.Observation.ResourceID = status, id
+	receipt.Verification = verification
+	return true
 }
 
 // A later read cannot verify the original synchronous response. In particular,
@@ -446,8 +487,6 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 	if len(items) == 0 || len(items) != len(record.ReceiptPaths) {
 		return nil, nil
 	}
-	// An unavailable receipt cannot supersede the saved outcome for that path.
-	restorePublicationOutcomes(record, items)
 	failed := record.Phase == operationrun.PhaseFailed || publicationHasFailure(record.FullResult) || publicationHasFailure(record.CompactResult)
 	pending := false
 	for _, item := range items {
@@ -513,21 +552,6 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 		return nil, []string{fmt.Sprintf("%s receipt states could not be saved to operation %q: %v", kind, record.ID, err)}
 	}
 	return &result, nil
-}
-
-func restorePublicationOutcomes(record operationrun.Record, items []jobactions.OperationItem) {
-	var retained map[string]map[string]any
-	for i := range items {
-		item := &items[i]
-		if item.Status == "unknown" && item.Error != "" && item.ReceiptPath != "" {
-			if retained == nil {
-				retained = savedPublicationResults(record)
-			}
-			if result := retained[filepath.ToSlash(item.ReceiptPath)]; result != nil {
-				item.Status = result["status"].(string)
-			}
-		}
-	}
 }
 
 func savedPublicationResults(record operationrun.Record) map[string]map[string]any {

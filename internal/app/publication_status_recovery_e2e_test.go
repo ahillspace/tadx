@@ -16,6 +16,55 @@ import (
 	"github.com/ahillspace/tadx/internal/operationrun"
 )
 
+func TestPublicationStatusKeepsNewerOperationThroughCLI(t *testing.T) {
+	for _, stale := range []string{"pending job", "unconfirmed destination", "destination appears later"} {
+		t.Run(stale, func(t *testing.T) {
+			fixture := newPublicationStatusFixture(t, publicationStatusFixtureOptions{jobDestination: stale == "pending job"})
+			id, options := loadLegacyPublication(t, fixture, "single")
+			if stale == "unconfirmed destination" {
+				assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "destination_pending", "")
+				fixture.indexVisible.Store(true)
+			}
+			store := operationrun.Store{Directory: options.OperationDirectory}
+			record, err := store.Read(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := record.ReceiptPaths[0]
+			previous, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stale == "destination appears later" {
+				assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "destination_pending", "")
+				if err := os.WriteFile(path, previous, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fixture.indexVisible.Store(true)
+			}
+			assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "confirmed", "wb-new")
+			settled, err := store.Read(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Simulate a failed receipt write with a successful operation update.
+			if err := os.WriteFile(path, previous, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fixture.indexVisible.Store(false)
+			for _, flags := range [][]string{nil, {"--full"}} {
+				assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options, flags...), "succeeded", "confirmed", "wb-new")
+			}
+			if current, err := store.Read(id); err != nil || current.Version != settled.Version {
+				t.Fatalf("revision=%d, want %d, err=%v", current.Version, settled.Version, err)
+			}
+			if fixture.jobGets.Load() != 1 || fixture.publishes.Load() != 0 {
+				t.Fatalf("job reads=%d, publishes=%d", fixture.jobGets.Load(), fixture.publishes.Load())
+			}
+		})
+	}
+}
+
 // TestPublicationStatusRecoveryThroughCLI starts from operation records and
 // job receipts written by a v1.0.0 --no-wait publish that Tableau accepted as
 // a job. Publish no longer creates jobs, but operations started by v1.0.x
