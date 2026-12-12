@@ -114,11 +114,10 @@ func (o ListOutput) CompactOutput() any {
 func (o ListOutput) FullOutput() any {
 	items := make([]listDatasource, len(o.Datasources))
 	for index, item := range o.Datasources {
+		tagCount := len(item.Tags)
+		item.Tags = item.Tags[:min(tagCount, listFullTagsPerDatasourceLimit)]
 		items[index] = listRecord(item)
-		if len(items[index].Tags) > listFullTagsPerDatasourceLimit {
-			items[index].TagsOmitted = len(items[index].Tags) - listFullTagsPerDatasourceLimit
-			items[index].Tags = items[index].Tags[:listFullTagsPerDatasourceLimit]
-		}
+		items[index].TagsOmitted = tagCount - len(item.Tags)
 	}
 	return ListFullResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Page: o.Page, Datasources: items, RequestID: o.RequestID, Help: o.Help, Source: o.Source}
 }

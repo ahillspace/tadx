@@ -91,11 +91,8 @@ func (o ListOutput) CompactOutput() any {
 func (o ListOutput) FullOutput() any {
 	items := make([]listWorkbook, len(o.Workbooks))
 	for index, item := range o.Workbooks {
-		items[index] = listWorkbook{LUID: item.LUID, Name: item.Name, ProjectLUID: item.ProjectLUID, ProjectPath: item.ProjectPath, ContentURL: item.ContentURL, UpdatedAt: item.UpdatedAt, Description: item.Description, OwnerLUID: item.OwnerLUID, CreatedAt: item.CreatedAt, Tags: append([]string(nil), item.Tags...)}
-		if len(items[index].Tags) > listFullTagsPerWorkbookLimit {
-			items[index].TagsOmitted = len(items[index].Tags) - listFullTagsPerWorkbookLimit
-			items[index].Tags = items[index].Tags[:listFullTagsPerWorkbookLimit]
-		}
+		tags := item.Tags[:min(len(item.Tags), listFullTagsPerWorkbookLimit)]
+		items[index] = listWorkbook{LUID: item.LUID, Name: item.Name, ProjectLUID: item.ProjectLUID, ProjectPath: item.ProjectPath, ContentURL: item.ContentURL, UpdatedAt: item.UpdatedAt, Description: item.Description, OwnerLUID: item.OwnerLUID, CreatedAt: item.CreatedAt, Tags: append([]string(nil), tags...), TagsOmitted: len(item.Tags) - len(tags)}
 	}
 	return ListFullResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Page: o.Page, Workbooks: items, RequestID: o.RequestID, Help: o.Help, Source: o.Source}
 }
