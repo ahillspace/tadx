@@ -39,6 +39,24 @@ func (r batchTargetResolver) AuthorizeBatchPreparation(ctx context.Context, _ st
 	return r.runtime.checkManagedCapability(batchinput.Operation(ctx))
 }
 
+// ResolveBatchRegistration uses the same starting registry as the action.
+// Unresolved selectors cannot mutate a workspace. Leave their errors to the
+// individual rows so independent operations can still run.
+func (r batchTargetResolver) ResolveBatchRegistration(ctx context.Context, selector string) (workspaceaction.Workspace, error) {
+	if err := batchinput.Authorize(ctx, r, ""); err != nil {
+		return workspaceaction.Workspace{}, err
+	}
+	cfg, err := r.runtime.configuration()
+	if err != nil {
+		return workspaceaction.Workspace{}, err
+	}
+	name, entry, err := cfg.ResolveWorkspace(selector)
+	if err != nil {
+		return workspaceaction.Workspace{}, nil
+	}
+	return workspaceaction.Workspace{Name: name, ID: entry.ID, Root: entry.Path}, nil
+}
+
 func (r batchTargetResolver) ResolveBatchArtifact(ctx context.Context, input workspaceaction.DeleteArtifactInput) (workspaceaction.Workspace, workspaceaction.ArtifactTarget, error) {
 	if err := batchinput.Authorize(ctx, r, ""); err != nil {
 		return workspaceaction.Workspace{}, workspaceaction.ArtifactTarget{}, err

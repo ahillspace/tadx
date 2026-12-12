@@ -32,6 +32,18 @@ func prepareArtifactTarget(ctx context.Context, deps Dependencies, input workspa
 	return workspace, artifact, nil
 }
 
+type batchRegistrationResolver interface {
+	ResolveBatchRegistration(context.Context, string) (workspaceaction.Workspace, error)
+}
+
+func batchRegistration(ctx context.Context, deps Dependencies, selector string) (workspaceaction.Workspace, error) {
+	resolver, ok := deps.BatchTargets.(batchRegistrationResolver)
+	if !ok {
+		return workspaceaction.Workspace{}, errors.New("workspace batch registration resolution is not configured")
+	}
+	return resolver.ResolveBatchRegistration(ctx, selector)
+}
+
 func prepareArtifactMove(ctx context.Context, deps Dependencies, input *workspaceaction.MoveInput) error {
 	if !batchinput.Active(ctx) {
 		return nil
@@ -39,6 +51,20 @@ func prepareArtifactMove(ctx context.Context, deps Dependencies, input *workspac
 	workspace, artifact, err := prepareArtifactTarget(ctx, deps, workspaceaction.DeleteArtifactInput{Workspace: input.SourceWorkspace, Kind: input.Kind, LUID: input.LUID, Path: input.Path})
 	if err != nil {
 		return err
+	}
+	destination, err := batchRegistration(ctx, deps, input.DestinationWorkspace)
+	if err != nil {
+		return err
+	}
+	if destination.Name != "" {
+		// Match moveDestination: lineage owns only its path. Other artifacts
+		// also claim the same Tableau identity after a rename.
+		target := batchinput.Target{WorkspaceID: destination.ID, WorkspaceRoot: destination.Root, ResourceKind: "destination." + artifact.Kind, ResourceID: artifact.Path}
+		batchinput.Record(ctx, target)
+		if artifact.Kind != "lineage" {
+			target.Environment, target.Site, target.ResourceID = artifact.ServerOrigin, artifact.SiteLUID, artifact.LUID
+			batchinput.Record(ctx, target)
+		}
 	}
 	input.SourceWorkspace, input.Path = workspace.Name, artifact.Path
 	input.Kind, input.LUID = "", ""
