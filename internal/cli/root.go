@@ -108,7 +108,6 @@ type Dependencies struct {
 	Catalog               *catalogcli.Dependencies
 	ContentLabels         *contentcli.LabelDependencies
 	AdminLabels           *admincli.LabelDependencies
-	BatchSelectors        map[string]string
 	BatchOptions          map[string]batchspec.Options
 	BatchTargets          batchinput.Resolver
 	Lister                Lister

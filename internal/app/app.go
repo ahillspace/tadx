@@ -136,7 +136,6 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		Getter:                capabilityget.New(source),
 		Renderer:              writerRenderer{writer: stdout, options: renderOptions, capture: capture},
 		RenderOptions:         renderOptions,
-		BatchSelectors:        capability.BatchSelectors(),
 		BatchOptions:          capability.BatchOptions(),
 		BatchTargets:          batchTargetResolver{runtime: runtime},
 		ConfigPath:            &runtime.configPath,

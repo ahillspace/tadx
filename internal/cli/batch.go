@@ -50,14 +50,6 @@ func enableBatches(root *cobra.Command, deps Dependencies) {
 	walk = func(cmd *cobra.Command) {
 		id := cmd.Annotations[CapabilityAnnotation]
 		options, ok := deps.BatchOptions[id]
-		if !ok {
-			if selector, legacy := deps.BatchSelectors[id]; legacy {
-				ok = true
-				if selector != "" {
-					options.Selectors = []string{selector}
-				}
-			}
-		}
 		if ok && cmd.RunE != nil {
 			attachBatchWithOptions(root, cmd, options, deps.Renderer, func(renderer Renderer) *cobra.Command {
 				return factory(renderer, id)

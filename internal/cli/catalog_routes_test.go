@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	lineagepull "github.com/ahillspace/tadx/actions/lineage/pull"
+	"github.com/ahillspace/tadx/internal/batchspec"
 	"github.com/ahillspace/tadx/internal/cli"
 	contentcli "github.com/ahillspace/tadx/internal/cli/content"
 )
@@ -98,7 +99,7 @@ func TestCatalogRelocatedActionsPreservePreviewAndBatchBindings(t *testing.T) {
 			spy := &previewActionSpy{}
 			deps := previewDependencies(spy)
 			deps.Content.LineagePuller = catalogLineageSpy{spy: spy}
-			deps.BatchSelectors = map[string]string{test.capabilityID: test.selector}
+			deps.BatchOptions = map[string]batchspec.Options{test.capabilityID: {Selectors: []string{test.selector}}}
 			root := cli.NewRoot(deps)
 			command, _, err := root.Find(strings.Fields(test.path))
 			if err != nil {
