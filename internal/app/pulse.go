@@ -918,7 +918,11 @@ func definitionObservation(item tableaupulse.Definition) pulsedefinition.Definit
 }
 
 func metricListItem(item tableaupulse.Metric) pulsemetric.ListMetric {
-	return pulsemetric.ListMetric{LUID: item.LUID, Name: item.Name, DefinitionLUID: item.DefinitionLUID, IsDefault: item.IsDefault, Specification: cloneJSONMap(item.Specification)}
+	metric := pulsemetric.ListMetric{LUID: item.LUID, Name: item.Name, DefinitionLUID: item.DefinitionLUID, Specification: cloneJSONMap(item.Specification)}
+	if item.DefaultKnown {
+		metric.IsDefault = new(item.IsDefault)
+	}
+	return metric
 }
 
 func metricGetItem(item tableaupulse.Metric) pulsemetric.Metric {

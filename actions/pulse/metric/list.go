@@ -122,7 +122,7 @@ type ListMetric struct {
 	LUID           string         `json:"luid"`
 	Name           string         `json:"name,omitempty"`
 	DefinitionLUID string         `json:"definition_luid"`
-	IsDefault      bool           `json:"is_default"`
+	IsDefault      *bool          `json:"is_default,omitempty"`
 	Specification  map[string]any `json:"specification,omitempty"`
 }
 type ListPage struct {
@@ -150,7 +150,7 @@ type ListOutput struct {
 type ListCompactMetric struct {
 	LUID      string `json:"luid"`
 	Name      string `json:"name"`
-	IsDefault bool   `json:"is_default"`
+	IsDefault *bool  `json:"is_default,omitempty"`
 }
 type ListCompactResult struct {
 	Status         string               `json:"status"`

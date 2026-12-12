@@ -23,7 +23,7 @@ func TestPulseProjectionRequiredEmptyFields(t *testing.T) {
 		value any
 		want  string
 	}{
-		{"metric list", metricListItem(tableaupulse.Metric{}), `{"luid":"","definition_luid":"","is_default":false}`},
+		{"metric list", metricListItem(tableaupulse.Metric{}), `{"luid":"","definition_luid":""}`},
 		{"metric inspect", pulsemetric.InspectOutput{}.FullOutput().(pulsemetric.InspectFullResult).Metric, `{"luid":"","definition_luid":"","specification":null}`},
 		{"follower snapshot", pulseFollowerSnapshot{Version: 1, MetricLUID: "metric", Subscriptions: []pulsemetric.Subscription{{LUID: "subscription"}}}, `{"version":1,"metric_luid":"metric","subscriptions":[{"luid":"subscription","metric_luid":"","follower_type":"","follower_luid":""}]}`},
 	} {
