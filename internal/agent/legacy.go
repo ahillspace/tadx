@@ -156,13 +156,21 @@ func removalDestination(root *os.Root, plan *packagePlan) (string, error) {
 	return path.Join(base, plan.skill.Name+"-"+rand.Text()), nil
 }
 
-func (in Installer) cleanupRemoval(root *os.Root, plan *packagePlan, result *Result) {
+func (in Installer) cleanupRemoval(root *os.Root, plan *packagePlan, stage string, result *Result) {
+	// An open file can still be edited after staging while the receipt commits.
+	current, err := fingerprint(root, stage)
+	if err != nil || current != plan.before {
+		plan.skill.Status, plan.skill.Backup, plan.skill.SHA256 = "backed-up", stage, current
+		result.Warnings = append(result.Warnings, plan.skill.Name+" changed or could not be verified during removal; use --full for its home-relative recovery path")
+		return
+	}
+	plan.skill.Status = "removed"
 	remove := in.removeAll
 	if remove == nil {
 		remove = func(root *os.Root, location string) error { return root.RemoveAll(location) }
 	}
-	if err := remove(root, plan.stage); err != nil {
-		plan.skill.Backup = plan.stage
+	if err := remove(root, stage); err != nil {
+		plan.skill.Backup = stage
 		result.Warnings = append(result.Warnings, plan.skill.Name+" was removed from skill discovery; staged cleanup failed; use --full for its home-relative recovery path")
 	}
 }

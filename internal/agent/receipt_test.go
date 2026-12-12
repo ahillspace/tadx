@@ -220,3 +220,62 @@ func TestEmptyPortableReceiptAllowsLegacyRemoval(t *testing.T) {
 		t.Fatalf("legacy package removal: %v", err)
 	}
 }
+
+func TestRemovalPreservesEditsDuringReceiptCommit(t *testing.T) {
+	for _, operation := range []string{"uninstall", "install"} {
+		t.Run(operation, func(t *testing.T) {
+			home := t.TempDir()
+			in := Installer{Home: func() (string, error) { return home, nil }}
+			base := legacyCodexBase
+			if operation == "uninstall" {
+				if _, err := runOperation(in, "install", false, false); err != nil {
+					t.Fatal(err)
+				}
+				base = ".codex/skills"
+			} else {
+				writeTestBundle(t, home, base, "tadx")
+			}
+			// Open the file after the move so the test also works on systems
+			// that prevent renaming a directory with open files.
+			var staged string
+			in.rename = func(root *os.Root, from, to string) error {
+				if from == base+"/tadx" {
+					staged = to
+				}
+				return root.Rename(from, to)
+			}
+			const edit = "saved during receipt commit"
+			in.commitReceipt = func(root *os.Root, from, to string) error {
+				file, err := root.OpenFile(staged+"/SKILL.md", os.O_WRONLY|os.O_APPEND, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := file.WriteString(edit); err != nil {
+					t.Fatal(err)
+				}
+				if err := file.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return root.Rename(from, to)
+			}
+			result, err := runOperation(in, operation, false, false)
+			if err != nil || len(result.Warnings) != 1 {
+				t.Fatalf("removal result = %#v, %v", result, err)
+			}
+			for _, skill := range result.Skills {
+				if skill.Path != base+"/tadx" {
+					continue
+				}
+				if skill.Status != "backed-up" || skill.Backup == "" {
+					t.Fatalf("missing recovery path: %#v", skill)
+				}
+				data, err := os.ReadFile(filepath.Join(home, skill.Backup, "SKILL.md"))
+				if err != nil || !bytes.HasSuffix(data, []byte(edit)) {
+					t.Fatalf("edit missing from backup %s: %v", skill.Backup, err)
+				}
+				return
+			}
+			t.Fatalf("missing package in %#v", result)
+		})
+	}
+}

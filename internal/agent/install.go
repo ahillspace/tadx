@@ -217,9 +217,8 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 			plan.stage = ""
 			result.Warnings = append(result.Warnings, "Divergent "+plan.skill.Name+" package retained as a backup; use --full for its home-relative path")
 		} else {
-			in.cleanupRemoval(root, plan, &result)
+			in.cleanupRemoval(root, plan, plan.stage, &result)
 			plan.stage = ""
-			plan.skill.Status = "removed"
 		}
 		result.Skills = append(result.Skills, plan.skill)
 	}
@@ -469,10 +468,7 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 				plan.skill.Backup = plan.backup
 				result.Warnings = append(result.Warnings, "Divergent legacy "+plan.skill.Name+" retained as a backup; use --full for its home-relative path")
 			} else {
-				plan.stage = plan.backup
-				in.cleanupRemoval(root, plan, &result)
-				plan.stage = ""
-				plan.skill.Status = "removed"
+				in.cleanupRemoval(root, plan, plan.backup, &result)
 			}
 		}
 		if !plan.hidden {
