@@ -134,9 +134,10 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 			}
 		case "lineage":
 			var metadata *LineageMetadata
-			metadata, err = findStandaloneLineage(target, input.ResourceKind, origin, input.SiteLUID, input.LUID)
+			var found string
+			found, metadata, err = findStandaloneLineage(root, input.ResourceKind, origin, input.SiteLUID, input.LUID)
 			if err == nil && metadata != nil {
-				exists = true
+				target, exists = found, true
 				canonical, baseline = filepath.Join(target, metadata.LineagePath), metadata.Fingerprint
 			}
 		}

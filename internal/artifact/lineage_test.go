@@ -329,3 +329,48 @@ func TestLineageManagerPersistsSanitizedFailureContext(t *testing.T) {
 		t.Fatalf("failure = %#v", document.Failure)
 	}
 }
+
+func TestLineagePullReusesRenamedSource(t *testing.T) {
+	workspace := newLineageWorkspace(t)
+	first := pullSampleLineage(t, workspace)
+	input := LineagePull{
+		Workspace: workspace,
+		Metadata:  LineageMetadata{ResourceKind: "flow", Name: "Renamed", TableauID: "flow-1", SourceServerOrigin: "https://tableau.example.com", SourceSiteLUID: "site-1", SourceEnvironment: "dev"},
+		Lineage:   LineageDocument{Direction: "both", Depth: 1},
+	}
+	preview := PullPreview{Workspace: workspace, Kind: "lineage", ResourceKind: "flow", Name: input.Metadata.Name, LUID: "flow-1", ServerOrigin: input.Metadata.SourceServerOrigin, SiteLUID: "site-1"}
+	plan, err := PreviewPull(t.Context(), preview)
+	if err != nil || !plan.Exists || plan.Path != first.Path {
+		t.Errorf("preview = %#v, err = %v, want existing %q", plan, err, first.Path)
+	}
+	manager := NewLineageManager(nil)
+	if err := os.WriteFile(filepath.Join(workspace, first.LineagePath), []byte("edited"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PreviewPull(t.Context(), preview); err == nil || !strings.Contains(err.Error(), "dirty") {
+		t.Errorf("preview missed local edits: %v", err)
+	}
+	if _, err := manager.Pull(t.Context(), input); err == nil || !strings.Contains(err.Error(), "dirty") {
+		t.Fatalf("pull missed local edits: %v", err)
+	}
+	input.Overwrite = true
+	input.ExpectedPath = first.Path
+	updated, err := manager.Pull(t.Context(), input)
+	if err != nil || updated.Path != first.Path {
+		t.Fatalf("refresh = %#v, err = %v", updated, err)
+	}
+	path := filepath.Join(workspace, first.Path)
+	metadata, err := readStandaloneLineageMetadata(path)
+	if err != nil || metadata.Name != input.Metadata.Name {
+		t.Fatalf("metadata = %#v, err = %v", metadata, err)
+	}
+	if err := os.CopyFS(path+"-duplicate", os.DirFS(path)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PreviewPull(t.Context(), preview); err == nil || !strings.Contains(err.Error(), "multiple") {
+		t.Errorf("preview accepted duplicates: %v", err)
+	}
+	if _, err := manager.Pull(t.Context(), input); err == nil || !strings.Contains(err.Error(), "multiple") {
+		t.Errorf("pull accepted duplicates: %v", err)
+	}
+}

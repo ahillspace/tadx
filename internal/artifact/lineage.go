@@ -110,19 +110,25 @@ func (m *LineageManager) Pull(ctx context.Context, input LineagePull) (_ Lineage
 	if err != nil {
 		return LineagePullResult{}, err
 	}
-	target := filepath.Join(root, lineageIdentityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.ResourceKind, input.Metadata.TableauID))
+	target, existing, err := findStandaloneLineage(root, input.Metadata.ResourceKind, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+	if err != nil {
+		return LineagePullResult{}, err
+	}
+	if existing == nil {
+		target = filepath.Join(root, lineageIdentityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.ResourceKind, input.Metadata.TableauID))
+	}
 	if err := requirePullDestination(workspace, target, input.ExpectedPath); err != nil {
 		return LineagePullResult{}, err
 	}
 	if err := validateArtifactDirectory(workspace, "lineage", target); err != nil {
 		return LineagePullResult{}, err
 	}
-	existing, err := findStandaloneLineage(target, input.Metadata.ResourceKind, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
-	if err != nil {
-		return LineagePullResult{}, err
-	}
 	var original string
-	if existing != nil {
+	if existing == nil {
+		if err := requireVacantPullDestination(target); err != nil {
+			return LineagePullResult{}, err
+		}
+	} else {
 		var dirty bool
 		original, dirty, err = pullSnapshot(ctx, filepath.Join(target, existing.LineagePath), "", existing.Fingerprint)
 		if err != nil {
@@ -228,25 +234,37 @@ func validateLineagePull(input LineagePull) error {
 	return validateLineage(input.Lineage)
 }
 
-func findStandaloneLineage(target, kind, origin, site, luid string) (*LineageMetadata, error) {
-	info, err := os.Lstat(target)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+func findStandaloneLineage(root, kind, origin, site, luid string) (string, *LineageMetadata, error) {
+	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, errors.New("lineage artifact target must be a directory and not a symbolic link")
+	var target string
+	var found *LineageMetadata
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || hiddenArtifactEntry(entry.Name()) {
+			continue
+		}
+		path := filepath.Join(root, entry.Name())
+		if err := validateManagedDirectory(root, path); err != nil {
+			return "", nil, err
+		}
+		metadata, err := readStandaloneLineageMetadata(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if metadata.SourceServerOrigin != origin || metadata.SourceSiteLUID != site || metadata.ResourceKind != kind || metadata.TableauID != luid {
+			continue
+		}
+		if found != nil {
+			return "", nil, errors.New("multiple local lineage artifacts claim one Tableau source identity")
+		}
+		target, found = path, &metadata
 	}
-	metadata, err := readStandaloneLineageMetadata(target)
-	if err != nil {
-		return nil, err
-	}
-	if metadata.SourceServerOrigin != origin || metadata.SourceSiteLUID != site || metadata.ResourceKind != kind || metadata.TableauID != luid {
-		return nil, errors.New("existing lineage artifact has a different source identity")
-	}
-	return &metadata, nil
+	return target, found, nil
 }
 
 func readStandaloneLineageMetadata(directory string) (LineageMetadata, error) {

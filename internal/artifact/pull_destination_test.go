@@ -56,7 +56,10 @@ func TestLineagePullRejectsRenamedDestinationAfterPreparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	input.ExpectedPath = first.Path
-	input.Metadata.Name = "Renamed"
+	original := filepath.Join(workspace, filepath.FromSlash(first.Path))
+	if err := os.Rename(original, original+"-moved"); err != nil {
+		t.Fatal(err)
+	}
 	_, err = manager.Pull(t.Context(), input)
 	requirePullDestinationConflict(t, err)
 	paths, err := filepath.Glob(filepath.Join(workspace, "artifacts", "lineage", "flow", "*"))
