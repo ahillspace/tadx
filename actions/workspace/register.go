@@ -63,6 +63,9 @@ type Registrar interface {
 // Register adopts one existing workspace directory.
 func (a *Service) Register(ctx context.Context, input RegisterInput) (RegisterOutput, error) {
 	registered, err := a.Registrar.Register(ctx, input)
+	if configurationInstalled(err) {
+		return RegisterOutput{}, installedConfigurationError("workspace.register.failed", "workspace.register", registered.ID, "The workspace was registered, but the configuration could not be made durable.", err)
+	}
 	if err != nil {
 		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Review the exact workspace collision with tadx workspace list --full; do not overwrite or re-register it automatically. Otherwise point --path at an existing workspace that has a valid tadx.yaml, or create one first with tadx workspace create.")
 		return RegisterOutput{}, &errs.Error{ID: "workspace.register.failed", Kind: errs.KindOperation, Operation: "workspace.register", Resource: input.Name, Summary: "Workspace registration failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction}

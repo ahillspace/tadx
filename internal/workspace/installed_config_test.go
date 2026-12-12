@@ -329,3 +329,31 @@ func TestClonePreservesStageOnManifestConflict(t *testing.T) {
 	}
 	assertSourceUnchanged(t, stage, manifest)
 }
+
+func TestRegistryChangesKeepInstalledIdentity(t *testing.T) {
+	m, path := installedTestManager(t)
+	other, _ := installedTestManager(t)
+	ctx := t.Context()
+	if _, err := m.Create(ctx, "first", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	source, err := other.Create(ctx, "second", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	installedUpdates(m)
+	registered, err := m.Register(ctx, "", source.Root)
+	assertInstalled(t, err)
+	if registered.ID != source.ID || registered.Name != source.Name || registered.Default {
+		t.Errorf("installed registration = %+v, want second workspace", registered)
+	}
+	selected, err := m.SetDefault(ctx, source.Name)
+	assertInstalled(t, err)
+	if selected.ID != source.ID || !selected.Default {
+		t.Errorf("installed default = %+v, want second workspace", selected)
+	}
+	cfg, err := config.Load(path)
+	if err != nil || cfg.DefaultWorkspace != source.Name || cfg.Workspaces[source.Name].ID != source.ID {
+		t.Fatalf("installed default = %q, error = %v", cfg.DefaultWorkspace, err)
+	}
+}

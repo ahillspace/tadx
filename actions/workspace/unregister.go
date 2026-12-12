@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -53,6 +54,9 @@ func (a *Service) Unregister(ctx context.Context, input UnregisterInput) (Unregi
 		return UnregisterOutput{}, unregisterUsage("workspace name is required")
 	}
 	item, err := a.Registry.Unregister(ctx, input)
+	if configurationInstalled(err) {
+		return UnregisterOutput{}, installedConfigurationError("workspace.unregister.failed", "workspace.unregister", cmp.Or(item.ID, item.Name), "The workspace was unregistered, but the configuration could not be made durable.", err)
+	}
 	if err != nil {
 		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Review the exact registered workspace name, then retry.")
 		return UnregisterOutput{}, &errs.Error{ID: "workspace.unregister.failed", Kind: errs.KindOperation, Operation: "workspace.unregister", Resource: input.Name, Summary: "Workspace unregister failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction}

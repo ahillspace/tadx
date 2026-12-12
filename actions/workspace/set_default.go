@@ -38,6 +38,9 @@ func (a *Service) SetDefault(ctx context.Context, input SetDefaultInput) (SetDef
 		return SetDefaultOutput{}, setDefaultUsage("workspace name is required")
 	}
 	item, err := a.Setter.SetDefault(ctx, input)
+	if configurationInstalled(err) {
+		return SetDefaultOutput{}, installedConfigurationError("workspace.set-default.failed", "workspace.set-default", item.ID, "The default workspace was set, but the configuration could not be made durable.", err)
+	}
 	if err != nil {
 		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Select an available registered workspace, then retry.")
 		return SetDefaultOutput{}, &errs.Error{ID: "workspace.set-default.failed", Kind: errs.KindOperation, Operation: "workspace.set-default", Resource: input.Name, Summary: "Workspace default selection failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction}

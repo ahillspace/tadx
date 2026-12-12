@@ -68,3 +68,41 @@ func TestCloneReportsInstalledRegistrationWithoutCopy(t *testing.T) {
 		t.Fatalf("error = %#v", payload)
 	}
 }
+
+type installedRegistry struct{ workspaceaction.Workspace }
+
+func (r installedRegistry) Register(context.Context, workspaceaction.RegisterInput) (workspaceaction.Registration, error) {
+	return workspaceaction.Registration{Workspace: r.Workspace, Registered: true}, errInstalled
+}
+
+func (r installedRegistry) SetDefault(context.Context, workspaceaction.SetDefaultInput) (workspaceaction.Workspace, error) {
+	return r.Workspace, errInstalled
+}
+
+func (r installedRegistry) Unregister(context.Context, workspaceaction.UnregisterInput) (workspaceaction.Workspace, error) {
+	return r.Workspace, errInstalled
+}
+
+func TestRegisterReportsInstalledRegistrationAsConfirmed(t *testing.T) {
+	registry := installedRegistry{workspaceaction.Workspace{Name: "dev", ID: installedID, Root: "root"}}
+	_, err := (&workspaceaction.Service{Registrar: registry}).Register(t.Context(), workspaceaction.RegisterInput{Path: "root"})
+	assertConfirmedPersistence(t, err, "workspace.register.failed", installedID, "registered")
+}
+
+func TestSetDefaultReportsInstalledSelectionAsConfirmed(t *testing.T) {
+	registry := installedRegistry{workspaceaction.Workspace{Name: "dev", ID: installedID, Root: "root"}}
+	_, err := (&workspaceaction.Service{Setter: registry}).SetDefault(t.Context(), workspaceaction.SetDefaultInput{Name: "dev"})
+	assertConfirmedPersistence(t, err, "workspace.set-default.failed", installedID, "default")
+}
+
+func TestUnregisterReportsInstalledRemovalAsConfirmed(t *testing.T) {
+	registry := installedRegistry{workspaceaction.Workspace{Name: "dev", ID: installedID, Root: "root"}}
+	_, err := (&workspaceaction.Service{Registry: registry}).Unregister(t.Context(), workspaceaction.UnregisterInput{Name: "dev"})
+	assertConfirmedPersistence(t, err, "workspace.unregister.failed", installedID, "unregistered")
+}
+
+func TestUnregisterReportsInvalidRegistrationByName(t *testing.T) {
+	registry := installedRegistry{workspaceaction.Workspace{Name: "broken", Status: "invalid", Violations: []string{"id"}}}
+	_, err := (&workspaceaction.Service{Registry: registry}).Unregister(t.Context(), workspaceaction.UnregisterInput{Name: "broken"})
+	assertConfirmedPersistence(t, err, "workspace.unregister.failed", "broken", "unregistered")
+}

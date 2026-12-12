@@ -188,10 +188,10 @@ func (m *Manager) Register(ctx context.Context, name, root string) (Record, erro
 	updated, err := m.updateConfig(true, func(configuration config.Config) (config.Config, error) {
 		return applyRegistration(configuration, name, id, storedRoot)
 	})
-	if err != nil {
+	if err != nil && !registrationInstalled(err) {
 		return Record{}, err
 	}
-	return Record{Name: name, ID: id, Root: storedRoot, Default: strings.EqualFold(updated.DefaultWorkspace, name), Available: true, ManifestValid: true}, nil
+	return Record{Name: name, ID: id, Root: storedRoot, Default: strings.EqualFold(updated.DefaultWorkspace, name), Available: true, ManifestValid: true}, err
 }
 
 // SetDefault selects one available registered workspace as the global default.
@@ -230,11 +230,11 @@ func (m *Manager) SetDefault(ctx context.Context, name string) (Record, error) {
 		configuration.DefaultWorkspace = registeredName
 		return configuration, nil
 	})
-	if err != nil {
+	if err != nil && !registrationInstalled(err) {
 		return Record{}, err
 	}
 	resolved.Default = strings.EqualFold(updated.DefaultWorkspace, resolved.Name)
-	return resolved, nil
+	return resolved, err
 }
 
 // Unregister removes one exact registry entry without changing workspace files.
