@@ -4,6 +4,7 @@ package pulse
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -333,7 +334,19 @@ func newDefinitionCreate(deps Dependencies) *cobra.Command {
 				return clierr.Usage("pulse.definition.create", err)
 			}
 			input.Intent.FixedFilters = filters
-			return pulsedefinition.CreateValidateInput(&input)
+			if err := pulsedefinition.CreateValidateInput(&input); err != nil {
+				return err
+			}
+			if batchinput.Active(command.Context()) {
+				name, spec := input.CollisionIdentity()
+				encoded, err := json.Marshal(spec)
+				if err != nil {
+					return fmt.Errorf("encode Pulse definition specification: %w", err)
+				}
+				batchinput.Record(command.Context(), batchinput.Target{ResourceKind: "pulse-definition", Collection: spec.Datasource.ID, Name: name})
+				batchinput.Record(command.Context(), batchinput.Target{ResourceKind: "pulse-definition", ResourceID: string(encoded)})
+			}
+			return nil
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
 			result, err := deps.DefinitionCreator.CreatePulseDefinition(command.Context(), input, preview)

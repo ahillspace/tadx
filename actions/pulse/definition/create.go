@@ -359,3 +359,10 @@ func CreateValidateInput(input *CreateInput) error {
 	input.request = request
 	return nil
 }
+
+// CollisionIdentity returns the validated name and specification before live
+// field resolution. Presentation options and adjustable dimensions do not
+// distinguish otherwise equivalent definitions.
+func (input CreateInput) CollisionIdentity() (string, CreateSpecification) {
+	return input.request.Name, input.request.Specification
+}
