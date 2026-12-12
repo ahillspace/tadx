@@ -139,7 +139,8 @@ func (c *Client) readLineageFields(ctx context.Context, request CaptureRequest, 
 		} else if total != *fields.TotalCount {
 			return protocolError(response, "fieldsConnection changed totalCount while paging")
 		}
-		for _, raw := range *fields.Nodes {
+		retained := *fields.Nodes
+		for i, raw := range retained {
 			id := strings.TrimSpace(raw.ID)
 			if id == "" || raw.Datasource == nil || strings.TrimSpace(raw.Datasource.ID) != owner.MetadataID {
 				return protocolError(response, "fieldsConnection returned a field without its owner identity")
@@ -155,16 +156,21 @@ func (c *Client) readLineageFields(ctx context.Context, request CaptureRequest, 
 			if !addLineageFieldEvidence(field, Edge{FromMetadataID: owner.MetadataID, ToMetadataID: id, Relationship: "contains"}, nodes, restIdentities, edges, capture) {
 				return nil
 			}
-			if len(nodes) >= MaxLineageNodes || len(edges) >= MaxLineageEdges {
+			if len(edges) >= MaxLineageEdges {
 				markLineageFieldBound(capture, len(nodes) >= MaxLineageNodes)
 				return nil
+			}
+			if len(nodes) >= MaxLineageNodes {
+				// Inline links between retained nodes still fit the edge budget.
+				retained = retained[:i+1]
+				break
 			}
 		}
 		// Retain the evidence already returned for every field before a remote
 		// continuation can fail and end this capture.
 		var continuations []*lineageFieldPages
 		var pageErr error
-		for _, raw := range *fields.Nodes {
+		for _, raw := range retained {
 			field := nodes[strings.TrimSpace(raw.ID)]
 			pages, err := captureLineageFieldRelationships(request, response, raw, field, assetIDs, nodes, restIdentities, edges, capture)
 			continuations = append(continuations, pages...)
@@ -309,10 +315,14 @@ func (p *lineageFieldPages) capturePage(response tableau.Response, connection *l
 		if err := p.visit(response, raw); err != nil {
 			return err
 		}
-		if len(nodes) >= MaxLineageNodes || len(edges) >= MaxLineageEdges {
+		if len(edges) >= MaxLineageEdges {
 			markLineageFieldBound(capture, len(nodes) >= MaxLineageNodes)
 			return nil
 		}
+	}
+	if len(nodes) >= MaxLineageNodes {
+		markLineageFieldBound(capture, true)
+		return nil
 	}
 	if !*connection.PageInfo.HasNextPage {
 		if len(p.seenNodes) != p.total {
