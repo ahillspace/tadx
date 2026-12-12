@@ -58,3 +58,27 @@ for (const { outcome, expected, error, bulk } of [
     assert.deepEqual(host.errors, error ? [error] : []);
   });
 }
+
+test('workspace save failures warn without losing an accepted download in Activity', async t => {
+  const warnings: string[] = [];
+  const host = controllerHost({
+    window: { showWarningMessage: async (message: string) => {
+      if (message.includes('select Run')) return 'Run';
+      if (message.includes('Activity')) assert.equal(host.controller.operations.entries[0]?.operationId, 'receipt');
+      warnings.push(message);
+    } },
+    client: {
+      previewDownload: async () => ({ status: 'preview' }),
+      download: async () => ({ status: 'started', operation_id: 'receipt' }),
+    },
+  });
+  t.after(() => host.controller.dispose());
+  await host.controller.ready;
+  t.mock.method(host.state, 'set', () => { throw new Error('Storage unavailable'); });
+  await host.controller.operations.download({ environment: 'dev', workspace: 'work', overwrite: false,
+    items: [{ kind: 'flow', id: 'f' }] });
+  assert.equal(host.controller.operations.entries[0]?.operationId, 'receipt');
+  assert.equal(host.controller.operations.entries[0]?.state, 'pending');
+  assert.equal(warnings.filter(text => /selection/i.test(text)).length, 1);
+  assert.equal(warnings.filter(text => /operation.*Activity.*reload/i.test(text)).length, 1);
+});

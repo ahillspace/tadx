@@ -28,6 +28,7 @@ export class Controller implements vscode.Disposable {
   private readonly sites: InventoryTree;
   private readonly workspaces: InventoryTree;
   private readonly activity = new ActivityTree();
+  private readonly failedSaves = new Set<string>();
   private starting = true;
   private choosing = false;
   private disposed = false;
@@ -60,7 +61,7 @@ export class Controller implements vscode.Disposable {
         this.activity.entries = entries;
         this.activity.refresh();
         this.update();
-        void context.workspaceState.update('operations', this.operations.receipts());
+        void this.saveState('operations', this.operations.receipts());
       },
     });
     this.resources.push(this.output, this.inventory, this.panels, this.operations, this.sites, this.workspaces, this.activity);
@@ -113,7 +114,25 @@ export class Controller implements vscode.Disposable {
     this.panels.update(this.getSnapshot());
     this.sites.refresh();
     this.workspaces.refresh();
-    void this.context.workspaceState.update('selection', { site: this.inventory.selectedSite, workspace: this.inventory.selectedWorkspace });
+    void this.saveState('selection', { site: this.inventory.selectedSite, workspace: this.inventory.selectedWorkspace });
+  }
+  private async saveState(key: 'operations' | 'selection', value: unknown): Promise<void> {
+    try {
+      await this.context.workspaceState.update(key, value);
+      this.failedSaves.delete(key);
+    } catch (error) {
+      if (this.disposed || this.failedSaves.has(key)) return;
+      if (key === 'operations' && Array.isArray(value) && !value.length) {
+        this.output.appendLine(`Could not clear TADX operation references. ${message(error)}`);
+        return;
+      }
+      this.failedSaves.add(key);
+      const warning = key === 'operations'
+        ? 'TADX could not save operation references. Copy operation IDs from Activity before reloading the window.'
+        : 'TADX could not save your site and workspace selection. It may be lost on reload.';
+      this.output.appendLine(`${warning} ${message(error)}`);
+      void vscode.window.showWarningMessage(warning);
+    }
   }
   private registerCommands(): void {
     const register = (name: string, handler: (arg?: unknown) => unknown, timing?: 'immediate'): void => {
