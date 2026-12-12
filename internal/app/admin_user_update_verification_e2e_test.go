@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -365,6 +367,57 @@ func TestAdminUserUpdateClearPreviewThroughCLI(t *testing.T) {
 				if code != 0 || !strings.Contains(out.String(), want) {
 					t.Errorf("flags=%v code=%d output=%s", flags, code, out.String())
 				}
+			}
+		})
+	}
+}
+
+func TestAdminUserUpdateChecksExactUsernameOnDetailRead(t *testing.T) {
+	for _, tt := range []struct {
+		name, detailName string
+		flags            []string
+	}{
+		{"matching preview", "alex", []string{"--username", "alex", "--preview"}},
+		{"execute", "Alex", []string{"--username", "alex"}},
+		{"preview", "Alex", []string{"--username", "alex", "--preview"}},
+		{"batch", "Alex", []string{"--batch-file"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if diagnosticSignIn(w, r) {
+					return
+				}
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected %s", r.Method)
+				}
+				switch r.URL.Path {
+				case "/api/3.29/sites/site-1/users":
+					_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="`+r.URL.Query().Get("pageSize")+`" totalAvailable="1"/><users><user id="user-2" name="alex"/></users></tsResponse>`)
+				case "/api/3.29/sites/site-1/users/user-2":
+					_, _ = io.WriteString(w, `<tsResponse><user id="user-2" name="`+tt.detailName+`" language="en"/></tsResponse>`)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			args := append([]string{"admin", "user", "update", "--env", "test", "--language", "es", "--json"}, tt.flags...)
+			if tt.name == "batch" {
+				path := filepath.Join(t.TempDir(), "users.json")
+				if err := os.WriteFile(path, []byte(`{"items":[{"username":"alex"}]}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, path)
+			}
+			var output bytes.Buffer
+			code := app.Run(t.Context(), args, &output, diagnosticOptions(t, server))
+			if tt.detailName == "alex" {
+				if code != 0 || !strings.Contains(output.String(), `"luid":"user-2"`) {
+					t.Fatalf("code=%d output=%s", code, output.String())
+				}
+				return
+			}
+			if code != 1 || !strings.Contains(output.String(), "admin.user.update.target_changed") || !strings.Contains(output.String(), "not_attempted") {
+				t.Fatalf("code=%d output=%s", code, output.String())
 			}
 		})
 	}

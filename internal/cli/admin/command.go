@@ -279,7 +279,9 @@ func newUserUpdate(deps Dependencies) *cobra.Command {
 		if err := userops.ValidateUpdateInput(in); err != nil {
 			return err
 		}
-		if err := batchinput.User(cmd.Context(), deps.BatchTargets, in.Environment, &in.UserLUID, &in.Username); err != nil {
+		// Keep the exact username for comparison with the resolved user's details.
+		username := in.Username
+		if err := batchinput.User(cmd.Context(), deps.BatchTargets, in.Environment, &in.UserLUID, &username); err != nil {
 			return err
 		}
 		batchinput.Record(cmd.Context(), batchinput.Target{Environment: in.Environment, ResourceKind: "user", ResourceID: in.UserLUID})

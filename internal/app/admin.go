@@ -190,13 +190,6 @@ func (c *remoteAdminCommands) UpdateAdminUser(ctx context.Context, input userops
 		return userops.UpdateOutput{}, remoteSetupError("admin.user.update", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	if input.Username != "" {
-		user, resolveErr := connection.adapter.ResolveUser(ctx, resourceadmin.UserSelector{Username: input.Username})
-		if resolveErr != nil {
-			return userops.UpdateOutput{}, adminActionError("admin.user.update", input.Environment, input.Site, resolveErr)
-		}
-		input.UserLUID, input.Username = user.LUID, ""
-	}
 	adapter := adminUserAdapter{Adapter: connection.adapter, serverURL: connection.environment.URL, callerLUID: connection.callerLUID}
 	output, err := userops.Update(ctx, adapter, adapter, input, preview)
 	return output, adminActionError("admin.user.update", input.Environment, input.Site, err)

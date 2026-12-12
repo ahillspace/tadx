@@ -96,9 +96,19 @@ type UpdateValidator interface {
 
 func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in UpdateInput, preview bool) (UpdateOutput, error) {
 	req := UpdateRequest{in.FullName, in.Email, in.SiteRole, in.AuthSetting, in.IdentityPoolName, in.IdPConfigurationID, in.Language, in.Locale}
+	if in.UserLUID == "" {
+		selected, err := resolver.ResolveUser(ctx, Selector{Username: in.Username})
+		if err != nil {
+			return UpdateOutput{}, err
+		}
+		in.UserLUID = selected.LUID
+	}
 	record, err := resolver.ResolveUser(ctx, Selector{LUID: in.UserLUID})
 	if err != nil {
 		return UpdateOutput{}, err
+	}
+	if in.Username != "" && record.Name != in.Username {
+		return UpdateOutput{}, updateTargetChanged(in)
 	}
 	user := updateUser(record)
 	changes := userChanges(user, record.PresentFields, req)
@@ -114,13 +124,7 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 		return UpdateOutput{}, err
 	}
 	if !reflect.DeepEqual(updateUser(current), user) || !reflect.DeepEqual(userChanges(updateUser(current), current.PresentFields, req), changes) {
-		return UpdateOutput{}, &errs.Error{
-			ID: "admin.user.update.target_changed", Kind: errs.KindOperation, Operation: plan.Operation,
-			Resource: user.LUID, Environment: in.Environment, Site: in.Site,
-			Summary:   "The user update target changed during revalidation.",
-			Retryable: errs.Bool(false), CorrectiveAction: "Review a new preview before updating this user.",
-			Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
-		}
+		return UpdateOutput{}, updateTargetChanged(in)
 	}
 	if plan.NoOp {
 		out.Help = []string{commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", user.LUID)}
@@ -260,6 +264,16 @@ func userFieldMatches(field, actual, requested string) bool {
 		}
 	}
 	return actual == requested
+}
+
+func updateTargetChanged(in UpdateInput) error {
+	return &errs.Error{
+		ID: "admin.user.update.target_changed", Kind: errs.KindOperation, Operation: "admin.user.update",
+		Resource: in.UserLUID, Environment: in.Environment, Site: in.Site,
+		Summary:   "The user update target changed during revalidation.",
+		Retryable: errs.Bool(false), CorrectiveAction: "Review a new preview before updating this user.",
+		Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
+	}
 }
 
 func updateUsage(field, message string) error {
