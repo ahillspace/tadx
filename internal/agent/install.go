@@ -378,16 +378,20 @@ func (in Installer) installTarget(ctx context.Context, root *os.Root, base strin
 					break
 				}
 				current, err := fingerprint(root, withdrawn)
-				if err != nil || current != plan.skill.SHA256 {
+				// A missing withdrawal needs neither return nor later cleanup.
+				if err == nil && current == plan.skill.SHA256 {
+					plan.withdrawn = withdrawn
+				} else if err != nil || current != "" {
 					plan.skill.SHA256, plan.skill.Files = current, 0
 					if err := in.renamePackage(root, withdrawn, plan.skill.Path); err != nil {
 						plan.committed = false
-						result.Warnings = append(result.Warnings, "Inspect the retained "+plan.skill.Name+" package at "+withdrawn)
+						if _, err := root.Lstat(withdrawn); !errors.Is(err, fs.ErrNotExist) {
+							result.Warnings = append(result.Warnings, "Inspect the retained "+plan.skill.Name+" package at "+withdrawn)
+						}
 					}
 					incomplete = true
 					break
 				}
-				plan.withdrawn = withdrawn
 				plan.committed = false
 			}
 			if plan.backup != "" {

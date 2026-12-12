@@ -351,3 +351,70 @@ func TestInstallRollbackChecksWithdrawalsAfterBackupRestore(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallRollbackRestoresBothBackupsWhenWithdrawalDisappears(t *testing.T) {
+	home := t.TempDir()
+	editInstalledPackages(t, home)
+	const base = ".codex/skills"
+	if err := os.Remove(filepath.Join(home, receiptPath(base))); err != nil {
+		t.Fatal(err)
+	}
+	in := Installer{Home: func() (string, error) { return home, nil }}
+	in.commitReceipt = func(*os.Root, string, string) error { return errors.New("receipt unavailable") }
+	var withdrawn string
+	in.rename = func(root *os.Root, from, to string) error {
+		if err := root.Rename(from, to); err != nil {
+			return err
+		}
+		if from == base+"/tadx-pulse" && strings.HasPrefix(to, ".codex/.tadx-skill-staging/") {
+			withdrawn = to
+			return root.Rename(to, "moved")
+		}
+		// Reuse the missing path after inspection. Cleanup no longer owns it,
+		// even when the contents match the bundle.
+		if to == base+"/tadx-pulse" && strings.Contains(from, ".tadx-skill-backups") {
+			return root.Rename("moved", withdrawn)
+		}
+		return nil
+	}
+	result, err := in.Install(t.Context(), "codex", false, false)
+	if err == nil || !strings.Contains(err.Error(), "cannot commit skill ownership receipt") || len(result.Warnings) != 0 || len(result.Skills) != 0 {
+		t.Errorf("rollback = %#v, %v", result, err)
+	}
+	for _, name := range []string{"tadx", "tadx-pulse"} {
+		data, err := os.ReadFile(filepath.Join(home, base, name, "SKILL.md"))
+		if err != nil || string(data) != "edited "+name {
+			t.Errorf("%s backup was not restored: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, withdrawn, "SKILL.md")); err != nil {
+		t.Errorf("reused withdrawal path missing: %v", err)
+	}
+}
+
+func TestInstallRollbackOmitsRecoveryPathWhenEditedWithdrawalDisappears(t *testing.T) {
+	home := t.TempDir()
+	in := Installer{Home: func() (string, error) { return home, nil }}
+	const destination = ".codex/skills/tadx"
+	in.commitReceipt = func(root *os.Root, _, _ string) error {
+		if err := root.WriteFile(destination+"/SKILL.md", []byte("saved"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("receipt unavailable")
+	}
+	in.rename = func(root *os.Root, from, to string) error {
+		if to == destination && strings.Contains(from, ".tadx-skill-staging") {
+			if err := root.Rename(from, "moved"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root.Rename(from, to)
+	}
+	result, err := in.Install(t.Context(), "codex", false, false)
+	if err == nil || result.Status != "partial" || len(result.Warnings) != 0 || len(result.Skills) != 2 || result.Skills[0].Status != "absent" {
+		t.Fatalf("rollback = %#v, %v", result, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, "moved", "SKILL.md")); err != nil || string(data) != "saved" {
+		t.Fatalf("moved edit = %q, %v", data, err)
+	}
+}
