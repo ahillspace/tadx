@@ -14,6 +14,7 @@ import (
 
 func TestDatasourceMetadataThroughCLI(t *testing.T) {
 	var calls, graphs atomic.Int32
+	var failTables atomic.Bool
 	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if diagnosticSignIn(w, r) {
@@ -38,6 +39,10 @@ func TestDatasourceMetadataThroughCLI(t *testing.T) {
 			}
 			node := `{"__typename":"DatabaseServer","id":"db-meta","luid":"db-1","name":"Warehouse","description":"Database details","connectionType":"postgres"}`
 			if strings.Contains(request.Query, "items:upstreamTablesConnection") {
+				if failTables.Load() {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
 				node = `{"__typename":"DatabaseTable","id":"table-meta","luid":"table-1","name":"orders","description":"Table details","database":{"id":"db-meta","luid":"db-1","name":"Warehouse","__typename":"DatabaseServer"}}`
 			}
 			if strings.Contains(request.Query, "items:fieldsConnection") {
@@ -74,6 +79,18 @@ func TestDatasourceMetadataThroughCLI(t *testing.T) {
 	run("content", "datasource", "inspect", "--id", "ds-1", "--cache", "--full")
 	if calls.Load() != before {
 		t.Fatal("cached inspect used Tableau")
+	}
+	failTables.Store(true)
+	live := run("content", "datasource", "inspect", "--id", "ds-1", "--full")
+	before = calls.Load()
+	offline := run("content", "datasource", "inspect", "--id", "ds-1", "--cache", "--full")
+	if calls.Load() != before {
+		t.Fatal("cached partial inspection used Tableau")
+	}
+	for _, result := range []string{live, offline} {
+		if !strings.Contains(result, `"status":"observed"`) || !strings.Contains(result, "db-meta") || strings.Contains(result, "table-meta") || !strings.Contains(result, `"complete":false`) || !strings.Contains(result, "catalog audit") {
+			t.Errorf("expected incomplete database observation with recovery guidance: %s", result)
+		}
 	}
 	var cold strings.Builder
 	if code := app.Run(t.Context(), []string{"content", "datasource", "schema", "--env", "test", "--id", "ds-1", "--cache", "--json"}, &cold, options); code == 0 || !strings.Contains(cold.String(), `"operation":"datasource.schema"`) || !strings.Contains(cold.String(), "without --cache") {

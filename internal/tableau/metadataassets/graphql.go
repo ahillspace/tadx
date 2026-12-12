@@ -515,14 +515,14 @@ func (c *Client) datasourceUpstream(ctx context.Context, luid string, budget *in
 					}
 					continue
 				}
+				if len(out.Databases)+len(out.Tables) >= maxItems {
+					return out, &ConstraintError{"upstream inventory exceeds 10000 item bound"}
+				}
 				seen[n.ID] = n
 				if kind == "database" {
 					out.Databases = append(out.Databases, graphDatabase(n))
 				} else {
 					out.Tables = append(out.Tables, graphTable(n))
-				}
-				if len(out.Databases)+len(out.Tables) > maxItems {
-					return out, &ConstraintError{"upstream inventory exceeds 10000 item bound"}
 				}
 			}
 			if e := coverage.Page(*p.Total, len(seen), !*p.Info.More); e != nil {

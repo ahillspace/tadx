@@ -143,11 +143,13 @@ func (c *remoteContentCommands) InspectDatasource(ctx context.Context, input dat
 		return output, err
 	}
 	upstream, upstreamErr := clients.metadataAssets.DatasourceUpstream(ctx, output.Datasource.LUID)
-	if upstreamErr != nil {
-		// A Metadata API permission/license failure does not erase the REST result.
-		output.Datasource.Upstream = &datasourceops.Upstream{Status: "unavailable", Help: commandhint.Environment(input.Environment, "catalog", "audit", "--type", "datasource", "--id", output.Datasource.LUID)}
+	if upstreamErr != nil && len(upstream.Databases) == 0 && len(upstream.Tables) == 0 {
+		output.Datasource.Upstream = &datasourceops.Upstream{Status: "unavailable"}
 	} else {
 		output.Datasource.Upstream = &datasourceops.Upstream{Status: "observed", Databases: upstream.Databases, Tables: upstream.Tables, Complete: upstream.Complete, ObservedAt: upstream.ObservedAt}
+	}
+	if upstreamErr != nil {
+		output.Datasource.Upstream.Help = commandhint.Environment(input.Environment, "catalog", "audit", "--type", "datasource", "--id", output.Datasource.LUID)
 	}
 	observedAt := c.runtime.now().UTC()
 	output.Source = liveSource(c.runtime.now)
