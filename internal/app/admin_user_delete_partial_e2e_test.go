@@ -92,10 +92,13 @@ func TestAdminUserDeleteRetainsUnlicensedPartialOutcomeThroughCLI(t *testing.T) 
 
 func TestAdminUserDeleteRevalidatesUsernameMatch(t *testing.T) {
 	for _, tc := range []struct {
-		name, detailName, detailRole  string
-		missingRole, preview, changed bool
-		details                       int32
+		name, detailName, detailRole         string
+		missingRole, preview, changed, batch bool
+		details                              int32
 	}{
+		{name: "stable batch", detailName: "selected", detailRole: "Viewer", batch: true, details: 2},
+		{name: "renamed batch", detailName: "Selected", detailRole: "Viewer", batch: true, changed: true, details: 1},
+		{name: "renamed batch preview", detailName: "other", detailRole: "Viewer", batch: true, preview: true, changed: true, details: 1},
 		{name: "stable", detailName: "selected", detailRole: "Viewer", details: 1},
 		{name: "renamed", detailName: "other", detailRole: "Viewer", changed: true, details: 1},
 		{name: "role changed", detailName: "selected", detailRole: "Creator", changed: true, details: 1},
@@ -131,21 +134,42 @@ func TestAdminUserDeleteRevalidatesUsernameMatch(t *testing.T) {
 			}))
 			defer server.Close()
 
-			args := []string{"admin", "user", "delete", "--username", "selected", "--environment", "test", "--json"}
+			args := []string{"admin", "user", "delete", "--environment", "test", "--json"}
+			if tc.batch {
+				path := filepath.Join(t.TempDir(), "users.json")
+				if err := os.WriteFile(path, []byte(`{"items":[{"username":"selected"}]}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--batch-file", path)
+			} else {
+				args = append(args, "--username", "selected")
+			}
 			if tc.preview {
 				args = append(args, "--preview")
 			}
 			var output bytes.Buffer
 			code := app.Run(t.Context(), args, &output, diagnosticOptions(t, server))
+			type failure struct{ ID, Resource, Phase, Outcome string }
 			var document struct {
 				Plan  userops.DeletePlan
-				Error struct{ ID, Resource, Phase, Outcome string }
+				Error failure
+				Items []struct {
+					Result struct{ Plan userops.DeletePlan }
+					Error  failure
+				}
 			}
 			if err := json.Unmarshal(output.Bytes(), &document); err != nil {
 				t.Fatal(err)
 			}
+			if tc.batch {
+				if len(document.Items) != 1 {
+					t.Fatalf("expected one item: %s", output.String())
+				}
+				document.Plan = document.Items[0].Result.Plan
+				document.Error = document.Items[0].Error
+			}
 			if lists.Load() != 1 || details.Load() != tc.details {
-				t.Fatalf("lists=%d details=%d output=%s", lists.Load(), details.Load(), output.String())
+				t.Fatalf("lists=%d details=%d deletes=%d output=%s", lists.Load(), details.Load(), deletes.Load(), output.String())
 			}
 			if tc.changed {
 				failure := document.Error

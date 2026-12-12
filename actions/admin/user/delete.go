@@ -77,7 +77,10 @@ func Delete(ctx context.Context, resolver Resolver, deleter DeleteWriter, in Del
 		return DeleteOutput{}, err
 	}
 	user := deleteUser(record)
-	if in.Username != "" && user.SiteRole == "" {
+	if in.Username != "" && user.Name != in.Username {
+		return DeleteOutput{}, deleteTargetChanged(in, user.LUID)
+	}
+	if in.UserLUID == "" && user.SiteRole == "" {
 		detail, err := resolver.ResolveUser(ctx, Selector{LUID: user.LUID})
 		if err != nil {
 			return DeleteOutput{}, err

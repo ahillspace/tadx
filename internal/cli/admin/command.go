@@ -321,7 +321,12 @@ func newUserDelete(deps Dependencies) *cobra.Command {
 		if (in.UserLUID == "") == (in.Username == "") {
 			return clierr.Usage("admin.user.delete", errors.New("use exactly one of --id or --username"))
 		}
-		if err := batchinput.User(cmd.Context(), deps.BatchTargets, in.Environment, &in.UserLUID, &in.Username); err != nil {
+		if err := userops.ValidateDeleteInput(in); err != nil {
+			return err
+		}
+		// Retain the exact username to check the pinned user's details.
+		username := in.Username
+		if err := batchinput.User(cmd.Context(), deps.BatchTargets, in.Environment, &in.UserLUID, &username); err != nil {
 			return err
 		}
 		batchinput.Record(cmd.Context(), batchinput.Target{Environment: in.Environment, ResourceKind: "user", ResourceID: in.UserLUID})

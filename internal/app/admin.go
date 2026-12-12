@@ -196,9 +196,6 @@ func (c *remoteAdminCommands) UpdateAdminUser(ctx context.Context, input userops
 }
 
 func (c *remoteAdminCommands) DeleteAdminUser(ctx context.Context, input userops.DeleteInput, preview bool) (userops.DeleteOutput, error) {
-	if err := userops.ValidateDeleteInput(input); err != nil {
-		return userops.DeleteOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return userops.DeleteOutput{}, remoteSetupError("admin.user.delete", input.Environment, input.Site, connection.environment, err)
