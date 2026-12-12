@@ -346,8 +346,8 @@ func (w *GenerationWriter) buildCacheRecords(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		var id, name, projectID, owner string
 		for rows.Next() {
-			var id, name, projectID, owner string
 			if err := rows.Scan(&id, &name, &projectID, &owner); err != nil {
 				rows.Close()
 				return err
