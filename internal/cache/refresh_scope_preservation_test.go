@@ -54,3 +54,39 @@ func TestRefreshPreservesIndependentResourceKindsAndFreshness(t *testing.T) {
 		}
 	}
 }
+
+func TestOlderCollectionsCannotReplaceNewerCompleteList(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	store := NewStore(t.TempDir(), func() time.Time { return now })
+	older := now.Add(-time.Nanosecond)
+	scopes := []string{"projects"}
+	writer, err := store.BeginRefreshGeneration(ctx, GenerationMetadata{Environment: "dev", Site: "site", GeneratedAt: older, Source: "tableau-rest", RequestedScopes: scopes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	if err := writer.CompleteScopes(ctx, scopes); err != nil {
+		t.Fatal(err)
+	}
+	list := ResourceScopeReplacement{Environment: "dev", Site: "site", Kind: "project", GeneratedAt: now, Source: "tableau-rest", Entries: []ResourceEntry{{LUID: "new", Name: "New"}}}
+	published, err := store.ReplaceResourceScope(ctx, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list.GeneratedAt = older
+	list.Entries = nil
+	if _, err := store.ReplaceResourceScope(ctx, list); err == nil {
+		t.Error("older list reported success")
+	}
+	if _, err := writer.Publish(ctx); err == nil {
+		t.Error("older refresh reported success")
+	}
+	rows, err := store.ReadResources(ctx, ResourceQuery{Environment: "dev", Site: "site", Kind: "project", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows.GenerationID != published.GenerationID || len(rows.Entries) != 1 || rows.Entries[0].LUID != "new" || rows.Coverage != "complete" {
+		t.Errorf("project inventory regressed: %#v", rows)
+	}
+}

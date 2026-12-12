@@ -226,6 +226,14 @@ func (w *GenerationWriter) replaceResourceEntries(ctx context.Context, generatio
 	if err != nil {
 		return err
 	}
+	for scope, selected := range requested {
+		if !selected || scope == "permissions" {
+			continue
+		}
+		if err := checkResourceScopeOrder(ctx, w.tx, w.metadata.Environment, w.metadata.Site, strings.TrimSuffix(scope, "s"), w.metadata.GeneratedAt); err != nil {
+			return err
+		}
+	}
 	selectedKinds := `SELECT CASE scope WHEN 'users' THEN 'user' WHEN 'groups' THEN 'group' WHEN 'projects' THEN 'project' WHEN 'workbooks' THEN 'workbook' WHEN 'datasources' THEN 'datasource' WHEN 'flows' THEN 'flow' WHEN 'views' THEN 'view' END FROM generation_scopes WHERE generation_key=? AND requested=1 AND scope<>'permissions'`
 	if _, err := w.tx.ExecContext(ctx, `DELETE FROM resource_entries WHERE environment=? AND site=? AND kind IN (`+selectedKinds+`)`, w.metadata.Environment, w.metadata.Site, w.key); err != nil {
 		return fmt.Errorf("replace cache resource entries: %w", err)

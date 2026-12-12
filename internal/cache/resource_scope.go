@@ -3,12 +3,14 @@ package cache
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 const maximumResourceScopeRows = 10_000_000
@@ -58,6 +60,9 @@ func (s *Store) ReplaceResourceScope(ctx context.Context, replacement ResourceSc
 	if err := insert.Close(); err != nil {
 		return ReplaceResult{}, err
 	}
+	if err := checkResourceScopeOrder(ctx, tx, normalized.Environment, normalized.Site, normalized.Kind, normalized.GeneratedAt); err != nil {
+		return ReplaceResult{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM resource_entries
 		WHERE environment=? AND site=? AND kind=?
 		AND NOT EXISTS (SELECT 1 FROM tadx_resource_scope_stage staged WHERE staged.luid=resource_entries.luid)`, normalized.Environment, normalized.Site, normalized.Kind); err != nil {
@@ -90,6 +95,22 @@ func (s *Store) ReplaceResourceScope(ctx context.Context, replacement ResourceSc
 		return ReplaceResult{}, err
 	}
 	return ReplaceResult{GenerationID: generationID, Path: s.RelativePath(), RecordCount: len(normalized.Entries)}, nil
+}
+
+// Lists advance individual snapshots independently of the full generation.
+// Compare in the transaction that will replace the rows, including empty lists.
+func checkResourceScopeOrder(ctx context.Context, tx *sql.Tx, environment, site, kind string, generatedAt time.Time) error {
+	current, err := currentResourceScopeSnapshot(ctx, tx, environment, site, kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.generatedAt.After(generatedAt) {
+		return fmt.Errorf("cache %s inventory superseded by a newer snapshot", kind)
+	}
+	return nil
 }
 
 func normalizeResourceScopeReplacement(input ResourceScopeReplacement) (ResourceScopeReplacement, error) {
