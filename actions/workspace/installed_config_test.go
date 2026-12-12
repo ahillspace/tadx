@@ -2,23 +2,17 @@ package workspace_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	workspaceaction "github.com/ahillspace/tadx/actions/workspace"
+	"github.com/ahillspace/tadx/internal/config"
 	"github.com/ahillspace/tadx/internal/errs"
 )
 
-type installedConfigurationError struct{}
-
-func (installedConfigurationError) Error() string {
-	return "configuration took effect but was not synced"
-}
-
-func (installedConfigurationError) ConfigurationInstalled() bool { return true }
-
-var errInstalled = fmt.Errorf("register workspace: %w", installedConfigurationError{})
+var errInstalled = fmt.Errorf("update workspace registry: %w", &config.InstalledError{Err: errors.New("sync failed")})
 
 const installedID = "ws_22222222222222222222222222222222"
 
@@ -41,6 +35,12 @@ func (*installedDeleteStore) DeleteWorkspace(context.Context, workspaceaction.Wo
 func assertConfirmedPersistence(t *testing.T, err error, id, resource, verb string) {
 	t.Helper()
 	payload := errs.Structure(err).Error
+	if !errors.Is(err, errInstalled) {
+		t.Fatalf("lost installed configuration error: %v", err)
+	}
+	if payload.Retryable == nil || *payload.Retryable || !strings.Contains(payload.CorrectiveAction, "tadx workspace list --full") || strings.Contains(payload.CorrectiveAction, "rerun") {
+		t.Fatalf("expected nonretryable workspace verification, got %#v", payload)
+	}
 	if payload.ID != id || payload.Resource != resource || payload.Outcome != errs.OutcomeConfirmed || payload.Phase != errs.PhasePersistence || strings.Contains(payload.Summary, "failed") || !strings.Contains(payload.Summary, verb) {
 		t.Fatalf("error = %#v", payload)
 	}
@@ -64,6 +64,9 @@ func TestDeleteReportsInstalledUnregistrationAsConfirmed(t *testing.T) {
 func TestCloneReportsInstalledRegistrationWithoutCopy(t *testing.T) {
 	_, err := (&workspaceaction.Service{Cloner: installedCreator{copyFailed: true}}).Clone(t.Context(), workspaceaction.CloneInput{Source: "source", Name: "copy"})
 	payload := errs.Structure(err).Error
+	if !strings.Contains(payload.CorrectiveAction, "check the destination") {
+		t.Fatalf("missing clone recovery guidance: %q", payload.CorrectiveAction)
+	}
 	if payload.ID != "workspace.clone.failed" || payload.Resource != installedID || payload.Phase != errs.PhasePersistence || payload.Outcome != errs.OutcomeUnknown || payload.Retryable == nil || *payload.Retryable || !strings.Contains(payload.Summary, "registration") || !strings.Contains(payload.Summary, "not installed") || strings.Contains(payload.Summary, "durable") {
 		t.Fatalf("error = %#v", payload)
 	}

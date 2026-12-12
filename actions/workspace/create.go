@@ -91,8 +91,12 @@ func configurationInstalled(err error) bool {
 }
 
 func installedConfigurationError(id, operation, resource, summary string, err error) error {
-	retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Repair access to the configuration directory, then confirm the workspace with tadx workspace list --full.")
-	return &errs.Error{ID: id, Kind: errs.KindOperation, Operation: operation, Resource: resource, Summary: summary, Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed}
+	return &errs.Error{
+		ID: id, Kind: errs.KindOperation, Operation: operation, Resource: resource,
+		Summary: summary, Cause: err, Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed,
+		Retryable:        errs.Bool(false),
+		CorrectiveAction: "Repair access to the configuration directory, then verify the workspace registry with tadx workspace list --full.",
+	}
 }
 
 func createUsage(message string) error {
