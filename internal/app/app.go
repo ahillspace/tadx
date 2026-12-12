@@ -76,7 +76,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	}
 	ctx = ensurePublicationScopes(ctx)
 	options.ConfigPath = cli.StartupConfigPath(args, options.ConfigPath)
-	renderOptions := &cli.RenderOptions{HintConfig: func() string { return options.ConfigPath }}
+	renderOptions := &cli.RenderOptions{HintConfig: options.ConfigPath}
 	renderOptions.JSON = hasJSONFlag(args)
 	runtime, err := newRuntime(options)
 	if err != nil {
@@ -85,7 +85,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	defer runtime.Close()
 	source := registrySource{runtime: runtime}
 	capture := newLastCapture(runtime)
-	capture.hintConfig = func() string { return hintConfigPath(renderOptions) }
+	capture.hintConfig = hintConfigPath(renderOptions)
 	defer func() {
 		var metadata map[string]any
 		if capture.value != nil && !capture.renderError && capture.operation != "last" {
@@ -138,7 +138,6 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		RenderOptions:         renderOptions,
 		BatchOptions:          capability.BatchOptions(),
 		BatchTargets:          batchTargetResolver{runtime: runtime},
-		ConfigPath:            &runtime.configPath,
 		MutationsEnabled:      false,
 		MutationPolicy:        registryMutationPolicy{},
 		Policy:                runtime.policyDependencies(),
@@ -313,13 +312,10 @@ func (c *lastCapture) configurationMetadata(full bool, configPath string) map[st
 }
 
 func hintConfigPath(options *cli.RenderOptions) string {
-	if options == nil || options.HintConfig == nil {
+	if options == nil || options.HintConfig == "" {
 		return ""
 	}
-	path := options.HintConfig()
-	if path == "" {
-		return ""
-	}
+	path := options.HintConfig
 	if absolute, err := filepath.Abs(path); err == nil {
 		return absolute
 	}

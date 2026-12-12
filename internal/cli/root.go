@@ -96,8 +96,8 @@ type Renderer interface {
 type RenderOptions struct {
 	Full bool
 	JSON bool
-	// HintConfig returns explicitly selected non-secret configuration context.
-	HintConfig func() string
+	// HintConfig holds the explicitly selected non-secret configuration path.
+	HintConfig string
 }
 
 // Dependencies contains the explicitly wired Phase 0 command dependencies.
@@ -114,7 +114,6 @@ type Dependencies struct {
 	Getter                Getter
 	Renderer              Renderer
 	RenderOptions         *RenderOptions
-	ConfigPath            *string
 	MutationsEnabled      bool
 	MutationPolicy        MutationPolicy
 	ResolveWriteTarget    func(string) (string, error)
@@ -201,10 +200,6 @@ func newRoot(deps Dependencies, withBatches bool, selected ...string) *cobra.Com
 	if renderOptions == nil {
 		renderOptions = &RenderOptions{}
 	}
-	configPath := deps.ConfigPath
-	if configPath == nil {
-		configPath = new(string)
-	}
 	root := &cobra.Command{
 		Use:   "tadx",
 		Short: "Deterministic Tableau lifecycle and development CLI",
@@ -252,18 +247,9 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 	root.PersistentFlags().BoolVar(&renderOptions.JSON, "json", renderOptions.JSON, "render machine-readable JSON instead of TOON")
 	// Early error rendering may seed JSON=true, but the public CLI default is false.
 	root.PersistentFlags().Lookup("json").DefValue = "false"
-	root.PersistentFlags().StringVar(configPath, "config", *configPath, "path to the non-secret TADX configuration file")
-	root.PersistentFlags().Lookup("config").DefValue = ""
-	priorHintConfig := renderOptions.HintConfig
-	renderOptions.HintConfig = func() string {
-		if root.PersistentFlags().Changed("config") {
-			return *configPath
-		}
-		if priorHintConfig != nil {
-			return priorHintConfig()
-		}
-		return ""
-	}
+	// StartupConfigPath already selected the path. A partial flag parse must
+	// not redirect saved results or recovery hints.
+	root.PersistentFlags().String("config", "", "path to the non-secret TADX configuration file")
 	if deps.LastReader != nil && selection.Wants("last") {
 		root.AddCommand(lastcli.New(deps.LastReader, deps.Renderer))
 	}

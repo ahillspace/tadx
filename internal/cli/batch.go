@@ -40,10 +40,6 @@ func enableBatches(root *cobra.Command, deps Dependencies) {
 			copy := *deps.RenderOptions
 			child.RenderOptions = &copy
 		}
-		if deps.ConfigPath != nil {
-			copy := *deps.ConfigPath
-			child.ConfigPath = &copy
-		}
 		return newRoot(child, false, capability)
 	}
 	var walk func(*cobra.Command)

@@ -35,25 +35,34 @@ func TestConfigFlagIsolatesSavedResultAndReplay(t *testing.T) {
 }
 
 func TestConfigFlagIsolatesEarlyUsageErrors(t *testing.T) {
+	t.Chdir(t.TempDir())
 	ordinary := t.TempDir()
 	selected := t.TempDir()
-	path := filepath.Join(selected, "config.yaml")
+	path := filepath.Join(selected, "selected.yaml")
 	options := app.Options{ConfigPath: filepath.Join(ordinary, "config.yaml")}
 	for _, args := range [][]string{
 		{"--config", path, "auth", "status", "--env", "--json"},
 		{"auth", "status", "--config=" + path, "--env", "--json"},
 		{"--config", options.ConfigPath, "--cfg", path, "auth", "status", "--env", "--json"},
+		{"version", "--config", options.ConfigPath, "--json=oops", "--cfg", path},
+		{"version", "--config", path, "--cfg=", "--json=oops"},
 	} {
 		var out strings.Builder
 		if code := app.Run(t.Context(), args, &out, options); code != 2 {
 			t.Fatalf("usage error code=%d: %s", code, out.String())
 		}
 		if _, err := os.Stat(filepath.Join(ordinary, "last-result.json")); !os.IsNotExist(err) {
-			t.Fatal("usage error touched the ordinary saved result")
+			t.Errorf("%v touched the ordinary saved result", args)
+		}
+		if _, err := os.Stat("last-result.json"); !os.IsNotExist(err) {
+			t.Errorf("%v wrote a result in the working directory", args)
+		}
+		if !strings.Contains(out.String(), filepath.Base(path)) {
+			t.Errorf("%v omitted selected config from recovery: %s", args, out.String())
 		}
 		saved := filepath.Join(selected, "last-result.json")
 		if err := os.Remove(saved); err != nil {
-			t.Fatalf("missing selected saved result: %v", err)
+			t.Errorf("%v missing selected saved result: %v", args, err)
 		}
 	}
 }
