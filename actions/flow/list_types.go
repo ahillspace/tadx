@@ -107,11 +107,8 @@ func (o ListOutput) CompactOutput() any {
 func (o ListOutput) FullOutput() any {
 	flows := make([]listFlow, len(o.Flows))
 	for index, item := range o.Flows {
-		flows[index] = listFlow{LUID: item.LUID, Name: item.Name, ProjectLUID: item.ProjectLUID, ProjectName: item.ProjectName, ProjectPath: item.ProjectPath, FileType: item.FileType, UpdatedAt: item.UpdatedAt, Description: item.Description, OwnerLUID: item.OwnerLUID, CreatedAt: item.CreatedAt, Tags: append([]string(nil), item.Tags...)}
-		if len(flows[index].Tags) > listFullTagsPerFlowLimit {
-			flows[index].TagsOmitted = len(flows[index].Tags) - listFullTagsPerFlowLimit
-			flows[index].Tags = flows[index].Tags[:listFullTagsPerFlowLimit]
-		}
+		tags := item.Tags[:min(len(item.Tags), listFullTagsPerFlowLimit)]
+		flows[index] = listFlow{LUID: item.LUID, Name: item.Name, ProjectLUID: item.ProjectLUID, ProjectName: item.ProjectName, ProjectPath: item.ProjectPath, FileType: item.FileType, UpdatedAt: item.UpdatedAt, Description: item.Description, OwnerLUID: item.OwnerLUID, CreatedAt: item.CreatedAt, Tags: append([]string(nil), tags...), TagsOmitted: len(item.Tags) - len(tags)}
 	}
 	return ListFullResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Page: o.Page, Flows: flows, RequestID: o.RequestID, Help: o.Help, Source: o.Source}
 }
