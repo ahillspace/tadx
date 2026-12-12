@@ -8,8 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/lock"
 )
 
 func TestListMigratesOnlyReturnedRegistrations(t *testing.T) {
@@ -80,8 +83,8 @@ func TestSetDefaultRechecksManifestAfterLockWait(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			m.update = func(path string, create bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
-				return config.Update(path, create, func(cfg config.Config) (config.Config, error) {
+			m.update = func(ctx context.Context, path string, create bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
+				return config.UpdateContext(ctx, path, create, func(cfg config.Config) (config.Config, error) {
 					if err := os.Remove(filepath.Join(cfg.Workspaces[name].Path, config.WorkspaceConfigName)); err != nil {
 						t.Fatal(err)
 					}
@@ -183,8 +186,8 @@ func TestSetDefaultRejectsReplacedRegistration(t *testing.T) {
 	if _, err := m.Create(t.Context(), "dev", t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	m.update = func(path string, create bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
-		return config.Update(path, create, func(cfg config.Config) (config.Config, error) {
+	m.update = func(ctx context.Context, path string, create bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
+		return config.UpdateContext(ctx, path, create, func(cfg config.Config) (config.Config, error) {
 			registration := cfg.Workspaces["dev"]
 			registration.ID = "ws_33333333333333333333333333333333"
 			cfg.Workspaces["dev"] = registration
@@ -236,7 +239,7 @@ func TestLegacyUpgradeRefusesToOverwriteChangedManifest(t *testing.T) {
 }
 
 func TestRegistryCancellationDuringLockWait(t *testing.T) {
-	for _, operation := range []string{"register", "set-default", "unregister", "clone"} {
+	for _, operation := range []string{"register", "set-default", "unregister"} {
 		t.Run(operation, func(t *testing.T) {
 			m, path := installedTestManager(t)
 			if _, err := m.Create(t.Context(), "first", t.TempDir()); err != nil {
@@ -255,42 +258,86 @@ func TestRegistryCancellationDuringLockWait(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			// Deliver cancellation as the locked transaction hands off to the manager.
-			m.update = func(path string, create bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
-				return config.Update(path, create, func(cfg config.Config) (config.Config, error) {
-					cancel()
-					return mutate(cfg)
-				})
+			holder, err := lock.Acquire(path + ".lock")
+			if err != nil {
+				t.Fatal(err)
 			}
-			m.updateWithPostSave = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
-				return config.UpdateWithPostSave(path, create, func(cfg config.Config) (config.Config, func() error, error) {
-					cancel()
-					return mutate(cfg)
-				})
-			}
-			switch operation {
-			case "register":
-				_, err = m.Register(ctx, "second", second.Root)
-			case "set-default":
-				_, err = m.SetDefault(ctx, "second")
-			case "unregister":
-				_, err = m.Unregister(ctx, "second", nil)
-			case "clone":
-				parent := t.TempDir()
-				_, err = m.Clone(ctx, CloneRequest{Source: "first", Name: "copy", Root: filepath.Join(parent, "copy"), Reconcile: fixtureInternalReconcile})
-				if entries, readErr := os.ReadDir(parent); readErr != nil || len(entries) != 0 {
-					t.Errorf("clone left files %v, %v", entries, readErr)
+			defer holder.Release()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				// Virtual time advances only once the operation blocks on the lock.
+				time.AfterFunc(time.Millisecond, cancel)
+				switch operation {
+				case "register":
+					_, err = m.Register(ctx, "second", second.Root)
+				case "set-default":
+					_, err = m.SetDefault(ctx, "second")
+				case "unregister":
+					_, err = m.Unregister(ctx, "second", nil)
 				}
-			}
-			if !errors.Is(err, context.Canceled) {
-				t.Errorf("expected cancellation, got %v", err)
-			}
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("expected cancellation while lock held, got %v", err)
+				}
+			})
 			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before) {
 				t.Errorf("configuration changed after cancellation, read error %v", err)
 			}
 		})
+	}
+}
+
+func TestRegistryCancellationAfterMutationStarts(t *testing.T) {
+	m, path := installedTestManager(t)
+	if _, err := m.Create(t.Context(), "first", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m.update = func(ctx context.Context, path string, create bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
+		return config.UpdateContext(ctx, path, create, func(cfg config.Config) (config.Config, error) {
+			cancel()
+			return mutate(cfg)
+		})
+	}
+	if _, err := m.Unregister(ctx, "first", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("mutation did not trigger cancellation")
+	}
+	if cfg, err := config.Load(path); err != nil || len(cfg.Workspaces) != 0 {
+		t.Fatalf("registration after mutation = %v, %v", cfg.Workspaces, err)
+	}
+}
+
+func TestCloneCancellationBeforeMutation(t *testing.T) {
+	m, path := installedTestManager(t)
+	if _, err := m.Create(t.Context(), "first", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m.updateWithPostSave = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+		return config.UpdateWithPostSave(path, create, func(cfg config.Config) (config.Config, func() error, error) {
+			cancel()
+			return mutate(cfg)
+		})
+	}
+	parent := t.TempDir()
+	_, err = m.Clone(ctx, CloneRequest{Source: "first", Name: "copy", Root: filepath.Join(parent, "copy"), Reconcile: fixtureInternalReconcile})
+	if entries, readErr := os.ReadDir(parent); readErr != nil || len(entries) != 0 {
+		t.Errorf("clone left files %v, %v", entries, readErr)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("expected cancellation, got %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before) {
+		t.Errorf("configuration changed after cancellation, read error %v", err)
 	}
 }
 

@@ -68,18 +68,9 @@ type Manager struct {
 	random     io.Reader
 	// These hooks replace the configuration transaction in
 	// tests that need its rare installed-but-not-durable outcome.
-	update             func(string, bool, func(config.Config) (config.Config, error)) (config.Config, error)
+	update             func(context.Context, string, bool, func(config.Config) (config.Config, error)) (config.Config, error)
 	updateWithRollback func(string, bool, func(config.Config) (config.Config, func() error, error)) (config.Config, error)
 	updateWithPostSave func(string, bool, func(config.Config) (config.Config, func() error, error)) (config.Config, error)
-}
-
-func (m *Manager) updateConfig(ctx context.Context, createIfMissing bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
-	return m.update(m.configPath, createIfMissing, func(current config.Config) (config.Config, error) {
-		if err := ctx.Err(); err != nil {
-			return config.Config{}, err
-		}
-		return mutate(current)
-	})
 }
 
 func (m *Manager) updateConfigWithRollback(createIfMissing bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
@@ -94,7 +85,7 @@ func NewManager(configPath string, random io.Reader) *Manager {
 	if random == nil {
 		random = rand.Reader
 	}
-	return &Manager{configPath: configPath, random: random, update: config.Update, updateWithPostSave: config.UpdateWithPostSave}
+	return &Manager{configPath: configPath, random: random, update: config.UpdateContext, updateWithPostSave: config.UpdateWithPostSave}
 }
 
 // Create creates and registers one explicit named workspace.
@@ -187,7 +178,7 @@ func (m *Manager) Register(ctx context.Context, name, root string) (Record, erro
 	if err != nil {
 		return Record{}, err
 	}
-	updated, err := m.updateConfig(ctx, true, func(configuration config.Config) (config.Config, error) {
+	updated, err := m.update(ctx, m.configPath, true, func(configuration config.Config) (config.Config, error) {
 		return applyRegistration(configuration, name, id, storedRoot)
 	})
 	if err != nil && !registrationInstalled(err) {
@@ -213,7 +204,7 @@ func (m *Manager) SetDefault(ctx context.Context, name string) (Record, error) {
 		return Record{}, err
 	}
 	var resolved Record
-	updated, err := m.updateConfig(ctx, false, func(configuration config.Config) (config.Config, error) {
+	updated, err := m.update(ctx, m.configPath, false, func(configuration config.Config) (config.Config, error) {
 		registeredName := selected.Name
 		registration, ok := configuration.Workspaces[registeredName]
 		if !ok || registration.ID != selected.ID || !samePath(registration.Path, selected.Root) {
@@ -248,7 +239,7 @@ func (m *Manager) Unregister(ctx context.Context, name string, expected *config.
 		return Record{}, errors.New("workspace manager is not configured")
 	}
 	var removed Record
-	_, err := m.updateConfig(ctx, false, func(configuration config.Config) (config.Config, error) {
+	_, err := m.update(ctx, m.configPath, false, func(configuration config.Config) (config.Config, error) {
 		registeredName, registration, err := configuration.WorkspaceForRepair(name)
 		if err != nil {
 			return config.Config{}, err

@@ -15,8 +15,8 @@ import (
 // that it could not be made durable or restored, as config does after a failed
 // directory sync followed by a failed restore.
 func installedUpdates(m *Manager) {
-	m.update = func(path string, createIfMissing bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
-		next, err := config.Update(path, createIfMissing, mutate)
+	m.update = func(ctx context.Context, path string, createIfMissing bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
+		next, err := config.UpdateContext(ctx, path, createIfMissing, mutate)
 		if err != nil {
 			return next, err
 		}
