@@ -333,18 +333,13 @@ func (w *GenerationWriter) buildCacheRecords(ctx context.Context) error {
 		return err
 	}
 	defer insert.Close()
-	type resource struct {
-		scope, kind, query string
-		relation           func([]string) (string, string, error)
-	}
-	empty := func([]string) (string, string, error) { return "", "", nil }
-	resources := []resource{
-		{"users", "user", `SELECT id,name FROM users WHERE generation_key=? ORDER BY id`, empty},
-		{"groups", "group", `SELECT id,name FROM groups WHERE generation_key=? ORDER BY id`, empty},
-		{"projects", "project", `SELECT id,name,id,owner_id FROM projects WHERE generation_key=? ORDER BY id`, func(v []string) (string, string, error) { return paths[v[2]], v[3], nil }},
-		{"workbooks", "workbook", `SELECT id,name,project_id,owner_id FROM workbooks WHERE generation_key=? ORDER BY id`, relation(paths)},
-		{"datasources", "datasource", `SELECT id,name,project_id,owner_id FROM datasources WHERE generation_key=? ORDER BY id`, relation(paths)},
-		{"flows", "flow", `SELECT id,name,project_id,owner_id FROM flows WHERE generation_key=? ORDER BY id`, relation(paths)},
+	resources := []struct{ scope, kind, query string }{
+		{"users", "user", `SELECT id,name,'','' FROM users WHERE generation_key=? ORDER BY id`},
+		{"groups", "group", `SELECT id,name,'','' FROM groups WHERE generation_key=? ORDER BY id`},
+		{"projects", "project", `SELECT id,name,id,owner_id FROM projects WHERE generation_key=? ORDER BY id`},
+		{"workbooks", "workbook", `SELECT id,name,project_id,owner_id FROM workbooks WHERE generation_key=? ORDER BY id`},
+		{"datasources", "datasource", `SELECT id,name,project_id,owner_id FROM datasources WHERE generation_key=? ORDER BY id`},
+		{"flows", "flow", `SELECT id,name,project_id,owner_id FROM flows WHERE generation_key=? ORDER BY id`},
 	}
 	for _, resource := range resources {
 		rows, err := w.tx.QueryContext(ctx, resource.query, w.key)
@@ -352,17 +347,17 @@ func (w *GenerationWriter) buildCacheRecords(ctx context.Context) error {
 			return err
 		}
 		for rows.Next() {
-			values, err := scanStrings(rows)
-			if err != nil {
+			var id, name, projectID, owner string
+			if err := rows.Scan(&id, &name, &projectID, &owner); err != nil {
 				rows.Close()
 				return err
 			}
-			path, owner, err := resource.relation(values)
-			if err != nil {
+			path, ok := paths[projectID]
+			if projectID != "" && !ok {
 				rows.Close()
-				return err
+				return fmt.Errorf("content %q references project %q outside the generation", id, projectID)
 			}
-			if _, err := insert.ExecContext(ctx, w.key, values[0], resource.kind, values[1], path, owner, requested[resource.scope]); err != nil {
+			if _, err := insert.ExecContext(ctx, w.key, id, resource.kind, name, path, owner, requested[resource.scope]); err != nil {
 				rows.Close()
 				return err
 			}
@@ -472,30 +467,6 @@ func (w *GenerationWriter) projectPaths(ctx context.Context) (map[string]string,
 		}
 	}
 	return paths, nil
-}
-func relation(paths map[string]string) func([]string) (string, string, error) {
-	return func(v []string) (string, string, error) {
-		path, ok := paths[v[2]]
-		if v[2] != "" && !ok {
-			return "", "", fmt.Errorf("content %q references project %q outside the generation", v[0], v[2])
-		}
-		return path, v[3], nil
-	}
-}
-func scanStrings(rows *sql.Rows) ([]string, error) {
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	values := make([]string, len(columns))
-	targets := make([]any, len(columns))
-	for i := range values {
-		targets[i] = &values[i]
-	}
-	if err := rows.Scan(targets...); err != nil {
-		return nil, err
-	}
-	return values, nil
 }
 
 // totalHydratedRows reports the number of gettable cache records. It counts
