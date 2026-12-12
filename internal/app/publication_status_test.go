@@ -433,6 +433,9 @@ func TestInspectUnknownSynchronousPublicationPreservesReturnedFields(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
+		if result.Operation.Status != "failed" || len(result.Operation.Items) != 1 || result.Operation.Items[0].Status != "unknown" {
+			t.Errorf("operation status = %s, items = %+v", result.Operation.Status, result.Operation.Items)
+		}
 		var original map[string]any
 		if err := json.Unmarshal(data, &original); err != nil {
 			t.Fatal(err)

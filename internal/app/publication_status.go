@@ -625,6 +625,11 @@ func mergePublicationResult(data []byte, items []jobactions.OperationItem, statu
 				batch = output
 			}
 		}
+		// A single failed submission can have an unknown outcome without
+		// a pending job. Only a batch can have mixed outcomes.
+		if _, isBatch := batch["items"].([]any); !isBatch && status == "partial_failure" {
+			status = "failed"
+		}
 		batch["status"] = status
 		countPublicationItems(batch)
 		object["status"] = batch["status"]
