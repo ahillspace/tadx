@@ -63,24 +63,29 @@ async function inspectPackage(path, expected) {
   const entries = await new Promise((resolveZip, reject) => {
     open(path, { lazyEntries: true }, (error, zip) => {
       if (error) { reject(error); return; }
+      const missing = new Set([
+        '[Content_Types].xml', 'extension.vsixmanifest', 'extension/package.json', 'extension/readme.md',
+        'extension/LICENSE.txt', 'extension/dist/extension.js', 'extension/dist/installers/install.sh',
+        'extension/dist/installers/install.ps1', 'extension/media/panels.js', 'extension/media/panels.css',
+        'extension/media/icon.svg',
+      ]);
       const names = new Set();
       const selected = new Map();
       let total = 0;
       const fail = reason => { zip.close(); reject(reason); };
       zip.once('error', fail);
       zip.once('end', () => {
-        for (const required of ['[content_types].xml', 'extension.vsixmanifest', 'extension/package.json', 'extension/readme.md', 'extension/license.txt', 'extension/dist/extension.js', 'extension/dist/installers/install.sh', 'extension/dist/installers/install.ps1']) {
-          if (!names.has(required)) { reject(new Error(`Missing release package entry: ${required}`)); return; }
-        }
+        if (missing.size) { reject(new Error(`Missing release package entry: ${missing.values().next().value}`)); return; }
         resolveZip(selected);
       });
       zip.on('entry', entry => {
         const name = entry.fileName;
         if (names.has(name.toLowerCase()) || names.size >= 100
-            || !/^(?:\[Content_Types\]\.xml|extension\.vsixmanifest|extension\/(?:package\.json|readme\.md|LICENSE\.txt|dist\/extension\.js|dist\/installers\/install\.(?:sh|ps1)|media\/[^/]+))$/.test(name)) {
+            || (!missing.has(name) && !/^extension\/media\/[^/]+$/.test(name))) {
           fail(new Error(`Unexpected or duplicate release package entry: ${name}`)); return;
         }
         names.add(name.toLowerCase());
+        missing.delete(name);
         total += entry.uncompressedSize;
         if (total > 16 * 1024 * 1024) { fail(new Error('Release package exceeds the 16 MiB uncompressed limit.')); return; }
         if (!['extension/package.json', 'extension.vsixmanifest'].includes(name)) { zip.readEntry(); return; }
