@@ -122,7 +122,11 @@ func Validate(definitions []Definition) error {
 }
 
 // ValidateBindings rejects command bindings that drift from registry metadata.
-func ValidateBindings(definitions []Definition, bindings []Binding) error {
+func ValidateBindings(bindings []Binding) error {
+	return validateBindings(canonicalRegistry(), bindings)
+}
+
+func validateBindings(definitions []Definition, bindings []Binding) error {
 	if err := Validate(definitions); err != nil {
 		return err
 	}

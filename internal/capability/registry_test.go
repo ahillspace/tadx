@@ -275,7 +275,7 @@ func TestValidateAllowsPreviewForConsequentialLocalWrite(t *testing.T) {
 }
 
 func TestValidateBindingsRejectsBindingWithoutRegistryEntry(t *testing.T) {
-	err := ValidateBindings([]Definition{testDefinition("sample.get")}, []Binding{{CapabilityID: "missing.get", CommandPath: []string{"missing", "get"}}})
+	err := ValidateBindings([]Binding{{CapabilityID: "missing.get", CommandPath: []string{"missing", "get"}}})
 	if err == nil || !strings.Contains(err.Error(), "binding has no registry entry") {
 		t.Fatalf("ValidateBindings() error = %v, want orphan binding error", err)
 	}
@@ -304,7 +304,7 @@ func TestValidateBindingsRejectsNonExecutableBindings(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := ValidateBindings([]Definition{test.def}, []Binding{test.binding})
+			err := validateBindings([]Definition{test.def}, []Binding{test.binding})
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("ValidateBindings() error = %v, want error containing %q", err, test.want)
 			}

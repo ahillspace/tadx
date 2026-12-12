@@ -75,7 +75,6 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		return runPublicationWorker(context.Background(), args[1], args[2], options)
 	}
 	ctx = ensurePublicationScopes(ctx)
-	definitions := capability.All()
 	options.ConfigPath = cli.StartupConfigPath(args, options.ConfigPath)
 	renderOptions := &cli.RenderOptions{HintConfig: func() string { return options.ConfigPath }}
 	renderOptions.JSON = hasJSONFlag(args)
@@ -198,7 +197,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	for index, registration := range registrations {
 		bindings[index] = capability.Binding{CapabilityID: registration.CapabilityID, CommandPath: registration.CommandPath}
 	}
-	if err := capability.ValidateBindings(definitions, bindings); err != nil {
+	if err := capability.ValidateBindings(bindings); err != nil {
 		return renderError(stdout, &errs.Error{Kind: errs.KindRuntime, Operation: "startup", Summary: "Capability registry validation failed.", Cause: err}, renderOptions)
 	}
 	root.SetOut(stdout)
