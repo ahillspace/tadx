@@ -1,10 +1,10 @@
 import type { TadxClient } from './cli.js';
 import { isArtifactKind, localArtifactKey, remoteArtifactKey, type EnvironmentProfile, type LocalArtifact, type Project, type RemoteArtifact, type SiteInventory, type Workspace, type WorkspaceInventory } from './model.js';
-import type { PanelArtifact, PanelSnapshot } from './panels.js';
+import type { PanelAction, PanelArtifact, PanelSnapshot } from './panels.js';
 
-export type ArtifactSelection =
+export type ArtifactSelection = { actions: PanelAction[] } & (
   | { location: 'remote'; environment: EnvironmentProfile; artifact: RemoteArtifact }
-  | { location: 'local'; workspace: Workspace; artifact: LocalArtifact };
+  | { location: 'local'; workspace: Workspace; artifact: LocalArtifact });
 
 type InventoryClient = Pick<TadxClient, 'environments' | 'workspaces' | 'siteInventory' | 'workspaceInventory'>;
 
@@ -186,14 +186,15 @@ export class Inventory {
       const paths = projectPaths(inventory.projects);
       for (const artifact of inventory.artifacts) {
         const key = remoteArtifactKey(environment.alias, artifact);
-        selections.set(key, { location: 'remote', environment, artifact });
+        const actions: PanelAction[] = artifact.webpageUrl ? ['download', 'openRemote'] : ['download'];
+        selections.set(key, { location: 'remote', environment, artifact, actions });
         const stale = artifact.source?.stale || inventory.cache.stale;
         artifacts.push({
           key, name: artifact.name, kind: artifact.kind,
           sourceKind: 'sites', sourceId: environment.alias,
           location: artifact.projectPath ?? paths.get(artifact.projectId) ?? `Unknown project (${artifact.projectId || 'none'})`,
           state: stale ? 'Cached, stale' : 'Cached', description: artifact.description, updatedAt: artifact.updatedAt,
-          artifactId: artifact.id, actions: artifact.webpageUrl ? ['download', 'openRemote'] : ['download'],
+          artifactId: artifact.id, actions,
           metadata: [{ label: 'Environment', value: environment.alias }, { label: 'Observation', value: artifact.source?.observedAt ?? inventory.cache.generatedAt ?? 'Unknown' },
             { label: 'Local copies', value: 'Not correlated. Cached inventory does not expose authoritative site identity.' }],
         });
@@ -204,14 +205,14 @@ export class Inventory {
       if (!inventory) continue;
       for (const artifact of inventory.artifacts) {
         const key = localArtifactKey(workspace.name, artifact);
-        selections.set(key, { location: 'local', workspace: inventory.workspace, artifact });
         const manageable = !!artifact.path && ['clean', 'dirty'].includes(artifact.state);
-        const actions: PanelArtifact['actions'] = [];
+        const actions: PanelAction[] = [];
         if (manageable) {
           if (isArtifactKind(artifact.kind)) actions.push('upload');
           actions.push('move', 'delete', 'reveal', 'openMetadata');
         }
         if (manageable && artifact.canonicalPath) actions.push('openPayload');
+        selections.set(key, { location: 'local', workspace: inventory.workspace, artifact, actions });
         const metadata = [{ label: 'Workspace', value: workspace.name },
           { label: 'Baseline', value: artifact.state === 'clean' ? 'Unchanged since download. Remote equality is unknown.' : artifact.state === 'dirty' ? 'Changed since download. Remote equality is unknown.' : artifact.reason ?? artifact.state }];
         if (artifact.source?.serverOrigin) metadata.push({ label: 'Source server', value: artifact.source.serverOrigin });

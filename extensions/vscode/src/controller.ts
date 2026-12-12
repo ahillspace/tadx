@@ -5,7 +5,7 @@ import { CompatibilityError, upgradeGuide, type CLICompatibility } from './compa
 import { Inventory, message, projectPaths, type ArtifactSelection } from './inventory.js';
 import { isArtifactKind, type DownloadBatchRequest, type UploadBatchRequest, type EnvironmentProfile, type Workspace } from './model.js';
 import { Operations } from './operations.js';
-import { PanelManager, type PanelRequest, type PanelSnapshot } from './panels.js';
+import { PanelManager, type PanelAction, type PanelRequest, type PanelSnapshot } from './panels.js';
 import { tableauUrl, workspaceFile } from './paths.js';
 import { ActivityTree, InventoryTree } from './trees.js';
 import { SetupService, type VerifiedCliRelease } from './setup.js';
@@ -123,7 +123,7 @@ export class Controller implements vscode.Disposable {
     register('openArtifact', async arg => { this.panels.showArtifact(await this.resolveKey(arg)); });
     for (const action of ['download', 'upload', 'openRemote', 'openPayload', 'openMetadata', 'reveal', 'move', 'delete'] as const) {
       register(action, async arg => {
-        const key = await this.resolveKey(arg, action === 'download' ? 'remote' : action === 'openRemote' ? 'remote' : 'local');
+        const key = await this.resolveKey(arg, action);
         if (action === 'download' || action === 'upload') await this.handle({ action, keys: [key] });
         else await this.handle({ action, key });
       });
@@ -215,11 +215,10 @@ export class Controller implements vscode.Disposable {
     await vscode.window.showInformationMessage(`TADX ${installed.version} and bundled Guidance are installed.${report.issues.length ? ' Some extension capabilities remain unavailable; see TADX Output.' : ''}`);
   }
 
-  private async resolveKey(arg: unknown, location?: 'local' | 'remote'): Promise<string> {
+  private async resolveKey(arg: unknown, action?: PanelAction): Promise<string> {
     const key = keyArgument(arg);
     if (key) return key;
-    await this.ready;
-    const choices = this.getSnapshot().artifacts.filter(row => !location || row.sourceKind === (location === 'remote' ? 'sites' : 'workspaces'))
+    const choices = this.getSnapshot().artifacts.filter(row => !action || row.actions.includes(action))
       .map(row => ({ label: row.name, description: `${row.kind} · ${row.sourceId}`, detail: row.path ?? row.location, key: row.key }));
     const selected = await vscode.window.showQuickPick(choices, { title: 'Choose an exact artifact', matchOnDescription: true, matchOnDetail: true });
     return selected?.key ?? '';
@@ -266,10 +265,11 @@ export class Controller implements vscode.Disposable {
     if (!('key' in request) || !request.key) return;
     const selection = this.selection(request.key);
     if (request.action === 'showArtifact') { this.panels.showArtifact(request.key); return; }
+    if (!selection.actions.includes(request.action)) throw new Error('This action is unavailable for the selected artifact. Reload the inventory and select it again.');
     if (request.action === 'openRemote') {
       if (selection.location !== 'remote') throw new Error('Select a remote artifact.');
       const url = tableauUrl(selection.artifact.webpageUrl, selection.environment.serverUrl);
-      await vscode.env.openExternal(vscode.Uri.parse(url.toString()));
+      if (!await vscode.env.openExternal(vscode.Uri.parse(url.toString()))) throw new Error('VS Code could not open the Tableau link in your browser.');
       return;
     }
     if (selection.location !== 'local') throw new Error('Select an exact local artifact.');
@@ -280,8 +280,13 @@ export class Controller implements vscode.Disposable {
     const relative = request.action === 'openPayload' ? selection.artifact.canonicalPath : request.action === 'openMetadata'
       ? selection.artifact.path && `${selection.artifact.path}/metadata.json` : selection.artifact.path;
     const target = vscode.Uri.file(await workspaceFile(selection.workspace.root, relative));
-    if (request.action === 'reveal') await vscode.commands.executeCommand('revealInExplorer', target);
-    else await vscode.commands.executeCommand('vscode.open', target);
+    if (request.action === 'reveal') {
+      if (!vscode.workspace.getWorkspaceFolder(target)) {
+        await vscode.window.showInformationMessage(`This artifact is outside the open VS Code folders. Use File > Open Folder to open ${target.fsPath}`);
+        return;
+      }
+      await vscode.commands.executeCommand('revealInExplorer', target);
+    } else await vscode.commands.executeCommand('vscode.open', target);
   }
 
   private async download(keys: string[]): Promise<void> {
