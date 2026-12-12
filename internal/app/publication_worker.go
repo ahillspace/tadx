@@ -354,6 +354,7 @@ func runPublicationWorker(ctx context.Context, directory, id string, options Opt
 			// Preserve the independently saved receipts and latest bounded batch
 			// snapshot even when the final expanded result exceeds storage bounds.
 			_, saveErr := lease.Update(func(r *operationrun.Record) error {
+				r.CompactResult = compact
 				r.ExitCode = new(1)
 				r.FinishedAt = time.Now().UTC()
 				r.Phase = operationrun.PhaseFailed
@@ -382,7 +383,7 @@ func runPublicationWorker(ctx context.Context, directory, id string, options Opt
 		return err
 	}
 	ctx = contentbatch.WithObserver(ctx, func(out contentbatch.Output) {
-		compact, _, err := publicationSnapshots(out, options.ConfigPath)
+		compact, err := compactPublicationResult(out, options.ConfigPath)
 		if err != nil {
 			return
 		}
@@ -436,17 +437,18 @@ func replacePublicationBatchPath(args []string, path string) []string {
 }
 
 func publicationSnapshots(value any, configPath string) (json.RawMessage, json.RawMessage, error) {
-	full, err := output.SnapshotWithConfig(value, int(operationrun.MaxRecordBytes)/3, configPath)
-	if err != nil {
-		return nil, nil, err
-	}
+	compact, compactErr := compactPublicationResult(value, configPath)
+	full, fullErr := output.SnapshotWithConfig(value, int(operationrun.MaxRecordBytes)/3, configPath)
+	return compact, full, errors.Join(compactErr, fullErr)
+}
+
+func compactPublicationResult(value any, configPath string) (json.RawMessage, error) {
 	if failure, ok := value.(error); ok {
 		value = output.ProjectError(failure, false)
 	} else if projector, ok := value.(output.CompactProjector); ok {
 		value = projector.CompactOutput()
 	}
-	compact, err := output.SnapshotWithConfig(value, int(operationrun.MaxRecordBytes)/3, configPath)
-	return compact, full, err
+	return output.SnapshotWithConfig(value, int(operationrun.MaxRecordBytes)/3, configPath)
 }
 
 func containsUnfinished(data json.RawMessage) bool {
@@ -506,7 +508,7 @@ func (o publicationRunOutput) snapshot(full bool) any {
 
 func publicationSnapshot(record operationrun.Record, full, stopped bool) any {
 	data := record.CompactResult
-	if full {
+	if full && len(record.FullResult) > 0 {
 		data = record.FullResult
 	}
 	if len(data) == 0 {
