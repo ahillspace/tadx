@@ -2,7 +2,6 @@ package labelcategory
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/ahillspace/tadx/internal/errs"
@@ -37,14 +36,14 @@ func Create(ctx context.Context, reader CreateReader, writer CreateWriter, in Cr
 	}
 	before, err := createBaseline(ctx, reader, in)
 	if err != nil {
-		return out, createFail(in, "read", errs.OutcomeNotAttempted, err)
+		return out, out.Plan.failure("read", errs.OutcomeNotAttempted, err)
 	}
 	out.Plan.Before = before
 	if before != nil {
-		return out, createFail(in, "exists", errs.OutcomeNotAttempted, fmt.Errorf("category already exists; use update"))
+		return out, out.Plan.failure("exists", errs.OutcomeNotAttempted, fmt.Errorf("category already exists; use update"))
 	}
 	if reservedName(in.Name) {
-		failure := createFail(in, "reserved", errs.OutcomeNotAttempted, fmt.Errorf("category name matches a built-in Tableau category"))
+		failure := out.Plan.failure("reserved", errs.OutcomeNotAttempted, fmt.Errorf("category name matches a built-in Tableau category"))
 		failure.CorrectiveAction = reservedNameAdvice
 		return out, failure
 	}
@@ -55,40 +54,13 @@ func Create(ctx context.Context, reader CreateReader, writer CreateWriter, in Cr
 	}
 	current, err := createBaseline(ctx, reader, in)
 	if err != nil {
-		return out, createFail(in, "recheck", errs.OutcomeNotAttempted, err)
+		return out, out.Plan.failure("recheck", errs.OutcomeNotAttempted, err)
 	}
 	if current != nil {
-		return out, createFail(in, "conflict", errs.OutcomeNotAttempted, fmt.Errorf("label category changed after its baseline was read"))
+		return out, out.Plan.failure("conflict", errs.OutcomeNotAttempted, fmt.Errorf("label category changed after its baseline was read"))
 	}
 	saved, err := writer.CreateLabelCategory(ctx, desired)
-	if err != nil {
-		out.Result = &WriteResult{Item: saved}
-		if acknowledged, ok := errors.AsType[interface {
-			error
-			WriteAcknowledged() bool
-		}](err); ok && acknowledged.WriteAcknowledged() {
-			out.Result.Status = "verification_pending"
-			out.Result.Completed = []string{"definition_write"}
-			return out, createFail(in, "verification", errs.OutcomeConfirmed, err)
-		}
-		failure := errs.MutationFailure(*createFail(in, "submission", errs.OutcomeUnknown, err), "")
-		if failure.Outcome == errs.OutcomeNotApplied {
-			failure.CorrectiveAction = "Review the Tableau rejection and correct its cause before retrying the label definition change."
-		}
-		out.Result.Status = string(failure.Outcome)
-		return out, failure
-	}
-	out.Result = &WriteResult{Status: "verification_pending", Item: saved, Completed: []string{"definition_write"}}
-	verified, err := reader.GetLabelCategory(ctx, desired.Name)
-	if err != nil {
-		return out, createFail(in, "verification", errs.OutcomeConfirmed, err)
-	}
-	if !equal(verified, desired) {
-		return out, createFail(in, "verification", errs.OutcomeConfirmed, fmt.Errorf("readback differs from the acknowledged definition"))
-	}
-	out.Result.Status = "created"
-	out.Result.Item = verified
-	return out, nil
+	return out.finishWrite(ctx, reader, saved, err, "created")
 }
 func createBaseline(ctx context.Context, reader CreateReader, in CreateInput) (*value.LabelCategory, error) {
 	items, err := reader.ListLabelCategories(ctx)
@@ -105,14 +77,4 @@ func createBaseline(ctx context.Context, reader CreateReader, in CreateInput) (*
 }
 func createUsage(s string) error {
 	return &errs.Error{ID: "admin.label.category.create.usage", Kind: errs.KindUsage, Operation: "admin.label.category.create", Summary: s, Retryable: errs.Bool(false), CorrectiveAction: "Correct the shared label definition and preview its changes."}
-}
-func createFail(in CreateInput, step string, outcome errs.Outcome, cause error) *errs.Error {
-	phase := errs.PhaseValidation
-	if outcome == errs.OutcomeUnknown {
-		phase = errs.PhaseSubmission
-	}
-	if step == "verification" {
-		phase = errs.PhaseVerification
-	}
-	return &errs.Error{ID: "admin.label.category.create." + step, Kind: errs.KindOperation, Operation: "admin.label.category.create", Environment: in.Environment, Site: in.Site, Resource: in.Name, Summary: "Label category create failed.", Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact label definition before retrying; preserve any acknowledged write.", Phase: phase, Outcome: outcome, TableauRequestID: errs.TableauRequestID(cause)}
 }

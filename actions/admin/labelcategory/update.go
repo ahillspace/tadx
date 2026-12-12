@@ -73,7 +73,7 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 	}
 	before, err := reader.GetLabelCategory(ctx, in.Name)
 	if err != nil {
-		return out, updateFail(in, "read", errs.OutcomeNotAttempted, err)
+		return out, out.Plan.failure("read", errs.OutcomeNotAttempted, err)
 	}
 	out.Plan.Before = &before
 	desired := before
@@ -86,7 +86,7 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 	out.Plan.Desired = desired
 	out.Plan.NoOp = equal(before, desired)
 	if !out.Plan.NoOp && in.Description == nil && !validDescription(desired.Description) {
-		failure := updateFail(in, "description", errs.OutcomeNotAttempted, fmt.Errorf("the current description cannot be used for a rename"))
+		failure := out.Plan.failure("description", errs.OutcomeNotAttempted, fmt.Errorf("the current description cannot be used for a rename"))
 		failure.CorrectiveAction = "Supply --description with 1 to 500 characters and preview the rename."
 		return out, failure
 	}
@@ -99,12 +99,17 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 	}
 	current, err := reader.GetLabelCategory(ctx, in.Name)
 	if err != nil {
-		return out, updateFail(in, "recheck", errs.OutcomeNotAttempted, err)
+		return out, out.Plan.failure("recheck", errs.OutcomeNotAttempted, err)
 	}
 	if !equal(before, current) {
-		return out, updateFail(in, "conflict", errs.OutcomeNotAttempted, fmt.Errorf("label category changed after its baseline was read"))
+		return out, out.Plan.failure("conflict", errs.OutcomeNotAttempted, fmt.Errorf("label category changed after its baseline was read"))
 	}
 	saved, err := writer.UpdateLabelCategory(ctx, in.Name, desired)
+	return out.finishWrite(ctx, reader, saved, err, "updated")
+}
+
+func (out WriteOutput) finishWrite(ctx context.Context, reader UpdateReader, saved value.LabelCategory, err error, status string) (WriteOutput, error) {
+	desired := out.Plan.Desired
 	if err != nil {
 		out.Result = &WriteResult{Item: saved}
 		if acknowledged, ok := errors.AsType[interface {
@@ -113,9 +118,9 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 		}](err); ok && acknowledged.WriteAcknowledged() {
 			out.Result.Status = "verification_pending"
 			out.Result.Completed = []string{"definition_write"}
-			return out, updateFail(in, "verification", errs.OutcomeConfirmed, err)
+			return out, out.Plan.failure("verification", errs.OutcomeConfirmed, err)
 		}
-		failure := errs.MutationFailure(*updateFail(in, "submission", errs.OutcomeUnknown, err), "")
+		failure := errs.MutationFailure(*out.Plan.failure("submission", errs.OutcomeUnknown, err), "")
 		if failure.Outcome == errs.OutcomeNotApplied {
 			failure.CorrectiveAction = "Review the Tableau rejection and correct its cause before retrying the label definition change."
 		}
@@ -125,12 +130,12 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 	out.Result = &WriteResult{Status: "verification_pending", Item: saved, Completed: []string{"definition_write"}}
 	verified, err := reader.GetLabelCategory(ctx, desired.Name)
 	if err != nil {
-		return out, updateFail(in, "verification", errs.OutcomeConfirmed, err)
+		return out, out.Plan.failure("verification", errs.OutcomeConfirmed, err)
 	}
 	if !equal(verified, desired) {
-		return out, updateFail(in, "verification", errs.OutcomeConfirmed, fmt.Errorf("readback differs from the acknowledged definition"))
+		return out, out.Plan.failure("verification", errs.OutcomeConfirmed, fmt.Errorf("readback differs from the acknowledged definition"))
 	}
-	out.Result.Status = "updated"
+	out.Result.Status = status
 	out.Result.Item = verified
 	return out, nil
 }
@@ -158,7 +163,7 @@ func validDescription(s string) bool {
 func updateUsage(s string) error {
 	return &errs.Error{ID: "admin.label.category.update.usage", Kind: errs.KindUsage, Operation: "admin.label.category.update", Summary: s, Retryable: errs.Bool(false), CorrectiveAction: "Correct the shared label definition and preview its changes."}
 }
-func updateFail(in UpdateInput, step string, outcome errs.Outcome, cause error) *errs.Error {
+func (plan WritePlan) failure(step string, outcome errs.Outcome, cause error) *errs.Error {
 	phase := errs.PhaseValidation
 	if outcome == errs.OutcomeUnknown {
 		phase = errs.PhaseSubmission
@@ -166,5 +171,9 @@ func updateFail(in UpdateInput, step string, outcome errs.Outcome, cause error) 
 	if step == "verification" {
 		phase = errs.PhaseVerification
 	}
-	return &errs.Error{ID: "admin.label.category.update." + step, Kind: errs.KindOperation, Operation: "admin.label.category.update", Environment: in.Environment, Site: in.Site, Resource: in.Name, Summary: "Label category update failed.", Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact label definition before retrying; preserve any acknowledged write.", Phase: phase, Outcome: outcome, TableauRequestID: errs.TableauRequestID(cause)}
+	summary := "Label category update failed."
+	if plan.Operation == "admin.label.category.create" {
+		summary = "Label category create failed."
+	}
+	return &errs.Error{ID: plan.Operation + "." + step, Kind: errs.KindOperation, Operation: plan.Operation, Environment: plan.Environment, Site: plan.Site, Resource: plan.Name, Summary: summary, Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact label definition before retrying; preserve any acknowledged write.", Phase: phase, Outcome: outcome, TableauRequestID: errs.TableauRequestID(cause)}
 }
