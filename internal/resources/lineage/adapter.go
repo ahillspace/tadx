@@ -142,20 +142,16 @@ func normalize(request tableaumetadata.CaptureRequest, capture tableaumetadata.C
 		return nodeKey(nodes[i]) < nodeKey(nodes[j])
 	})
 
-	allNodeIDs := make(map[string]struct{}, len(nodes))
-	for _, node := range nodes {
-		allNodeIDs[node.MetadataID] = struct{}{}
-	}
 	byEdge := make(map[string]Edge, len(capture.Edges))
 	for _, raw := range capture.Edges {
 		edge := Edge{FromMetadataID: strings.TrimSpace(raw.FromMetadataID), ToMetadataID: strings.TrimSpace(raw.ToMetadataID), Relationship: strings.TrimSpace(raw.Relationship)}
 		if edge.FromMetadataID == "" || edge.ToMetadataID == "" || edge.Relationship == "" {
 			return Graph{}, errors.New("lineage edge omitted an endpoint or relationship")
 		}
-		if _, exists := allNodeIDs[edge.FromMetadataID]; !exists {
+		if _, exists := byMetadataID[edge.FromMetadataID]; !exists {
 			return Graph{}, fmt.Errorf("lineage edge references unknown source Metadata ID %q", edge.FromMetadataID)
 		}
-		if _, exists := allNodeIDs[edge.ToMetadataID]; !exists {
+		if _, exists := byMetadataID[edge.ToMetadataID]; !exists {
 			return Graph{}, fmt.Errorf("lineage edge references unknown destination Metadata ID %q", edge.ToMetadataID)
 		}
 		byEdge[edgeKey(edge)] = edge
@@ -169,25 +165,22 @@ func normalize(request tableaumetadata.CaptureRequest, capture tableaumetadata.C
 	complete := capture.Complete
 	generatedWarnings := make([]string, 0, 2)
 	if len(nodes) > MaxNodes {
+		for _, omitted := range nodes[MaxNodes:] {
+			delete(byMetadataID, omitted.MetadataID)
+		}
 		nodes = nodes[:MaxNodes]
 		complete = false
 		generatedWarnings = append(generatedWarnings, "Lineage nodes exceeded the 500-node artifact limit; the stored graph is incomplete.")
-	}
-	retained := make(map[string]struct{}, len(nodes))
-	for _, node := range nodes {
-		retained[node.MetadataID] = struct{}{}
-	}
-	filteredEdges := edges[:0]
-	for _, edge := range edges {
-		_, fromExists := retained[edge.FromMetadataID]
-		_, toExists := retained[edge.ToMetadataID]
-		if fromExists && toExists {
-			filteredEdges = append(filteredEdges, edge)
-		} else {
-			complete = false
+		filteredEdges := edges[:0]
+		for _, edge := range edges {
+			_, fromExists := byMetadataID[edge.FromMetadataID]
+			_, toExists := byMetadataID[edge.ToMetadataID]
+			if fromExists && toExists {
+				filteredEdges = append(filteredEdges, edge)
+			}
 		}
+		edges = filteredEdges
 	}
-	edges = filteredEdges
 	if len(edges) > MaxEdges {
 		edges = edges[:MaxEdges]
 		complete = false
