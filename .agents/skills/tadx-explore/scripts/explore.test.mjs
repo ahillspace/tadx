@@ -282,3 +282,39 @@ test('symlinked output roots cannot redirect artifact writes or reads', t => {
   assert.throws(() => f.run(['init']), /symbolic|symlink/i);
   assert.throws(() => f.run(['next', '--run', prepared.run_id]), /symbolic|symlink/i);
 });
+
+for (const artifact of ['run_manifest', 'summary_json', 'summary_md']) {
+  test(`next retries a failed ${artifact} replacement without losing the worker`, t => {
+    const f = fixture(t);
+    const first = f.run(['prepare', '--scope', 'content']);
+    const report = complete(f, first);
+    const next = ['next', '--run', first.run_id];
+    const target = path.join(f.root, first.paths[artifact]);
+    const rename = fs.renameSync;
+    const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === target) throw new Error('replacement failed');
+      rename(from, to);
+    });
+    assert.throws(() => f.run(next), /replacement failed/);
+    fault.mock.restore();
+    const second = f.run(next);
+    assert.equal(second.pass_id, '02');
+    assert.ok(second.spawn);
+    assert.equal(second.counts.reported_calls, 2);
+    assert.deepEqual(f.read(first.paths.report), report);
+    assert.equal(f.read(second.paths.summary_json).runs[0].passes.length, 2);
+    assert.equal(f.run(next).spawn, undefined);
+  });
+}
+
+test('next leaves existing pass artifacts untouched on conflict', t => {
+  const f = fixture(t);
+  const first = f.run(['prepare', '--scope', 'content']);
+  complete(f, first);
+  const journal = first.paths.journal.replace('/passes/01/', '/passes/02/');
+  fs.mkdirSync(path.dirname(path.join(f.root, journal)));
+  f.write(journal, { existing: true });
+  assert.throws(() => f.run(['next', '--run', first.run_id]), { code: 'EEXIST' });
+  assert.deepEqual(f.read(journal), { existing: true });
+  assert.equal(f.read(first.paths.run_manifest).active_pass, 1);
+});
