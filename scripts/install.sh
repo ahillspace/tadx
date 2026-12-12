@@ -281,10 +281,17 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [ "$action" = 'uninstall' ]; then
-    if [ -e "$install_dir" ]; then
+    # test -e hides lookup errors. Use the C locale to recognize a missing path
+    # across user locales. Other failures could hide an installation, so keep its hooks.
+    if lookup_error=$(LC_ALL=C ls -Ld "$install_dir" 2>&1 >/dev/null); then
         [ -d "$install_dir" ] || fail "The install path '$install_dir' is not a directory."
         acquire_install_lock
         rm -f "${install_dir}/tadx"
+    else
+        case "$lookup_error" in
+            *': No such file or directory') ;;
+            *) fail "Could not inspect the install directory '$install_dir'. $lookup_error" ;;
+        esac
     fi
     if [ "$modify_path" -eq 1 ]; then remove_managed_lines "$path_marker"; fi
     if [ "$completion" -eq 1 ]; then remove_managed_lines "$completion_marker"; fi

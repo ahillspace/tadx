@@ -346,6 +346,34 @@ else
     printf '%s\n' 'Profile link check skipped: this shell copies link targets instead of creating native links.'
 fi
 
+# A failed lookup must leave both hooks intact. A missing installation still allows cleanup.
+blocked_parent="${test_root}/blocked"
+blocked_install="${blocked_parent}/nested/bin"
+lookup_home="${test_root}/lookup-home"
+mkdir -p "$blocked_install" "$lookup_home"
+cp "${test_root}/tadx" "$blocked_install/tadx"
+printf '%s\n' '# user configuration' '# tadx-installer-path' '# tadx-installer-completion' > "$lookup_home/.bashrc"
+cp "$lookup_home/.bashrc" "${test_root}/lookup-before"
+chmod 000 "$blocked_parent"
+if [ ! -x "$blocked_parent" ]; then
+    result=0
+    HOME="$lookup_home" sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$blocked_install" >"${test_root}/lookup-output" 2>"${test_root}/lookup-error" || result=$?
+    chmod 0700 "$blocked_parent"
+    if [ "$result" -eq 0 ] || grep -Fq 'TADX was removed' "${test_root}/lookup-output"; then
+        printf '%s\n' 'Uninstall reported success for an inaccessible installation.' >&2
+        exit 1
+    fi
+    grep -Fq "$blocked_install" "${test_root}/lookup-error"
+    cmp "$blocked_install/tadx" "${test_root}/tadx"
+    cmp "$lookup_home/.bashrc" "${test_root}/lookup-before"
+else
+    chmod 0700 "$blocked_parent"
+    printf '%s\n' 'Permission check skipped: this account can traverse mode 000 directories.'
+fi
+HOME="$lookup_home" sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$lookup_home/missing/bin" >/dev/null
+[ ! -e "$lookup_home/missing" ]
+[ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
+
 # Uninstall with completion disabled must leave even an installer-marked profile byte-for-byte intact.
 no_completion_home="${test_root}/no-completion-home"
 no_completion_install_directory="${no_completion_home}/install space"
