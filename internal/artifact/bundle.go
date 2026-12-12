@@ -360,14 +360,14 @@ func commitPreparedDirectories(workspace string, prepared []preparedDirectory, o
 		}
 		return cause
 	}
-	for _, entry := range journal.Entries {
+	for index, entry := range journal.Entries {
 		if entry.HadTarget {
 			if err := operations.rename(entry.Target, entry.Backup); err != nil {
 				return nil, rollback(fmt.Errorf("stage existing artifact %q: %w", entry.Target, err), entry.Owner)
 			}
 			if err := verifyPullSnapshot(context.Background(), entry.Backup, entry.OriginalFingerprint); err != nil {
 				err = fmt.Errorf("verify %q: %w", entry.Target, err)
-				// Return the directory just displaced without replacing a newer
+				// Return the entry just displaced without replacing a newer
 				// occupant. Retain recovery evidence if this cannot be done.
 				if vacantErr := requireVacantPullDestination(entry.Target); vacantErr != nil {
 					return nil, fmt.Errorf("%w; cannot restore %q: %w", err, entry.Backup, vacantErr)
@@ -381,9 +381,12 @@ func commitPreparedDirectories(workspace string, prepared []preparedDirectory, o
 			return nil, rollback(err, entry.Owner)
 		}
 		if err := operations.rename(entry.Staging, entry.Target); err != nil {
-			// A failed rename from an intact stage to a formerly vacant
-			// path leaves no displaced original to restore at this entry.
+			// Include the failed entry in rollback unless its stage is intact
+			// and no original was displaced. Later targets were never touched.
 			var firstUninstalled string
+			if index+1 < len(journal.Entries) {
+				firstUninstalled = journal.Entries[index+1].Owner
+			}
 			if !entry.HadTarget {
 				if _, statErr := os.Lstat(entry.Staging); statErr == nil {
 					firstUninstalled = entry.Owner
@@ -521,7 +524,7 @@ func recoverBundleTransaction(workspace string, operations directoryOperations) 
 	return finishBundleTransaction(workspace, operations, "")
 }
 
-// Only the running installer can identify the first untouched destination by
+// Only the running installer can identify the first destination to leave alone by
 // its unique journal owner. Roll back earlier targets and every owned stage,
 // leaving that destination and all later ones alone.
 func finishBundleTransaction(workspace string, operations directoryOperations, firstUninstalled string) error {
@@ -771,9 +774,9 @@ func validateBundleJournal(workspace string, journal bundleJournal, touched int)
 		}
 	}
 	for index, entry := range journal.Entries {
-		// Only an in-process rollback can prove that a competing file at
-		// a formerly vacant target is outside the set of installed entries.
-		allowFile := index >= touched && !entry.HadTarget
+		// In-process rollback leaves restored and untouched targets alone.
+		// Either may now hold a file saved independently of the bundle.
+		allowFile := index >= touched
 		if err := validateBundleTransactionPath(artifactsRoot, entry.Target, false, allowFile); err != nil {
 			return err
 		}

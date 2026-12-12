@@ -406,6 +406,59 @@ func TestWorkbookBundlePreservesConcurrentSave(t *testing.T) {
 	}
 }
 
+func TestWorkbookBundleRollbackPreservesReplacementFile(t *testing.T) {
+	for _, state := range []string{"restored dependency", "untouched workbook"} {
+		t.Run(state, func(t *testing.T) {
+			workspace := createDatasourceWorkspace(t)
+			manager := NewWorkbookBundleManager(nil)
+			initial, err := manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := initial.Datasources[0], initial.Datasources[1]
+			moved := filepath.Join(workspace, "moved")
+			replaced := second.ArtifactPath
+			secondPath := filepath.Join(moved, filepath.Base(second.CanonicalPath))
+			workbookPath := initial.Workbook.CanonicalPath
+			if state == "untouched workbook" {
+				replaced = initial.Workbook.ArtifactPath
+				secondPath = second.CanonicalPath
+				workbookPath = filepath.Join(moved, filepath.Base(workbookPath))
+			}
+			rename := manager.operations.rename
+			manager.operations.rename = func(from, to string) error {
+				installing := strings.HasPrefix(filepath.Base(from), datasourceStagePrefix)
+				if installing && to == second.ArtifactPath && state == "untouched workbook" {
+					return errors.New("second install failed")
+				}
+				if err := rename(from, to); err != nil {
+					return err
+				}
+				if installing && to == first.ArtifactPath {
+					assertFileContent(t, first.CanonicalPath, "datasource-1-v2")
+					if err := os.Rename(replaced, moved); err != nil {
+						t.Fatal(err)
+					}
+					return os.WriteFile(replaced, []byte("saved"), 0o600)
+				}
+				return nil
+			}
+			_, err = manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v2"))
+			if err == nil || strings.Contains(err.Error(), "rollback failed") {
+				t.Errorf("pull error = %v", err)
+			}
+			assertFileContent(t, replaced, "saved")
+			assertFileContent(t, first.CanonicalPath, "datasource-1-v1")
+			assertFileContent(t, secondPath, "datasource-2-v1")
+			assertFileContent(t, workbookPath, "workbook-v1")
+			assertNoArtifactStaging(t, workspace)
+			if _, err := os.Stat(bundleJournalPath(workspace)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("journal remains: %v", err)
+			}
+		})
+	}
+}
+
 func TestWorkbookBundleRejectsNewlyOccupiedDestination(t *testing.T) {
 	for _, phase := range []string{"admission", "journal", "file at journal", "file at rename"} {
 		t.Run(phase, func(t *testing.T) {
