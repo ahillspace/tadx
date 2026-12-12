@@ -78,6 +78,12 @@ type pulseBundleComparison struct {
 }
 
 func (a pulseBundleAdapter) ValidateDefinition(ctx context.Context, data json.RawMessage, metrics []pulsedefinition.PublishMetric) error {
+	type rowID struct {
+		Column string `json:"identifier_col"`
+	}
+	type rowName struct {
+		Column string `json:"name_col"`
+	}
 	var request struct {
 		Specification struct {
 			Datasource tableaupulse.Datasource `json:"datasource"`
@@ -96,6 +102,12 @@ func (a pulseBundleAdapter) ValidateDefinition(ctx context.Context, data json.Ra
 				Year          string `json:"year_field"`
 			} `json:"custom_calendar"`
 		} `json:"extension_options"`
+		Representation struct {
+			ID         rowID   `json:"row_level_id_field"`
+			NestedID   rowID   `json:"nestedRowLevelIDField"`
+			Name       rowName `json:"row_level_name_field"`
+			NestedName rowName `json:"nestedRowLevelNameField"`
+		} `json:"representation_options"`
 		Goals []struct {
 			Basic     pulseBundleBasic `json:"basic_specification"`
 			Threshold pulseBundleBasic `json:"threshold_basic_specification"`
@@ -127,6 +139,14 @@ func (a pulseBundleAdapter) ValidateDefinition(ctx context.Context, data json.Ra
 		if id != "" {
 			if err := fields.check(id, "dimension", "measure", "date"); err != nil {
 				return fmt.Errorf("custom calendar: %w", err)
+			}
+		}
+	}
+	row := request.Representation
+	for _, id := range []string{row.ID.Column, row.NestedID.Column, row.Name.Column, row.NestedName.Column} {
+		if id != "" {
+			if err := fields.check(id, "dimension", "measure", "date"); err != nil {
+				return fmt.Errorf("row-level representation: %w", err)
 			}
 		}
 	}
