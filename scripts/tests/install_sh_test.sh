@@ -222,6 +222,13 @@ mkdir "${race_install}/.tadx-install.lock"
 printf '%s %s\n' "$$" "$(uname -n)" > "${race_install}/.tadx-install.lock/owner"
 if sh "${repository_root}/scripts/install.sh" --version 1.2.3 --expected-current-sha256 "$prior_hash" --install-dir "$race_install" --no-modify-path --no-completion >"${test_root}/race-lock-error" 2>&1; then exit 1; fi
 grep -Fq 'Another installer is using this directory' "${test_root}/race-lock-error"
+if sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$race_install" >"${test_root}/uninstall-lock-error" 2>&1; then
+    printf '%s\n' 'Uninstall ignored a live installation lock.' >&2
+    exit 1
+fi
+grep -Fq 'Another installer is using this directory' "${test_root}/uninstall-lock-error"
+cmp "${race_install}/tadx" "${test_root}/newer-tadx"
+cmp "${home_directory}/.profile" "${test_root}/race-profile-before"
 rm -f "${race_install}/.tadx-install.lock/owner"
 rmdir "${race_install}/.tadx-install.lock"
 
@@ -334,6 +341,9 @@ cmp "$no_completion_profile" "${test_root}/no-completion-profile.original"
 [ "$(file_mtime "$no_completion_profile")" = "$no_completion_mtime" ]
 [ ! -e "${no_completion_profile}.tadx-backup" ]
 [ ! -e "$no_completion_binary" ]
+[ ! -d "$no_completion_install_directory" ]
+sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$no_completion_install_directory" --no-modify-path --no-completion >/dev/null
+[ ! -d "$no_completion_install_directory" ]
 
 missing_profile_home="${test_root}/no-completion-missing-home"
 mkdir -p "$missing_profile_home"

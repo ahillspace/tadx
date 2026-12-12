@@ -196,12 +196,99 @@ add_managed_path() {
     esac
 }
 
+temporary_directory=''
+install_lock="${install_dir}/.tadx-install.lock"
+install_lock_owner="$$ $(uname -n 2>/dev/null || printf '%s' unknown)"
+owns_install_lock=0
+staged_binary=''
+backup_binary=''
+replacement_started=0
+installation_committed=0
+cleanup() {
+    cleanup_status=$?
+    trap - EXIT
+    # Rollback and lock release are one terminating path. A repeated signal must
+    # not release exclusion while the previous binary is still being restored.
+    trap '' HUP INT TERM
+    if [ "$replacement_started" -eq 1 ] && [ "$installation_committed" -eq 0 ]; then
+        if [ -n "$backup_binary" ] && [ -f "$backup_binary" ]; then
+            if ! mv -f "$backup_binary" "${install_dir}/tadx"; then
+                printf 'Could not restore the previous binary. Its backup remains at %s.\n' "$backup_binary" >&2
+                cleanup_status=1
+            fi
+        elif ! rm -f "${install_dir}/tadx"; then
+            printf '%s\n' 'Could not remove the interrupted first installation.' >&2
+            cleanup_status=1
+        fi
+    fi
+    if [ -n "$staged_binary" ]; then rm -f "$staged_binary"; fi
+    release_install_lock
+    if [ -n "$temporary_directory" ]; then rm -rf "$temporary_directory"; fi
+    exit "$cleanup_status"
+}
+
+# A lock is abandoned when its recorded owner process on this host has exited.
+# Without a usable owner on this host, only a lock older than 30 minutes is abandoned.
+# This only chooses the failure message: moving or removing a lock another
+# installer could be acquiring at the same moment would admit two owners.
+install_lock_is_abandoned() {
+    [ -d "$install_lock" ] || return 1
+    lock_pid=''
+    lock_host=''
+    if [ -f "${install_lock}/owner" ]; then read -r lock_pid lock_host < "${install_lock}/owner" || true; fi
+    case "$lock_pid" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$lock_host" = "${install_lock_owner#* }" ]; then
+                kill -0 "$lock_pid" 2>/dev/null && return 1
+                # kill -0 also fails for another account's live process.
+                ps -p "$lock_pid" >/dev/null 2>&1 && return 1
+                return 0
+            fi
+            ;;
+    esac
+    [ -n "$(find "$install_lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]
+}
+
+acquire_install_lock() {
+    if ! mkdir "$install_lock" 2>/dev/null; then
+        if install_lock_is_abandoned; then
+            fail "A previous installer exited without releasing this directory. No replacement occurred; confirm no installer is running, then remove '$install_lock' and retry."
+        fi
+        fail 'Another installer is using this directory. Wait for it to finish; remove .tadx-install.lock only after confirming no installer is running.'
+    fi
+    owns_install_lock=1
+    printf '%s\n' "$install_lock_owner" > "${install_lock}/owner"
+}
+
+release_install_lock() {
+    if [ "$owns_install_lock" -eq 1 ]; then
+        # Never remove a lock that another installer acquired after a manual removal.
+        lock_record=$(cat "${install_lock}/owner" 2>/dev/null || true)
+        if [ -z "$lock_record" ] || [ "$lock_record" = "$install_lock_owner" ]; then
+            rm -f "${install_lock}/owner"
+            rmdir "$install_lock" 2>/dev/null || true
+        fi
+    fi
+    owns_install_lock=0
+}
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 if [ "$action" = 'uninstall' ]; then
-    rm -f "${install_dir}/tadx"
+    if [ -e "$install_dir" ]; then
+        [ -d "$install_dir" ] || fail "The install path '$install_dir' is not a directory."
+        acquire_install_lock
+        rm -f "${install_dir}/tadx"
+    fi
     if [ "$modify_path" -eq 1 ]; then remove_managed_path; fi
     if [ "$completion" -eq 1 ]; then remove_managed_completion; fi
-    if [ -d "$install_dir" ] && [ -z "$(ls -A "$install_dir")" ]; then
-        rmdir "$install_dir"
+    if [ "$owns_install_lock" -eq 1 ]; then
+        release_install_lock
+        if [ -z "$(ls -A "$install_dir")" ]; then rmdir "$install_dir"; fi
     fi
     printf '%s\n' 'TADX was removed. Configuration, workspaces, Guidance, and OS-stored credentials were preserved.'
     exit 0
@@ -260,47 +347,6 @@ case "$(uname -m)" in
 esac
 
 temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/tadx-install.XXXXXXXX")
-install_lock="${install_dir}/.tadx-install.lock"
-install_lock_owner="$$ $(uname -n 2>/dev/null || printf '%s' unknown)"
-owns_install_lock=0
-staged_binary=''
-backup_binary=''
-replacement_started=0
-installation_committed=0
-cleanup() {
-    cleanup_status=$?
-    trap - EXIT
-    # Rollback and lock release are one terminating path. A repeated signal must
-    # not release exclusion while the previous binary is still being restored.
-    trap '' HUP INT TERM
-    if [ "$replacement_started" -eq 1 ] && [ "$installation_committed" -eq 0 ]; then
-        if [ -n "$backup_binary" ] && [ -f "$backup_binary" ]; then
-            if ! mv -f "$backup_binary" "${install_dir}/tadx"; then
-                printf 'Could not restore the previous binary. Its backup remains at %s.\n' "$backup_binary" >&2
-                cleanup_status=1
-            fi
-        elif ! rm -f "${install_dir}/tadx"; then
-            printf '%s\n' 'Could not remove the interrupted first installation.' >&2
-            cleanup_status=1
-        fi
-    fi
-    if [ -n "$staged_binary" ]; then rm -f "$staged_binary"; fi
-    if [ "$owns_install_lock" -eq 1 ]; then
-        # Never remove a lock that another installer acquired after a manual removal.
-        lock_record=$(cat "${install_lock}/owner" 2>/dev/null || true)
-        if [ -z "$lock_record" ] || [ "$lock_record" = "$install_lock_owner" ]; then
-            rm -f "${install_lock}/owner"
-            rmdir "$install_lock" 2>/dev/null || true
-        fi
-    fi
-    rm -rf "$temporary_directory"
-    exit "$cleanup_status"
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
 manifest_path="${temporary_directory}/checksums.txt"
 
 if [ "$version" = 'latest' ]; then
@@ -407,37 +453,7 @@ binary_count=$(printf '%s\n' "$binary_paths" | awk 'NF { count++ } END { print c
 [ "$binary_count" -eq 1 ] || fail 'The verified release archive must contain exactly one tadx file.'
 
 mkdir -p "$install_dir" || fail "Could not create the resolved install directory '$install_dir'. No replacement occurred; choose another --install-dir or check directory permissions."
-# A lock is abandoned when its recorded owner process on this host has exited.
-# Without a usable owner on this host, only a lock older than 30 minutes is abandoned.
-# This only chooses the failure message: moving or removing a lock another
-# installer could be acquiring at the same moment would admit two owners.
-install_lock_is_abandoned() {
-    [ -d "$install_lock" ] || return 1
-    lock_pid=''
-    lock_host=''
-    if [ -f "${install_lock}/owner" ]; then read -r lock_pid lock_host < "${install_lock}/owner" || true; fi
-    case "$lock_pid" in
-        ''|*[!0-9]*) ;;
-        *)
-            if [ "$lock_host" = "${install_lock_owner#* }" ]; then
-                kill -0 "$lock_pid" 2>/dev/null && return 1
-                # kill -0 also fails for another account's live process.
-                ps -p "$lock_pid" >/dev/null 2>&1 && return 1
-                return 0
-            fi
-            ;;
-    esac
-    [ -n "$(find "$install_lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]
-}
-
-if ! mkdir "$install_lock" 2>/dev/null; then
-    if install_lock_is_abandoned; then
-        fail "A previous installer exited without releasing this directory. No replacement occurred; confirm no installer is running, then remove '$install_lock' and retry."
-    fi
-    fail 'Another installer is using this directory. Wait for it to finish; remove .tadx-install.lock only after confirming no installer is running.'
-fi
-owns_install_lock=1
-printf '%s\n' "$install_lock_owner" > "${install_lock}/owner"
+acquire_install_lock
 if [ "$expected_current_sha256_set" -eq 1 ]; then
     logical_install_dir=$(CDPATH='' cd "$install_dir" && pwd -L)
     physical_install_dir=$(CDPATH='' cd "$install_dir" && pwd -P)
