@@ -332,23 +332,35 @@ func (a *Adapter) ResolveWorkbookMoveSource(ctx context.Context, selector identi
 	}, nil
 }
 
-func (a *Adapter) resolveWorkbook(ctx context.Context, selector identity.Selector, observe func(tableauworkbook.Workbook)) (Workbook, error) {
+// ReadWorkbookDestination preserves partial destination evidence for an exact
+// LUID. Callers selecting a workbook must use ResolveWorkbook instead.
+func (a *Adapter) ReadWorkbookDestination(ctx context.Context, luid string) (Workbook, error) {
 	if a == nil || a.client == nil {
 		return Workbook{}, errors.New("workbook resource adapter is not configured")
 	}
+	item, err := a.client.Get(ctx, luid)
+	if err != nil {
+		return Workbook{}, err
+	}
+	if item.LUID == "" || item.LUID != luid {
+		return Workbook{}, fmt.Errorf("workbook response returned authoritative LUID %q, expected %q", item.LUID, luid)
+	}
+	return normalizeWorkbook(item, ""), nil
+}
+
+func (a *Adapter) resolveWorkbook(ctx context.Context, selector identity.Selector, observe func(tableauworkbook.Workbook)) (Workbook, error) {
 	if selector.LUID != "" {
-		item, err := a.client.Get(ctx, string(selector.LUID))
+		item, err := a.ReadWorkbookDestination(ctx, string(selector.LUID))
 		if err != nil {
 			return Workbook{}, err
-		}
-		if item.LUID == "" || item.LUID != string(selector.LUID) {
-			return Workbook{}, fmt.Errorf("workbook response returned authoritative LUID %q, expected %q", item.LUID, selector.LUID)
 		}
 		if item.ProjectLUID == "" {
 			return Workbook{}, fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", item.Name, item.LUID)
 		}
-		workbook := normalizeWorkbook(item, item.ProjectName)
-		return a.resolveSelectedProjectPath(ctx, workbook)
+		return a.resolveSelectedProjectPath(ctx, item)
+	}
+	if a == nil || a.client == nil {
+		return Workbook{}, errors.New("workbook resource adapter is not configured")
 	}
 
 	var paths *projectPathIndex

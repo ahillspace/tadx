@@ -377,6 +377,22 @@ func TestAdapterUsesExactGetForWorkbookLUID(t *testing.T) {
 	}
 }
 
+func TestAdapterLimitsPartialWorkbookEvidenceToExactDestinationReads(t *testing.T) {
+	adapter := resource.NewAdapter(client{workbooks: map[string]tableauworkbook.Workbook{
+		"wb-1": {LUID: "wb-1", Name: "Finance"},
+		"wb-2": {LUID: "wb-other", Name: "Finance"},
+		"wb-3": {Name: "Finance"},
+	}})
+	if _, err := adapter.ResolveWorkbook(t.Context(), identity.Selector{LUID: "wb-1"}); err == nil {
+		t.Fatal("selected workbook without a project LUID")
+	}
+	for _, id := range []string{"wb-2", "wb-3"} {
+		if _, err := adapter.ReadWorkbookDestination(t.Context(), id); err == nil {
+			t.Fatalf("accepted unverified destination for %s", id)
+		}
+	}
+}
+
 func TestAdapterDeduplicatesCollisionMatchesByWorkbookLUID(t *testing.T) {
 	adapter := resource.NewAdapter(client{pages: map[int]tableauworkbook.WorkbookPage{
 		1: {Page: tableauworkbook.Page{Number: 1, Size: 100, Total: 2}, Items: []tableauworkbook.Workbook{

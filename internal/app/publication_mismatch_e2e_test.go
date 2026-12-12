@@ -261,4 +261,26 @@ func checkMixedWorkbookRecovery(t *testing.T, returned *jobmonitor.ReturnedDesti
 	if item := result.Operation.Items[0]; item.Verification != "destination_mismatch" {
 		t.Fatalf("fresh conflict did not supersede earlier confirmation: %+v", item)
 	}
+
+	fixture.mismatchedDestination.Store(false)
+	result, err = runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID})
+	if err != nil || result.Operation.Items[0].Verification != "confirmed" {
+		t.Fatalf("could not reconfirm workbook: %+v, err=%v", result, err)
+	}
+	for _, tc := range []struct{ response, want string }{
+		{`<workbook id="wb-new"><project id="project-1"/></workbook>`, "confirmed"},
+		{`<workbook id="wb-new" name="Other"><project id="unlisted"/></workbook>`, "destination_mismatch"},
+		{`<workbook id="wb-new" name="Sales"><project id="project-1"/></workbook>`, "confirmed"},
+		{`<workbook id="wb-new" name="Other"/>`, "destination_mismatch"},
+	} {
+		save("wb-new", "destination_unavailable", returned)
+		fixture.destinationXML.Store("<tsResponse>" + tc.response + "</tsResponse>")
+		result, err := runtime.inspectPublicationOperation(t.Context(), jobactions.InspectInput{OperationID: record.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item := result.Operation.Items[0]; item.Verification != tc.want {
+			t.Fatalf("recheck %s, want %s, got %+v", tc.response, tc.want, item)
+		}
+	}
 }

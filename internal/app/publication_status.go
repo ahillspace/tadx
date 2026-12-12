@@ -333,11 +333,14 @@ func synchronousDestination(receipt jobmonitor.Receipt, saved map[string]any) (j
 	// A workbook response may omit either field. A supplied conflict settles
 	// verification, but matching fields may just reflect an earlier inspection.
 	if receipt.Operation == "workbook.publish" {
-		return actual, (actual.Name != "" && actual.Name != receipt.Name) ||
-			(actual.ProjectID != "" && actual.ProjectID != receipt.ProjectID)
+		return actual, workbookDestinationConflicts(receipt, actual.Name, actual.ProjectID)
 	}
 	// Datasource mismatches can also reflect the planned append or replace LUID.
 	return actual, receipt.Operation == "datasource.publish"
+}
+
+func workbookDestinationConflicts(receipt jobmonitor.Receipt, name, project string) bool {
+	return (name != "" && name != receipt.Name) || (project != "" && project != receipt.ProjectID)
 }
 
 func (r *runtimeDependencies) resolveReceiptItem(ctx context.Context, item jobactions.OperationItem, receipt jobmonitor.Receipt, connections map[string]authenticatedTableau, warnings []string) (jobactions.OperationItem, jobmonitor.Receipt, []string) {
@@ -400,6 +403,13 @@ func (r *runtimeDependencies) resolveReceiptDestination(ctx context.Context, rec
 	case "workbook.publish":
 		adapter := resourceworkbook.NewAdapterWithProjectResolver(clients.workbooks, paths)
 		if receipt.Observation.ResourceID != "" {
+			if receipt.Observation.ID == "" {
+				item, err := adapter.ReadWorkbookDestination(ctx, receipt.Observation.ResourceID)
+				if err == nil && (item.Name == "" || item.ProjectLUID == "") && !workbookDestinationConflicts(receipt, item.Name, item.ProjectLUID) {
+					err = errors.New("workbook response omitted the exact name or project")
+				}
+				return item.LUID, item.Name, item.ProjectLUID, err
+			}
 			item, err := adapter.ResolveWorkbook(ctx, identity.Selector{LUID: identity.LUID(receipt.Observation.ResourceID)})
 			if err != nil {
 				return receipt.Observation.ResourceID, receipt.Name, receipt.ProjectID, err

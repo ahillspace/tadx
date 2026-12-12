@@ -287,6 +287,7 @@ type publicationStatusFixture struct {
 	jobDestination         bool
 	mismatchedDestination  atomic.Bool
 	destinationUnavailable atomic.Bool
+	destinationXML         atomic.Value
 	indexVisible           atomic.Bool
 	jobGets                atomic.Int32
 	destinationGets        atomic.Int32
@@ -345,6 +346,10 @@ func (f *publicationStatusFixture) handle(w http.ResponseWriter, r *http.Request
 		f.destinationGets.Add(1)
 		if f.destinationUnavailable.Load() {
 			http.Error(w, "unavailable", http.StatusForbidden)
+			return
+		}
+		if body, ok := f.destinationXML.Load().(string); ok {
+			_, _ = io.WriteString(w, body)
 			return
 		}
 		_, _ = fmt.Fprintf(w, `<tsResponse><workbook id="%s" name="%s"><project id="%s" name="Analytics"/></workbook></tsResponse>`, workbookID, workbookName, projectID)
