@@ -75,12 +75,13 @@ func (w flowArtifactWriter) PreviewFlow(ctx context.Context, input flowops.PullI
 }
 
 func (w lineageArtifactWriter) PreviewLineage(ctx context.Context, input lineagepull.Input, item lineagepull.Resource) (value.AcquisitionPlan, error) {
-	target, err := acquisitionTarget(ctx, "lineage.pull", artifact.PullPreview{Workspace: input.Workspace, Kind: "lineage", ResourceKind: item.Kind, Name: item.Name, LUID: item.LUID, ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID, Overwrite: input.Overwrite})
+	target, err := acquisitionTarget(ctx, "lineage.pull", artifact.PullPreview{Workspace: input.Workspace, Kind: "lineage", Lineage: artifact.LineageDocument{Selection: storedLineageSelection(input.Selection, input.Types, input.ExcludeTypes), Direction: input.Direction, Depth: input.Depth}, ResourceKind: item.Kind, Name: item.Name, LUID: item.LUID, ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID, Overwrite: input.Overwrite})
 	if err != nil {
 		return value.AcquisitionPlan{}, err
 	}
 	plan := acquisitionPlan("lineage.pull", input.WorkspaceName, input.Environment, input.Site, target)
 	plan.Direction, plan.Depth = input.Direction, input.Depth
+	plan.Types, plan.ExcludeTypes = input.Types, input.ExcludeTypes
 	plan.Limitations = []string{"The graph is not captured during preview. Metadata API availability, completeness, and filesystem write permission are checked during execution."}
 	return plan, nil
 }

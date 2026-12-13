@@ -11,6 +11,7 @@ import (
 	"github.com/ahillspace/tadx/internal/config"
 	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/managedpolicy"
+	"github.com/ahillspace/tadx/internal/tableau"
 	"github.com/ahillspace/tadx/internal/value"
 )
 
@@ -195,4 +196,26 @@ func (s registrySource) MutationsEnabled(alias string) (bool, error) {
 	}
 	state, err := siteMutationSetting(cfg, environment)
 	return state.Enabled, err
+}
+
+// Authoritative reads and field validation can outlive the initial consent check.
+// Bind every dispatch to the environment selected for this command.
+func (r *runtimeDependencies) mutationWriteContext(ctx context.Context, operation string, env config.Environment, preview bool) context.Context {
+	if preview {
+		return ctx
+	}
+	return tableau.WithSubmissionCheck(ctx, func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cfg, err := config.Load(r.configPath)
+		if err == nil {
+			var enabled value.MutationSetting
+			enabled, err = siteMutationSetting(cfg, env)
+			if err == nil && enabled.Enabled {
+				return nil
+			}
+		}
+		return &errs.Error{ID: "mutation.disabled", Operation: operation, Environment: env.Alias, Site: env.SiteContentURL, Kind: errs.KindOperation, Summary: "Site consent could not be confirmed at submission.", Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Retryable: new(false), Cause: err, CorrectiveAction: commandhint.Environment(env.Alias, "mutation", "status")}
+	})
 }

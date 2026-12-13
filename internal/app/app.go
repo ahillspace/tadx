@@ -17,6 +17,7 @@ import (
 	authops "github.com/ahillspace/tadx/actions/auth"
 	capabilityget "github.com/ahillspace/tadx/actions/capability/get"
 	capabilitylist "github.com/ahillspace/tadx/actions/capability/list"
+	ds "github.com/ahillspace/tadx/actions/datasource"
 	lastaction "github.com/ahillspace/tadx/actions/last"
 	sessionoverview "github.com/ahillspace/tadx/actions/session/overview"
 	workbookops "github.com/ahillspace/tadx/actions/workbook"
@@ -48,6 +49,7 @@ import (
 // Options contains process-level discovery settings.
 type Options struct {
 	managedPolicy managedPolicySource
+	tdsSave       ds.TDSSaveProvider
 	ConfigPath    string
 	HTTPClient    *http.Client
 	PATStore      coreauth.PATStore
@@ -57,6 +59,8 @@ type Options struct {
 	UserHomeDir   func() (string, error)
 	Stderr        io.Writer
 	JobDirectory  string
+	// TDSQualification exposes documented TDS operations for live verification in a qualification build.
+	TDSQualification bool
 	// PublicationWorkers enables detached workers for native publish and pull.
 	// The executable enables it; embedders may run actions inline.
 	PublicationWorkers        bool
@@ -69,6 +73,15 @@ type Options struct {
 
 // Run wires and runs the CLI, renders structured output, and returns an AXI exit code.
 func Run(ctx context.Context, args []string, stdout io.Writer, options Options) (exitCode int) {
+	var definitions capability.Registry
+	if options.TDSQualification {
+		definitions = capability.All()
+		enableTDSQualificationCommands(definitions)
+	}
+	return run(ctx, args, stdout, options, definitions)
+}
+
+func run(ctx context.Context, args []string, stdout io.Writer, options Options, definitions capability.Registry) (exitCode int) {
 	if len(args) > 0 && args[0] == "__publication-worker" {
 		if len(args) == 4 && len(args[3]) == 64 {
 			options.expectedPreparationDigest = args[3]
@@ -86,13 +99,19 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		return renderError(stdout, err, renderOptions)
 	}
 	defer runtime.Close()
-	source := registrySource{runtime: runtime}
+	source := registrySource{runtime: runtime, definitions: definitions}
+	pulseActions := newPulseCommands(runtime)
 	capture := newLastCapture(runtime)
-	capture.hintConfig = hintConfigPath(renderOptions)
 	defer func() {
+		// Check the path after the command has finished so the rendered and
+		// saved hints both use the final Pulse update admission decision.
+		if capture.operation == pulseUpdateOperation {
+			renderOptions.HintConfig = pulseActions.safeUpdateHint(renderOptions.HintConfig)
+		}
+		capture.hintConfig = hintConfigPath(renderOptions)
 		var metadata map[string]any
 		if capture.value != nil && !capture.renderError && capture.operation != "last" {
-			metadata = capture.configurationMetadata(renderOptions.Full, hintConfigPath(renderOptions))
+			metadata = capture.configurationMetadata(renderOptions.Full, pulseActions.updateAdmission)
 		}
 		if options.publicationResult != nil && capture.value != nil {
 			if err := options.publicationResult(capture.value, capture.renderError, exitCode); err != nil {
@@ -120,14 +139,18 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		}
 	}()
 	fail := func(err error, opts *cli.RenderOptions) int {
+		if capture.operation == pulseUpdateOperation && pulseActions.updateAdmission == nil {
+			err = pulseUpdateBeforeAuthentication(err)
+		}
 		capture.value = err
 		capture.renderError = true
 		return errs.ExitCode(err)
 	}
 	workspaceCommands := newWorkspaceCommands(runtime)
 	remoteContent := newRemoteContentCommands(runtime)
+	remoteContent.tdsDefinitions = definitions
+	remoteContent.saveProvider = options.tdsSave
 	remoteAdmin := newRemoteAdminCommands(runtime)
-	pulseActions := newPulseCommands(runtime)
 	credentialStore := authCredentialStore{runtime: runtime}
 	root := cli.NewRoot(cli.Dependencies{
 		SessionOverview:       sessionoverview.New(sessionOverviewReader{runtime: runtime}),
@@ -198,16 +221,19 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	for index, registration := range registrations {
 		bindings[index] = capability.Binding{CapabilityID: registration.CapabilityID, CommandPath: registration.CommandPath}
 	}
-	if err := capability.ValidateBindings(bindings); err != nil {
+	if err := definitions.ValidateBindings(bindings); err != nil {
 		return renderError(stdout, &errs.Error{Kind: errs.KindRuntime, Operation: "startup", Summary: "Capability registry validation failed.", Cause: err}, renderOptions)
 	}
 	root.SetOut(stdout)
 	root.SetArgs(args)
+	selected, _, findErr := root.Find(args)
+	if selected != nil && selected.Annotations[cli.CapabilityAnnotation] == pulseUpdateOperation {
+		capture.operation = pulseUpdateOperation
+	}
 	if err := cli.ValidateHelpArgs(root, args); err != nil {
 		capture.enabled = false
 		return fail(err, renderOptions)
 	}
-	selected, _, findErr := root.Find(args)
 	if selected != nil {
 		capture.operation = selected.Annotations[cli.CapabilityAnnotation]
 		if options.publicationExecution != nil && options.publicationExecution.operation != "" && capture.operation != options.publicationExecution.operation {
@@ -219,6 +245,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 			capture.enabled = false
 		}
 	}
+
 	if cli.RootVersionRequested(args) {
 		capture.operation = "version.get"
 		capture.enabled = true
@@ -281,7 +308,7 @@ func (r writerRenderer) Render(value any) error {
 	return output.RenderWithOptions(r.writer, value, output.Options{Full: full, JSON: jsonOutput, ConfigPath: configPath, SavedResult: r.saved, Metadata: r.metadata})
 }
 
-func (c *lastCapture) configurationMetadata(full bool, configPath string) map[string]any {
+func (c *lastCapture) configurationMetadata(full bool, admission *pulseUpdateAdmission) map[string]any {
 	var configuration config.Config
 	var err error
 	// Reads describe the invocation snapshot. Local writes may have repaired
@@ -298,11 +325,14 @@ func (c *lastCapture) configurationMetadata(full bool, configPath string) map[st
 	if len(warnings) == 0 {
 		return nil
 	}
+	if admission != nil {
+		admission.protectWarnings(warnings)
+	}
 	compact := make([]string, len(warnings))
 	details := make([]config.EntryWarning, len(warnings))
 	for index, warning := range warnings {
 		if len(warning.Commands) > 0 {
-			warning.Summary += "; " + commandhint.Recovery(warning.Commands, "", configPath)
+			warning.Summary += "; " + commandhint.Recovery(warning.Commands, "", c.hintConfig)
 		}
 		details[index] = warning
 		compact[index] = warning.Summary
@@ -914,10 +944,13 @@ func (a preparedPublishAdapter) Commit(ctx context.Context) (workbookops.Publish
 
 func (a preparedPublishAdapter) Close() error { return a.prepared.Close() }
 
-type registrySource struct{ runtime *runtimeDependencies }
+type registrySource struct {
+	runtime     *runtimeDependencies
+	definitions capability.Registry
+}
 
 func (s registrySource) List(_ context.Context) ([]capabilitylist.Capability, error) {
-	items := capability.AllDiscoveries()
+	items := s.definitions.AllDiscoveries()
 	for index := range items {
 		s.applyManagedDiscovery(&items[index])
 	}
@@ -932,11 +965,13 @@ func (registryMutationPolicy) IsRemoteMutation(id string) bool {
 }
 
 func (s registrySource) Get(_ context.Context, id string) (capabilityget.Capability, bool) {
-	item, ok := capability.LookupDiscovery(id)
-	if ok {
-		s.applyManagedDiscovery(&item)
+	definition, ok := s.definitions.Lookup(id)
+	if !ok {
+		return capabilityget.Capability{}, false
 	}
-	return item, ok
+	item := capability.FromDefinition(definition)
+	s.applyManagedDiscovery(&item)
+	return item, true
 }
 
 func registryUse(id string) string {

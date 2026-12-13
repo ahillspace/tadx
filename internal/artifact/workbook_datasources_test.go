@@ -161,6 +161,10 @@ func TestWorkbookReadersPreserveUTF8BOM(t *testing.T) {
 					t.Fatal(err)
 				}
 				if name == "Sales.twb" {
+					snapshot, err := ReadWorkbookXML(t.Context(), path, int64(len(content)))
+					if err != nil || !bytes.Equal(snapshot, content) {
+						t.Errorf("workbook XML snapshot changed, err=%v", err)
+					}
 					assertRewrittenFile(t, rewritten, filepath.Dir(path), expected)
 					return
 				}
@@ -195,6 +199,7 @@ func TestWorkbookReadersRequireOneCompleteRoot(t *testing.T) {
 		{"comment only", "<!-- no workbook -->"},
 		{"wrong root", "<datasource/>"},
 		{"unclosed", "<workbook>"},
+		{"duplicate attribute", "<workbook><sheet name='one' name='two'/></workbook>"},
 		{"second root", workbookDatasourceFixture + "<workbook/>"},
 		{"leading text", "extra" + workbookDatasourceFixture},
 		{"trailing text", workbookDatasourceFixture + "extra"},
@@ -204,6 +209,11 @@ func TestWorkbookReadersRequireOneCompleteRoot(t *testing.T) {
 				path := filepath.Join(t.TempDir(), name)
 				if err := os.WriteFile(path, content, 0o600); err != nil {
 					t.Fatal(err)
+				}
+				if name == "Sales.twb" {
+					if snapshot, err := ReadWorkbookXML(t.Context(), path, int64(len(content)+1)); err == nil || snapshot != nil {
+						t.Errorf("invalid workbook XML snapshot accepted, err=%v", err)
+					}
 				}
 				if native, err := ReadNative(t.Context(), path, "workbook"); err == nil || native.Fingerprint != "" || len(native.Datasources) != 0 {
 					t.Errorf("native=%#v err=%v", native, err)

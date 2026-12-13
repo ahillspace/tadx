@@ -9,6 +9,8 @@ import (
 )
 
 var commandAliases = map[string]string{
+	"impact": "imp", "checkout": "cko", "elements": "elm", "work-copy": "wcp", "set-field-description": "sfd", "set-table-description": "std", "remove-field-description": "rfd", "remove-table-description": "rtd", "apply-changes": "apc", "validate-changes": "vlc", "save": "sav", "as-new": "asn", "overwrite": "ovr", "add-tag": "atg", "remove-tag": "rtg",
+	"set-column-caption": "scc", "set-column-role": "scr", "set-column-type": "sct",
 	"policy": "pol", "samples": "smp", "validate": "vld",
 	"group-member": "gm", "label-value": "lv", "label-category": "lc",
 	"catalog": "cat", "database": "db", "table": "tbl", "column": "col", "audit": "aud", "label": "lbl", "value": "val", "category": "ctg",
@@ -35,6 +37,8 @@ var flagShorthands = map[string]string{
 }
 
 var flagLongAliases = map[string]string{
+	"original": "ori", "exclude-type": "exty", "list-types": "lty",
+	"work-copy": "wcp", "from-changes": "fch", "audit-file": "auf", "changes-file": "chf", "template-field": "tpf", "acknowledge-unknown": "aku", "field": "fld", "attempt": "atm", "attempts": "ats", "verify": "vfy", "expect-preview": "exp",
 	"fields": "fds", "datasource": "ds",
 	"output":   "out",
 	"template": "tpl",
@@ -44,7 +48,7 @@ var flagLongAliases = map[string]string{
 	"batch-file": "btf", "json": "jsn", "username": "unm", "principal-username": "pun",
 	"aggregation": "agg", "append": "apd", "artifact": "art", "attribute": "atr",
 	"artifact-name": "arn", "auth-setting": "aus", "capability": "cap",
-	"cache": "cch", "cache-max-concurrency": "cmc", "check": "chk", "class": "cls",
+	"cache": "cch", "cache-max-concurrency": "cmc", "caption": "cpt", "check": "chk", "class": "cls",
 	"clear-cache-max-concurrency": "ccm", "clear-default-workspace": "cdw",
 	"clear-pat-name-env": "cpn", "clear-pat-secret-env": "cps", "clear-site": "cst",
 	"config": "cfg", "content-permissions": "cpm", "create": "new", "currency": "cur",

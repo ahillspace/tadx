@@ -15,11 +15,14 @@ import (
 	pulsemetric "github.com/ahillspace/tadx/actions/pulse/metric"
 	subscriptionlist "github.com/ahillspace/tadx/actions/pulse/subscription/list"
 	"github.com/ahillspace/tadx/internal/artifact"
+	"github.com/ahillspace/tadx/internal/auth"
 	"github.com/ahillspace/tadx/internal/cache"
 	pulsecli "github.com/ahillspace/tadx/internal/cli/pulse"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/jsoncheck"
 	"github.com/ahillspace/tadx/internal/readsource"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
+	"github.com/ahillspace/tadx/internal/tableau"
 	tableauadmin "github.com/ahillspace/tadx/internal/tableau/admin"
 	tableaudatasource "github.com/ahillspace/tadx/internal/tableau/datasource"
 	"github.com/ahillspace/tadx/internal/tableau/fieldcatalog"
@@ -34,7 +37,10 @@ const (
 )
 
 // pulseCommands composes Pulse actions without exposing provider contracts to Cobra.
-type pulseCommands struct{ runtime *runtimeDependencies }
+type pulseCommands struct {
+	runtime         *runtimeDependencies
+	updateAdmission *pulseUpdateAdmission
+}
 
 func newPulseCommands(runtime *runtimeDependencies) *pulseCommands {
 	return &pulseCommands{runtime: runtime}
@@ -42,13 +48,14 @@ func newPulseCommands(runtime *runtimeDependencies) *pulseCommands {
 
 func (c *pulseCommands) dependencies() *pulsecli.Dependencies {
 	return &pulsecli.Dependencies{
-		DefinitionLister: c, DefinitionInspector: c, DefinitionPuller: c, DefinitionCreator: c, DefinitionDeleter: c, DefinitionPublisher: c,
+		DefinitionLister: c, DefinitionInspector: c, DefinitionPuller: c, DefinitionCreator: c, DefinitionUpdater: c, DefinitionDeleter: c, DefinitionPublisher: c,
 		MetricLister: c, MetricInspector: c, MetricForker: c, MetricFollowers: c, MetricFollower: c, MetricUnfollower: c, MetricDeleter: c,
 		SubscriptionLister: c,
 	}
 }
 
 type pulseConnection struct {
+	session     auth.Session
 	environment config.Environment
 	siteLUID    string
 	userLUID    string
@@ -69,6 +76,7 @@ func (c *pulseCommands) connect(ctx context.Context, alias string, explicit bool
 	datasourceClient := tableaudatasource.NewClient(connection.transport, connection.session, connection.environment.URL)
 	return pulseConnection{
 		environment: connection.environment,
+		session:     connection.session,
 		siteLUID:    connection.session.SiteLUID(),
 		userLUID:    connection.session.UserLUID(),
 		client:      pulseClient,
@@ -281,6 +289,33 @@ func (c *pulseCommands) CreatePulseDefinition(ctx context.Context, input pulsede
 	return pulsedefinition.Create(ctx, validator, adapter, adapter, input, preview)
 }
 
+func (c *pulseCommands) UpdatePulseDefinition(ctx context.Context, input pulsedefinition.UpdateInput) (pulsedefinition.UpdateOutput, error) {
+	if err := pulsedefinition.UpdateValidateInput(input); err != nil {
+		return pulsedefinition.UpdateOutput{}, err
+	}
+	connection, err := c.connect(ctx, input.Environment, true)
+	if err != nil {
+		return pulsedefinition.UpdateOutput{}, remoteSetupError("pulse.definition.update", input.Environment, input.Site, connection.environment, err)
+	}
+	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
+	admission := &pulseUpdateAdmission{redact: auth.SessionRedactor(connection.session), admitted: make(map[string]struct{})}
+	c.updateAdmission = admission
+	if err := admission.admit(input.Environment, input.Site, input.LUID, connection.siteLUID, connection.userLUID, connection.environment.URL, c.runtime.configPath); err != nil {
+		return pulsedefinition.UpdateOutput{}, err
+	}
+	for _, option := range []*string{input.Name, input.Description, input.MeasureField} {
+		if option != nil {
+			if err := admission.admit(*option); err != nil {
+				return pulsedefinition.UpdateOutput{}, err
+			}
+		}
+	}
+	ctx = tableau.WithCredentialCheck(ctx, admission.recheck)
+	ctx = c.runtime.mutationWriteContext(ctx, pulseUpdateOperation, connection.environment, input.Preview)
+	out, err := pulsedefinition.Update(ctx, pulseDefinitionUpdateReader{client: connection.client, admission: admission}, &pulseDefinitionFieldValidator{schema: connection.schema, updateAdmission: admission}, connection.client, input)
+	return admission.finish(out, err)
+}
+
 func (c *pulseCommands) DeletePulseDefinition(ctx context.Context, input pulsedefinition.DeleteInput) (pulsedefinition.DeleteOutput, error) {
 	if err := pulsedefinition.DeleteValidateInput(input); err != nil {
 		return pulsedefinition.DeleteOutput{}, err
@@ -489,6 +524,42 @@ func (a *pulseDefinitionGetAdapter) GetDefinition(ctx context.Context, luid stri
 	return definitionGetItem(item)
 }
 
+// A measure update can round-trip provider settings that inspect only displays.
+type pulseDefinitionUpdateReader struct {
+	client    *tableaupulse.Client
+	admission *pulseUpdateAdmission
+}
+
+func (r pulseDefinitionUpdateReader) GetDefinition(ctx context.Context, id string) (pulsedefinition.Definition, error) {
+	saved, err := r.client.GetDefinition(ctx, id)
+	if err != nil {
+		return pulsedefinition.Definition{}, err
+	}
+	// Go merges repeated objects when decoding into a struct and replaces them
+	// when decoding into a map. An update requires one unambiguous definition.
+	source := bytes.NewReader(saved.Configuration)
+	keys := json.NewDecoder(source)
+	keys.UseNumber()
+	if err := jsoncheck.UniqueKeys(keys, 0); err != nil {
+		// The parser error may quote provider data, including a protected key.
+		return pulsedefinition.Definition{}, errors.New("Pulse update requires valid definition JSON with unique object keys")
+	}
+	source.Reset(saved.Configuration)
+	result := definitionObservation(saved)
+	decoder := json.NewDecoder(source)
+	decoder.UseNumber()
+	if err := decoder.Decode(&result.Configuration); err != nil {
+		return pulsedefinition.Definition{}, fmt.Errorf("decode saved Pulse definition for update: %w", err)
+	}
+	if err := r.admission.configuration(result.Configuration); err != nil {
+		return pulsedefinition.Definition{}, err
+	}
+	if err := r.admission.admit(result.RequestID); err != nil {
+		return pulsedefinition.Definition{}, err
+	}
+	return result, nil
+}
+
 type pulseDefinitionPullReader struct{ client *tableaupulse.Client }
 
 func pulsePullDefinitionMetadata(item tableaupulse.Definition) pulsedefinition.PullDefinition {
@@ -652,7 +723,8 @@ func (a *pulseDefinitionMutationAdapter) CreateDefinition(ctx context.Context, r
 }
 
 type pulseDefinitionFieldValidator struct {
-	schema *resourcedatasource.SchemaAdapter
+	updateAdmission *pulseUpdateAdmission
+	schema          *resourcedatasource.SchemaAdapter
 }
 
 func (v *pulseDefinitionFieldValidator) ResolveDefinitionFields(ctx context.Context, references pulsedefinition.CreateFieldReferences) (pulsedefinition.CreateFieldReferences, error) {
@@ -668,6 +740,14 @@ func (v *pulseDefinitionFieldValidator) ResolveDefinitionFields(ctx context.Cont
 	resolved, err := fieldcatalog.ResolveFields(schema.Fields, selectors)
 	if err != nil {
 		return references, err
+	}
+	if a := v.updateAdmission; a != nil {
+		// Only resolved fields are used in the request or suitability diagnostics.
+		for _, field := range resolved {
+			if err := a.admit(field.ID, field.Role, field.DataType, field.ExclusionReason); err != nil {
+				return references, err
+			}
+		}
 	}
 	if err := validatePulseMeasure(resolved[0], references.Aggregation); err != nil {
 		return references, fmt.Errorf("measure field: %w", err)

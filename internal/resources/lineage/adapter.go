@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -21,13 +22,14 @@ const (
 	MaxWarnings = 20
 )
 
-// Client is the narrow docs-only Metadata lineage seam.
+// Client reads a bounded lineage graph from Tableau Metadata.
 type Client interface {
 	CaptureLineage(context.Context, tableaumetadata.CaptureRequest) (tableaumetadata.Capture, error)
 }
 
 // Request selects one exact authoritative REST root.
 type Request struct {
+	Selection *value.LineageSelection
 	Kind      string
 	RESTLUID  string
 	Direction string
@@ -43,18 +45,21 @@ type Edge = value.LineageEdge
 
 // Graph is one deterministic bounded lineage result.
 type Graph struct {
-	RootRESTLUID      string
-	RootMetadataID    string
-	Direction         string
-	Depth             int
-	Fields            bool
-	Complete          bool
-	Failure           *value.LineageFailure
-	Nodes             []Node
-	Edges             []Edge
-	Warnings          []string
-	RequestIDs        []string
-	RequestIDsOmitted int
+	RootFieldsComplete bool
+	MatchIDs           []string
+	Coverage           []value.LineageTypeCoverage
+	RootRESTLUID       string
+	RootMetadataID     string
+	Direction          string
+	Depth              int
+	Fields             bool
+	Complete           bool
+	Failure            *value.LineageFailure
+	Nodes              []Node
+	Edges              []Edge
+	Warnings           []string
+	RequestIDs         []string
+	RequestIDsOmitted  int
 }
 
 // Adapter isolates Metadata API normalization from actions.
@@ -69,7 +74,7 @@ func (a *Adapter) Capture(ctx context.Context, input Request) (Graph, error) {
 		return Graph{}, errors.New("lineage resource adapter is not configured")
 	}
 	request, err := tableaumetadata.ValidateLineageRequest(tableaumetadata.CaptureRequest{
-		Kind: tableaumetadata.ResourceKind(strings.TrimSpace(input.Kind)), RESTLUID: input.RESTLUID,
+		Selection: input.Selection, Kind: tableaumetadata.ResourceKind(strings.TrimSpace(input.Kind)), RESTLUID: input.RESTLUID,
 		Direction: tableaumetadata.Direction(strings.TrimSpace(input.Direction)), Depth: input.Depth, Fields: input.Fields,
 	})
 	if err != nil {
@@ -103,7 +108,9 @@ func normalize(request tableaumetadata.CaptureRequest, capture tableaumetadata.C
 
 	byMetadataID := make(map[string]Node, len(capture.Nodes))
 	for _, raw := range capture.Nodes {
-		node := Node{MetadataID: strings.TrimSpace(raw.MetadataID), Kind: strings.TrimSpace(raw.Kind), RESTLUID: strings.TrimSpace(raw.RESTLUID), Name: strings.TrimSpace(raw.Name)}
+		node := raw
+		node.MetadataID, node.Kind = strings.TrimSpace(raw.MetadataID), strings.TrimSpace(raw.Kind)
+		node.RESTLUID, node.Name = strings.TrimSpace(raw.RESTLUID), strings.TrimSpace(raw.Name)
 		if node.MetadataID == "" || node.Kind == "" {
 			return Graph{}, errors.New("lineage node omitted its Metadata ID or kind")
 		}
@@ -144,7 +151,9 @@ func normalize(request tableaumetadata.CaptureRequest, capture tableaumetadata.C
 
 	byEdge := make(map[string]Edge, len(capture.Edges))
 	for _, raw := range capture.Edges {
-		edge := Edge{FromMetadataID: strings.TrimSpace(raw.FromMetadataID), ToMetadataID: strings.TrimSpace(raw.ToMetadataID), Relationship: strings.TrimSpace(raw.Relationship)}
+		edge := raw
+		edge.FromMetadataID, edge.ToMetadataID = strings.TrimSpace(raw.FromMetadataID), strings.TrimSpace(raw.ToMetadataID)
+		edge.Relationship = strings.TrimSpace(raw.Relationship)
 		if edge.FromMetadataID == "" || edge.ToMetadataID == "" || edge.Relationship == "" {
 			return Graph{}, errors.New("lineage edge omitted an endpoint or relationship")
 		}
@@ -162,6 +171,12 @@ func normalize(request tableaumetadata.CaptureRequest, capture tableaumetadata.C
 	}
 	sort.Slice(edges, func(i, j int) bool { return edgeKey(edges[i]) < edgeKey(edges[j]) })
 
+	matches := capture.MatchIDs
+	for _, id := range matches {
+		if _, ok := byMetadataID[id]; !ok || id == rootMetadataID {
+			return Graph{}, errors.New("lineage match is missing its related node")
+		}
+	}
 	complete := capture.Complete
 	generatedWarnings := make([]string, 0, 2)
 	if len(nodes) > MaxNodes {
@@ -169,6 +184,10 @@ func normalize(request tableaumetadata.CaptureRequest, capture tableaumetadata.C
 			delete(byMetadataID, omitted.MetadataID)
 		}
 		nodes = nodes[:MaxNodes]
+		matches = slices.DeleteFunc(slices.Clone(matches), func(id string) bool {
+			_, retained := byMetadataID[id]
+			return !retained
+		})
 		complete = false
 		generatedWarnings = append(generatedWarnings, "Lineage nodes exceeded the 500-node artifact limit; the stored graph is incomplete.")
 		filteredEdges := edges[:0]
@@ -187,8 +206,25 @@ func normalize(request tableaumetadata.CaptureRequest, capture tableaumetadata.C
 		generatedWarnings = append(generatedWarnings, "Lineage edges exceeded the 1000-edge artifact limit; the stored graph is incomplete.")
 	}
 
+	coverage := capture.Coverage
+	if len(generatedWarnings) > 0 && len(coverage) > 0 {
+		// Provider counts describe visible observations. The artifact may contain
+		// fewer of them if a client supplies a larger graph than it can store.
+		coverage = slices.Clone(coverage)
+		for i := range coverage {
+			if coverage[i].Status != "unavailable" {
+				coverage[i].Status = "incomplete"
+			}
+		}
+	}
 	warnings := normalizeStrings(append(generatedWarnings, capture.Warnings...), MaxWarnings)
-	return Graph{RootRESTLUID: request.RESTLUID, RootMetadataID: rootMetadataID, Direction: string(request.Direction), Depth: request.Depth, Fields: request.Fields, Complete: complete, Nodes: nodes, Edges: edges, Warnings: warnings, RequestIDs: capture.RequestIDs, RequestIDsOmitted: capture.RequestIDsOmitted}, nil
+	return Graph{
+		RootRESTLUID: request.RESTLUID, RootMetadataID: rootMetadataID,
+		Direction: string(request.Direction), Depth: request.Depth, Fields: request.Fields,
+		Complete: complete, RootFieldsComplete: capture.RootFieldsComplete && len(generatedWarnings) == 0,
+		Nodes: nodes, Edges: edges, MatchIDs: matches, Coverage: coverage,
+		Warnings: warnings, RequestIDs: capture.RequestIDs, RequestIDsOmitted: capture.RequestIDsOmitted,
+	}, nil
 }
 
 func nodeKey(node Node) string {
@@ -196,7 +232,7 @@ func nodeKey(node Node) string {
 }
 
 func edgeKey(edge Edge) string {
-	return edge.FromMetadataID + "\x00" + edge.ToMetadataID + "\x00" + edge.Relationship
+	return edge.FromMetadataID + "\x00" + edge.ToMetadataID + "\x00" + edge.Relationship + "\x00" + edge.ProviderRelation
 }
 
 func normalizeStrings(values []string, limit int) []string {

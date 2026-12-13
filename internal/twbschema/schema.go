@@ -27,9 +27,11 @@ var schemaFiles embed.FS
 // the element chain from the outermost named sheet or datasource, for
 // example `worksheet "Sheet 1" > table > cols`.
 type Issue struct {
-	Line    int
-	Path    string
-	Message string
+	// location identifies the XML element independently of its shortened display path.
+	location elementLocation
+	Line     int
+	Path     string
+	Message  string
 }
 
 // Result is what Validate found: the first issues it found, up to

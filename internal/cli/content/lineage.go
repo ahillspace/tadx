@@ -23,11 +23,18 @@ func NewLineage(puller LineagePuller, renderer Renderer) *cobra.Command {
 	command := &cobra.Command{Use: "lineage", Short: "Capture bounded Tableau lineage"}
 	var input lineagepull.Input
 	var luid, name, projectPath string
-	pull := &cobra.Command{Use: "pull", Short: "Pull bounded lineage without a native artifact.", Annotations: map[string]string{"tadx.capability": "lineage.pull"}, Args: func(command *cobra.Command, args []string) error {
+	var listTypes bool
+	pull := &cobra.Command{Use: "pull", Short: "Save related Tableau items and their links.", Annotations: map[string]string{"tadx.capability": "lineage.pull"}, Args: func(command *cobra.Command, args []string) error {
 		if err := noContentArgs("lineage.pull")(command, args); err != nil {
 			return err
 		}
-		if input.Kind != "workbook" && input.Kind != "datasource" && input.Kind != "published_datasource" && input.Kind != "flow" {
+		if listTypes {
+			if luid != "" || name != "" || projectPath != "" || input.Kind != "" || len(input.Types)+len(input.ExcludeTypes) > 0 || input.Fields || input.Preview || input.Overwrite || command.Flags().Changed("depth") || command.Flags().Changed("direction") || batchinput.Active(command.Context()) {
+				return clierr.Usage("lineage.pull", errors.New("--list-types is a standalone local lookup"))
+			}
+			return nil
+		}
+		if (input.Kind != "" || luid == "") && input.Kind != "workbook" && input.Kind != "datasource" && input.Kind != "published_datasource" && input.Kind != "flow" {
 			return clierr.Usage("lineage.pull", errors.New("--kind must be workbook, datasource, or flow"))
 		}
 		if input.Depth == 0 {
@@ -58,23 +65,22 @@ func NewLineage(puller LineagePuller, renderer Renderer) *cobra.Command {
 		}
 		return nil
 	}, RunE: func(command *cobra.Command, _ []string) error {
+		if listTypes {
+			return renderer.Render(lineagepull.TypeList())
+		}
 		result, err := puller.PullLineage(command.Context(), input)
 		if err != nil {
 			return clierr.WithOutput(result, err)
 		}
 		return renderer.Render(result)
 	}}
-	pull.Long = `Capture bounded content and physical-data lineage for a workbook, datasource, or flow.
-Includes upstream databases and tables; datasource and flow roots also include their
-downstream databases and tables where Tableau reports them.
-Physical nodes use Metadata API IDs, not REST LUIDs.
-The graph is saved as lineage.json; --full shows bounded nodes and edges.
-Direction, depth, permissions, and graph limits constrain coverage; inspect complete and warnings.
-Use --fields with workbook or datasource roots to include bounded field relationships.
-The graph includes only relationships reported by Tableau.`
+	pull.Long = "Save a graph of the relationships Tableau reports. An exact ID identifies the starting workbook, published datasource, or flow. For an exact name, supply --kind and --project. Use --full to inspect the saved relationships."
 	pull.Flags().StringVar(&input.Environment, "environment", "", "exact environment alias; defaults to the configured read environment")
 	pull.Flags().StringVar(&input.Workspace, "workspace", "", "logical workspace name; uses deterministic defaults when omitted")
-	pull.Flags().StringVar(&input.Kind, "kind", "", "lineage root kind: workbook, datasource, or flow")
+	pull.Flags().StringArrayVar(&input.Types, "type", nil, "include a type or group; repeat to combine (default all)")
+	pull.Flags().StringArrayVar(&input.ExcludeTypes, "exclude-type", nil, "exclude a type or group; repeat as needed")
+	pull.Flags().BoolVar(&listTypes, "list-types", false, "list accepted names and group members locally")
+	pull.Flags().StringVar(&input.Kind, "kind", "", "starting item kind (required with --name)")
 	pull.Flags().StringVar(&luid, "id", "", "authoritative REST LUID")
 	pull.Flags().StringVar(&name, "name", "", "exact resource name")
 	pull.Flags().StringVar(&projectPath, "project", "", "exact slash-delimited project path")

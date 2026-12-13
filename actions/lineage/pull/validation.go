@@ -3,6 +3,8 @@ package pull
 import (
 	"fmt"
 	"strings"
+
+	"github.com/ahillspace/tadx/internal/value"
 )
 
 // NormalizeInput checks local lineage selectors and bounds before setup.
@@ -12,7 +14,7 @@ func NormalizeInput(input Input) (Input, error) {
 		input.Kind = "published_datasource"
 	}
 	input.Direction = strings.TrimSpace(input.Direction)
-	if input.Kind != "workbook" && input.Kind != "published_datasource" && input.Kind != "flow" {
+	if (input.Kind != "" || input.Selector.LUID == "") && input.Kind != "workbook" && input.Kind != "published_datasource" && input.Kind != "flow" {
 		return Input{}, usageCause("kind", "unsupported lineage root kind", fmt.Errorf("unsupported lineage root kind %q", input.Kind))
 	}
 	if input.Fields && input.Kind == "flow" {
@@ -33,5 +35,17 @@ func NormalizeInput(input Input) (Input, error) {
 	if input.Depth < 1 || input.Depth > 3 {
 		return Input{}, usage("depth", "lineage depth must be between 1 and 3")
 	}
+	selection, err := value.SelectLineageTypes(input.Types, input.ExcludeTypes, input.Fields)
+	if err != nil {
+		return Input{}, usageCause("type", "invalid lineage type selection", err)
+	}
+	input.Selection = &selection
 	return input, nil
+}
+
+// TypeList exposes the same local vocabulary used to validate pulls.
+func TypeList() TypeListResult { return TypeListResult{Types: value.LineageTypeList()} }
+
+type TypeListResult struct {
+	Types []value.LineageType `json:"types"`
 }

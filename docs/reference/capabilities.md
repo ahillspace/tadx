@@ -58,15 +58,33 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `content.label.inspect` | cli | ship | ready | implemented | `tadx catalog label inspect` |
 | `content.label.list` | cli | ship | ready | implemented | `tadx catalog label list` |
 | `content.label.update` | cli | ship | ready | implemented | `tadx catalog label update` |
+| `datasource.add-tag` | cli | ship | blocked | implemented-gated | None |
+| `datasource.apply-changes` | cli | ship | blocked | implemented-gated | None |
+| `datasource.checkout` | cli | ship | blocked | implemented-gated | None |
 | `datasource.delete` | cli | ship | ready | implemented | `tadx content datasource delete` |
+| `datasource.delete-column` | cli | ship | blocked | implemented-gated | None |
+| `datasource.elements` | cli | ship | blocked | implemented-gated | None |
+| `datasource.impact` | cli | ship | blocked | implemented-gated | None |
 | `datasource.inspect` | cli | ship | ready | implemented | `tadx content datasource inspect` |
 | `datasource.list` | cli | ship | ready | implemented | `tadx content datasource list` |
 | `datasource.move` | cli | ship | ready | implemented | `tadx content datasource move` |
 | `datasource.publish` | cli | ship | ready | implemented | `tadx content datasource publish` |
 | `datasource.pull` | cli | ship | ready | implemented | `tadx content datasource pull` |
+| `datasource.remove-field-description` | cli | ship | blocked | implemented-gated | None |
+| `datasource.remove-table-description` | cli | ship | blocked | implemented-gated | None |
+| `datasource.remove-tag` | cli | ship | blocked | implemented-gated | None |
+| `datasource.save.as-new` | cli | ship | blocked | implemented-gated | None |
+| `datasource.save.overwrite` | cli | ship | blocked | planned | None |
 | `datasource.schema` | cli | ship | ready | implemented | `tadx content datasource schema` |
+| `datasource.set-column-caption` | cli | ship | blocked | implemented-gated | None |
+| `datasource.set-column-role` | cli | ship | blocked | implemented-gated | None |
+| `datasource.set-column-type` | cli | ship | blocked | implemented-gated | None |
+| `datasource.set-field-description` | cli | ship | blocked | implemented-gated | None |
+| `datasource.set-table-description` | cli | ship | blocked | implemented-gated | None |
 | `datasource.structure` | cli | ship | ready | implemented | `tadx content datasource structure` |
 | `datasource.update` | cli | ship | ready | implemented | `tadx content datasource update` |
+| `datasource.validate-changes` | cli | ship | ready | implemented | `tadx content datasource validate-changes` |
+| `datasource.work-copy` | cli | ship | blocked | implemented-gated | None |
 | `doctor.run` | cli | ship | ready | implemented | `tadx doctor` |
 | `env.profile.add` | cli | ship | ready | implemented | `tadx env add` |
 | `env.profile.get` | cli | ship | ready | implemented | `tadx env get` |
@@ -104,6 +122,7 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `pulse.definition.list` | cli | ship | ready | implemented | `tadx pulse definition list` |
 | `pulse.definition.publish` | cli | ship | ready | implemented | `tadx pulse definition publish` |
 | `pulse.definition.pull` | cli | ship | ready | implemented | `tadx pulse definition pull` |
+| `pulse.definition.update` | cli | ship | ready | implemented | `tadx pulse definition update` |
 | `pulse.metric.delete` | cli | ship | ready | implemented | `tadx pulse metric delete` |
 | `pulse.metric.follow` | cli | ship | ready | implemented | `tadx pulse metric follow` |
 | `pulse.metric.followers` | cli | ship | ready | implemented | `tadx pulse metric followers` |
@@ -125,6 +144,7 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `workbook.schema` | cli | ship | ready | implemented | `tadx content workbook schema` |
 | `workbook.structure` | cli | ship | ready | implemented | `tadx content workbook structure` |
 | `workbook.update` | cli | ship | ready | implemented | `tadx content workbook update` |
+| `workbook.validate` | cli | ship | ready | implemented | `tadx content workbook validate` |
 | `workspace.artifact.delete` | cli | ship | ready | implemented | `tadx workspace artifact delete` |
 | `workspace.clean` | cli | ship | ready | implemented | `tadx workspace clean` |
 | `workspace.clone` | cli | ship | ready | implemented | `tadx workspace clone` |
@@ -1480,6 +1500,87 @@ Update supported content label attachments on exact database, table, column, dat
 - Blocker ID: None
 - Command binding: `tadx catalog label update`
 
+### `datasource.add-tag`
+
+Add one published datasource tag and read back membership.
+
+- Surface: tadx content datasource add-tag
+- Operation type: change
+- Owner: cli
+- Selectors: Published datasource LUID and exact tag label
+- Products and availability: Tableau datasource REST tagging API 1.0+ with an authenticated TADX connection; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Add Tags to Data Source
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized tag addition and removal on an exact published datasource, including empty membership and independently observed readback.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.apply-changes`
+
+Preview or apply compatible edit groups and verify each requested value.
+
+- Surface: tadx content datasource apply-changes
+- Operation type: change
+- Owner: cli
+- Selectors: One bound changes file with up to 50 typed edits
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Add, Update and Delete Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.checkout`
+
+Allocate a work copy and preserve checkout provenance.
+
+- Surface: tadx content datasource checkout
+- Operation type: change
+- Owner: cli
+- Selectors: Exact source LUID or name and project; optional new audit and template paths
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: Yes
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: Private scoped recovery receipts or explicitly requested workspace exports according to operation
+- Upstream operation: Create Work Copy
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Blocker ID: provider-qualification
+- Command binding: None
+
 ### `datasource.delete`
 
 Delete one exact remote datasource, or preview the operation.
@@ -1506,6 +1607,87 @@ Delete one exact remote datasource, or preview the operation.
 - Validation or blocker: Contract-verified exact DELETE with authoritative LUID revalidation
 - Blocker ID: None
 - Command binding: `tadx content datasource delete`
+
+### `datasource.delete-column`
+
+Delete one named column in a typed changes file.
+
+- Surface: tadx content datasource apply-changes (YAML op delete-column)
+- Operation type: change
+- Owner: cli
+- Selectors: Bound YAML target and exact field
+- Products and availability: Blocked for execution; column deletion was rejected on the tested Tableau Cloud site
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Delete Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Column deletion is blocked. The tested Tableau Cloud site returned HTTP 400: Delete is unimplemented for Column Elements.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.elements`
+
+Inspect published TDS columns and descriptions.
+
+- Surface: tadx content datasource elements
+- Operation type: inspect
+- Owner: cli
+- Selectors: Exact published LUID; exact fields and tables or a collection with --limit or --all
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact identities, operation qualification and independent scope checks
+- Artifact effect: None
+- Upstream operation: Read Data Source Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires authorized exact and collection reads on an eligible REST 3.30 datasource, including named absence and incomplete records.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.impact`
+
+Compare a work copy with its current original and identify Catalog evidence of changed field use.
+
+- Surface: tadx content datasource impact
+- Operation type: inspect
+- Owner: cli
+- Selectors: Exact work-copy LUID with a scoped checkout receipt
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact identities, operation qualification and independent scope checks
+- Artifact effect: None
+- Upstream operation: Read Data Source Elements, Read Work Copy Elements and Tableau Metadata API
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires paired source and copy reads, a verified unique TDS-to-Catalog field match and downstream sheet, calculation, dashboard and workbook evidence on an authorized site.
+- Blocker ID: provider-qualification
+- Command binding: None
 
 ### `datasource.inspect`
 
@@ -1642,6 +1824,141 @@ Download one datasource, or up to 100 repeated authoritative datasource LUIDs in
 - Blocker ID: None
 - Command binding: `tadx content datasource pull`
 
+### `datasource.remove-field-description`
+
+Clear a field description on the work copy and verify it is empty.
+
+- Surface: tadx content datasource remove-field-description
+- Operation type: change
+- Owner: cli
+- Selectors: Exact copy and field
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Delete Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.remove-table-description`
+
+Clear a table description on the work copy and verify it is empty.
+
+- Surface: tadx content datasource remove-table-description
+- Operation type: change
+- Owner: cli
+- Selectors: Exact copy and table
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Delete Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.remove-tag`
+
+Remove one published datasource tag and read back membership.
+
+- Surface: tadx content datasource remove-tag
+- Operation type: change
+- Owner: cli
+- Selectors: Published datasource LUID and exact tag label
+- Products and availability: Tableau datasource REST tagging API 1.0+ with an authenticated TADX connection; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Delete Tag from Data Source
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized tag addition and removal on an exact published datasource, including empty membership and independently observed readback.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.save.as-new`
+
+Save the work copy to a new datasource and verify identity, placement and selected properties.
+
+- Surface: tadx content datasource save as-new
+- Operation type: change
+- Owner: cli
+- Selectors: Exact copy or changes file; new datasource name and optional description
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: Yes
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: Private scoped recovery receipts or explicitly requested workspace exports according to operation
+- Upstream operation: Publish Work Copy
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires verified destination placement and create-only protection when another publisher claims the name during submission.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.save.overwrite`
+
+Save the work copy over its verified original.
+
+- Surface: tadx content datasource save overwrite
+- Operation type: change
+- Owner: cli
+- Selectors: Exact copy or changes file and verified source revision
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: docs-only
+- Verification readiness: blocked
+- Implementation state: planned
+- Local write: Yes
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: Private scoped recovery receipts or explicitly requested workspace exports according to operation
+- Upstream operation: Unverified overwrite contract
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires a documented work-copy overwrite route, original identity, and a revision check covering the entire published definition.
+- Blocker ID: provider-qualification
+- Command binding: None
+
 ### `datasource.schema`
 
 Inspect one datasource's logical tables and search a bounded field projection.
@@ -1668,6 +1985,141 @@ Inspect one datasource's logical tables and search a bounded field projection.
 - Validation or blocker: VDS-first fields; exact identity enrichment preserving direct/inherited descriptions and upstream column tags; no caption joins; explicit coverage and local-only cached metadata
 - Blocker ID: None
 - Command binding: `tadx content datasource schema`
+
+### `datasource.set-column-caption`
+
+Set one work-copy column caption and verify its exact value.
+
+- Surface: tadx content datasource set-column-caption
+- Operation type: change
+- Owner: cli
+- Selectors: Exact work-copy LUID and field; caption, or a bound changes file
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Update Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.set-column-role`
+
+Set one work-copy column role and verify its exact value.
+
+- Surface: tadx content datasource set-column-role
+- Operation type: change
+- Owner: cli
+- Selectors: Exact work-copy LUID and field; Tableau FieldRole, or a bound changes file
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Update Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.set-column-type`
+
+Set one work-copy column type and verify its exact value.
+
+- Surface: tadx content datasource set-column-type
+- Operation type: change
+- Owner: cli
+- Selectors: Exact work-copy LUID and field; Tableau FieldType, or a bound changes file
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Update Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.set-field-description`
+
+Set a field description on the work copy and verify its exact value.
+
+- Surface: tadx content datasource set-field-description
+- Operation type: change
+- Owner: cli
+- Selectors: Exact copy and field; nonempty description
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Add or Update Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Blocker ID: provider-qualification
+- Command binding: None
+
+### `datasource.set-table-description`
+
+Set a table description on the work copy and verify its exact value.
+
+- Surface: tadx content datasource set-table-description
+- Operation type: change
+- Owner: cli
+- Selectors: Exact copy and table; nonempty description
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact target, managed policy, saved site consent, fresh preflight and readback; independent provider activation gate
+- Artifact effect: None
+- Upstream operation: Add or Update Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires an authorized disposable source, exact-name reads, permission and entitlement observations, mutation acknowledgement and independent readback on a supported Tableau installation.
+- Blocker ID: provider-qualification
+- Command binding: None
 
 ### `datasource.structure`
 
@@ -1722,6 +2174,60 @@ Rename one exact published datasource or replace its owner, or preview the opera
 - Validation or blocker: Contract-verified bounded rename and owner replacement with preview, no-op, drift, and uncertain outcome
 - Blocker ID: None
 - Command binding: `tadx content datasource update`
+
+### `datasource.validate-changes`
+
+Validate one local changes file and list its ordered edit kinds.
+
+- Surface: tadx content datasource validate-changes
+- Operation type: inspect
+- Owner: cli
+- Selectors: Workspace and relative --from-changes path
+- Products and availability: Local
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: No
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Strict typed YAML validation of a bounded local workspace file
+- Artifact effect: None
+- Upstream operation: None
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Validates edit and target syntax and reports blocked column deletion. Remote eligibility requires live preflight.
+- Blocker ID: None
+- Command binding: `tadx content datasource validate-changes`
+
+### `datasource.work-copy`
+
+Read and export an exact work copy, compare an intent file, or recover an attempt.
+
+- Surface: tadx content datasource work-copy
+- Operation type: inspect
+- Owner: cli
+- Selectors: Exact copy with named or bounded collection display, changes file, or authenticated attempt selection
+- Products and availability: REST 3.30+, Tableau+ Cloud or Server Data Management; provider qualification pending
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: blocked
+- Implementation state: implemented-gated
+- Local write: Yes
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Exact identities, operation qualification and independent scope checks
+- Artifact effect: Private scoped recovery receipts or explicitly requested workspace exports according to operation
+- Upstream operation: Read Work Copy Elements
+- Evidence: docs/evidence/tds-edit-contract.md
+- Validation or blocker: Requires authorized exact and collection reads on an eligible REST 3.30 datasource, including named absence and incomplete records.
+- Blocker ID: provider-qualification
+- Command binding: None
 
 ### `doctor.run`
 
@@ -2211,12 +2717,12 @@ Display one globally saved full result and timestamp without re-execution.
 
 ### `lineage.pull`
 
-Capture bounded content and physical lineage, including embedded datasource structure; optional --fields adds field dependencies for workbook or datasource roots.
+Save Tableau relationships for a workbook, published datasource, or flow. Filter the results by type and see which relationships Tableau could check.
 
 - Surface: tadx catalog lineage pull
 - Operation type: deliver
 - Owner: cli
-- Selectors: Resource kind plus REST LUID or exact name/project path; logical workspace; bounded direction and depth
+- Selectors: REST LUID, or kind with exact name and project path. Select result types, direction, depth, and workspace. Use --list-types offline.
 - Products and availability: Cloud / Server with Metadata API
 - Product disposition: ship
 - Evidence level: contract-verified
@@ -2228,7 +2734,7 @@ Capture bounded content and physical lineage, including embedded datasource stru
 - Supports `--preview`: Yes
 - Supports `--batch-file`: Yes
 - Raw capable: No
-- Safety and guard: Content REST and Metadata identities remain distinct; physical assets use Metadata IDs only; incomplete results are explicit; no dependency acquisition
+- Safety and guard: REST and Metadata identities stay separate. Type coverage records gaps. Filtered pulls have their own artifact location.
 - Artifact effect: Create metadata-only lineage artifact
 - Upstream operation: Focused Metadata GraphQL reads plus authoritative REST identity resolution
 - Evidence: Official Metadata guide and schema captures plus hermetic contract tests in docs/evidence/lineage-metadata-contract.md
@@ -2721,6 +3227,33 @@ Materialize one portable definition with complete metric variants, datasource re
 - Validation or blocker: Live-verified exact read; HTTP fixture verified complete portable bundle and recoverable artifact write
 - Blocker ID: None
 - Command binding: `tadx pulse definition pull`
+
+### `pulse.definition.update`
+
+Change the name, description or measure field of an existing Pulse definition and verify its saved configuration.
+
+- Surface: tadx pulse definition update
+- Operation type: change
+- Owner: cli
+- Selectors: Exact definition LUID and explicit write environment; exact field ID or unique field name on the saved datasource
+- Products and availability: Tableau Cloud / Pulse only
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: No
+- Remote mutation: Yes
+- Administrative: No
+- Supports `--preview`: Yes
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Read before PATCH, preserve omitted settings, revalidate before writing and verify saved configuration by exact definition ID
+- Artifact effect: None
+- Upstream operation: GET and PATCH /api/-/pulse/definitions/{definition_id}; datasource field metadata for measure edits
+- Evidence: docs/evidence/pulse-update-contract.md
+- Validation or blocker: Documented REST contract and CLI HTTP fixtures; live update has not been qualified
+- Blocker ID: None
+- Command binding: `tadx pulse definition update`
 
 ### `pulse.metric.delete`
 
@@ -3288,6 +3821,33 @@ Update an exact workbook name, owner, or description, or preview the changes.
 - Validation or blocker: Explicit property update with preview, no-op, description drift and readback checks, preserving partial outcomes
 - Blocker ID: None
 - Command binding: `tadx content workbook update`
+
+### `workbook.validate`
+
+Check local workbook XML and report schema warnings introduced by an edit.
+
+- Surface: tadx content workbook validate
+- Operation type: inspect
+- Owner: cli
+- Selectors: --file edited.twb, optional --original original.twb and display limit
+- Products and availability: Local / all
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: No
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Read-only, bounded plain workbook XML. Both versions use the same Tableau schema.
+- Artifact effect: None
+- Upstream operation: Vendored Tableau workbook schemas
+- Evidence: internal/app/content_validate_e2e_test.go
+- Validation or blocker: CLI fixtures cover file-only checks, inherited warnings and new issues.
+- Blocker ID: None
+- Command binding: `tadx content workbook validate`
 
 ### `workspace.artifact.delete`
 

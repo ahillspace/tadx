@@ -22,6 +22,8 @@ type AcquisitionPlan struct {
 	Dependencies   []AcquisitionTarget `json:"dependencies,omitempty"`
 	IncludeExtract *bool               `json:"include_extract,omitempty"`
 	IncludePDS     bool                `json:"include_pds,omitempty"`
+	Types          []string            `json:"types,omitempty"`
+	ExcludeTypes   []string            `json:"exclude_types,omitempty"`
 	Direction      string              `json:"direction,omitempty"`
 	Depth          int                 `json:"depth,omitempty"`
 	MetricCount    *int                `json:"metric_count,omitempty"`

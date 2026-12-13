@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +52,10 @@ type Request struct {
 	ContentType string
 	// MaxResponseBytes bounds the buffered body. Zero uses the shared 256 MiB limit.
 	MaxResponseBytes int64
+	// StructuredFailures returns the bounded non-2xx response to the operation decoder.
+	// These endpoints can reject an individual element with HTTP 401, so only
+	// an explicit REST session rejection code permits renewing and resending.
+	StructuredFailures bool
 	// OpenResponseBody streams a nonempty download instead of buffering
 	// it, so package downloads have no size limit. It receives the response
 	// headers before any body byte and returns the destination, or an error
@@ -66,6 +71,21 @@ type Response struct {
 	Body             []byte
 	TableauRequestID string
 	redact           func(string) string
+	credential       func(string) string
+}
+
+// ContainsCredential detects an unusable identity or value before the operation
+// stores it. Replacing a secret in an exact selector would target another element.
+func (r Response) ContainsCredential(s string) bool {
+	return r.credential != nil && r.credential(s) != s
+}
+
+// Diagnostic redacts and bounds a provider diagnostic embedded in a resource envelope.
+func (r Response) Diagnostic(message string) string {
+	if r.redact != nil {
+		return r.redact(message)
+	}
+	return sanitizeDiagnostic(message)
 }
 
 // UpstreamError preserves Tableau's stable error fields.
@@ -76,6 +96,7 @@ type UpstreamError struct {
 	Summary          string
 	Detail           string
 	TableauRequestID string
+	rejectedSession  bool
 	retryAfter       time.Duration
 	retryAfterSet    bool
 }
@@ -352,12 +373,16 @@ func (t *Transport) SetStallTimeout(timeout time.Duration) {
 // attempt changed nothing. No other failure is retried.
 func (t *Transport) Do(ctx context.Context, session auth.Session, input Request) (Response, error) {
 	response, sent, err := t.send(ctx, session, input)
-	if session == nil || !sessionRejected(err) {
+	upstream, ok := errors.AsType[*UpstreamError](err)
+	if session == nil || !ok || !upstream.rejectedSession {
 		return response, err
 	}
 	if renewErr := session.Renew(ctx, sent); renewErr != nil {
 		return Response{}, fmt.Errorf("%w; signing in again failed: %w", err, renewErr)
 	}
+
+	// A response to the resend may refer to the token used on the first attempt.
+	input.Secrets = append(slices.Clone(input.Secrets), sent.Values(auth.TableauAuthHeader)...)
 	response, _, err = t.send(ctx, session, input)
 	return response, err
 }
@@ -365,9 +390,25 @@ func (t *Transport) Do(ctx context.Context, session auth.Session, input Request)
 // sessionRejected reports Tableau refusing a request's session token: HTTP
 // 401 with REST code 401002, or with no code from the Metadata, search, and
 // Pulse APIs, which return none. Other 401 codes are sign-in failures.
-func sessionRejected(err error) bool {
-	upstream, ok := errors.AsType[*UpstreamError](err)
-	return ok && upstream.StatusCode == http.StatusUnauthorized && (upstream.Code == "" || upstream.Code == "401002")
+func sessionRejected(status int, code string, requireCode bool) bool {
+	code = strings.TrimSpace(code)
+	return status == http.StatusUnauthorized && (code == "401002" || (!requireCode && code == ""))
+}
+
+type credentialCheckKey struct{}
+
+// WithCredentialCheck revalidates operation data at each authenticated dispatch,
+// including a resend after session renewal and a fallback read.
+func WithCredentialCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, credentialCheckKey{}, check)
+}
+
+type submissionCheckKey struct{}
+
+// WithSubmissionCheck rechecks mutable authorization at each consequential
+// request in an ordered workflow, including a resend after session rejection.
+func WithSubmissionCheck(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, submissionCheckKey{}, check)
 }
 
 // send performs one HTTP request and returns the request headers it sent.
@@ -452,23 +493,40 @@ func (t *Transport) send(ctx context.Context, session auth.Session, input Reques
 	if session != nil {
 		session.Authorize(request)
 	}
-	effectiveSecrets := append([]string(nil), input.Secrets...)
-	effectiveSecrets = append(effectiveSecrets, request.Header.Values(auth.TableauAuthHeader)...)
-	response, err := t.client.Do(request)
+	protect := auth.RequestRedactor(session, request.Header, input.Secrets...)
+	diagnostic := func(s string) string { return sanitizeDiagnostic(protect(s)) }
+	client := t.client
+	if input.StructuredFailures && !retrySafe(input.Method, input.Operation) {
+		// A redirect cannot authorize sending the mutation to a new target.
+		once := *client
+		once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &once
+	}
+	if check, ok := ctx.Value(credentialCheckKey{}).(func() error); ok && session != nil {
+		if err := check(); err != nil {
+			return Response{}, nil, err
+		}
+	}
+	if check, ok := ctx.Value(submissionCheckKey{}).(func(context.Context) error); ok && !retrySafe(input.Method, input.Operation) {
+		if err := check(ctx); err != nil {
+			return Response{}, nil, err
+		}
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		if stall := watchdog.expired(); stall != nil {
 			err = stall
 		}
 		retryable, correctiveAction := requestAdvice(ctx, input.Method, input.Operation, err)
-		return Response{}, request.Header, &requestError{operation: input.Operation, cause: redact(err, effectiveSecrets), retryable: retryable, correctiveAction: correctiveAction}
+		return Response{}, request.Header, &requestError{operation: input.Operation, cause: redact(err, diagnostic), retryable: retryable, correctiveAction: correctiveAction}
 	}
 	defer response.Body.Close()
 	watchdog.enter(stallReadingResponse)
-	requestID := sanitizeDiagnostic(tableauRequestID(response.Header), effectiveSecrets)
-	redactionSecrets := append([]string(nil), effectiveSecrets...)
+	requestID := diagnostic(tableauRequestID(response.Header))
+
 	result := Response{
 		StatusCode: response.StatusCode, Header: response.Header.Clone(), TableauRequestID: requestID,
-		redact: func(value string) string { return sanitizeDiagnostic(value, redactionSecrets) },
+		redact: diagnostic, credential: protect,
 	}
 	success := response.StatusCode >= 200 && response.StatusCode < 300
 	var retryAfter time.Duration
@@ -481,7 +539,7 @@ func (t *Transport) send(ctx context.Context, session auth.Session, input Reques
 		return &responseReadError{
 			operation: input.Operation, requestID: requestID, statusCode: response.StatusCode,
 			retryAfter: retryAfter, retryAfterSet: retryAfterSet,
-			cause: redact(err, effectiveSecrets), retryable: retryable, correctiveAction: correctiveAction,
+			cause: redact(err, diagnostic), retryable: retryable, correctiveAction: correctiveAction,
 		}
 	}
 	if success && input.OpenResponseBody != nil {
@@ -521,11 +579,17 @@ func (t *Transport) send(ctx context.Context, session auth.Session, input Reques
 		result.Body = body
 		return result, request.Header, nil
 	}
-	code, summary, detail := parseError(body, effectiveSecrets)
-	return Response{}, request.Header, &UpstreamError{
-		Operation: input.Operation, StatusCode: response.StatusCode, Code: code,
-		Summary: summary, Detail: detail, TableauRequestID: requestID,
-		retryAfter: retryAfter, retryAfterSet: retryAfterSet,
+	code, summary, detail := parseError(body)
+	failureResponse := Response{}
+	if input.StructuredFailures {
+		result.Body = body
+		failureResponse = result
+	}
+	return failureResponse, request.Header, &UpstreamError{
+		Operation: input.Operation, StatusCode: response.StatusCode, Code: diagnostic(code),
+		Summary: diagnostic(summary), Detail: diagnostic(detail), TableauRequestID: requestID,
+		rejectedSession: sessionRejected(response.StatusCode, code, input.StructuredFailures),
+		retryAfter:      retryAfter, retryAfterSet: retryAfterSet,
 	}
 }
 
@@ -790,7 +854,7 @@ func tableauRequestID(header http.Header) string {
 	return ""
 }
 
-func parseError(body []byte, secrets []string) (string, string, string) {
+func parseError(body []byte) (string, string, string) {
 	var jsonEnvelope struct {
 		Error struct {
 			Code    string `json:"code"`
@@ -799,7 +863,7 @@ func parseError(body []byte, secrets []string) (string, string, string) {
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &jsonEnvelope) == nil && (jsonEnvelope.Error.Code != "" || jsonEnvelope.Error.Summary != "") {
-		return sanitizeDiagnostic(jsonEnvelope.Error.Code, secrets), sanitizeDiagnostic(jsonEnvelope.Error.Summary, secrets), sanitizeDiagnostic(jsonEnvelope.Error.Detail, secrets)
+		return jsonEnvelope.Error.Code, jsonEnvelope.Error.Summary, jsonEnvelope.Error.Detail
 	}
 	var xmlEnvelope struct {
 		Error struct {
@@ -809,13 +873,13 @@ func parseError(body []byte, secrets []string) (string, string, string) {
 		} `xml:"error"`
 	}
 	if xml.Unmarshal(body, &xmlEnvelope) == nil && (xmlEnvelope.Error.Code != "" || xmlEnvelope.Error.Summary != "") {
-		return sanitizeDiagnostic(xmlEnvelope.Error.Code, secrets), sanitizeDiagnostic(xmlEnvelope.Error.Summary, secrets), sanitizeDiagnostic(xmlEnvelope.Error.Detail, secrets)
+		return xmlEnvelope.Error.Code, xmlEnvelope.Error.Summary, xmlEnvelope.Error.Detail
 	}
-	return "", "Upstream request failed", sanitizeDiagnostic(string(body), secrets)
+	return "", "Upstream request failed", string(body)
 }
 
-func sanitizeDiagnostic(value string, secrets []string) string {
-	value = strings.TrimSpace(auth.Redact(strings.ToValidUTF8(value, "\uFFFD"), secrets...))
+func sanitizeDiagnostic(value string) string {
+	value = strings.TrimSpace(strings.ToValidUTF8(value, "\uFFFD"))
 	if len(value) <= maxUpstreamDiagnosticBytes {
 		return value
 	}
@@ -835,11 +899,11 @@ type redactedContextError struct {
 
 func (e redactedContextError) Is(target error) bool { return target == e.cause }
 
-func redact(err error, secrets []string) error {
+func redact(err error, diagnostic func(string) string) error {
 	if err == nil {
 		return nil
 	}
-	safe := errors.New(sanitizeDiagnostic(err.Error(), secrets))
+	safe := errors.New(diagnostic(err.Error()))
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, cause) {
 			return redactedContextError{safe, cause}

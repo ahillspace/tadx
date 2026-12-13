@@ -283,6 +283,44 @@ func (a *Adapter) findExact(ctx context.Context, values []string, filter func([]
 	return result, nil
 }
 
+// TDSResolver resolves work-copy targets using the project hierarchy only
+// when the caller supplies a project path.
+type TDSResolver struct {
+	Adapter *Adapter
+}
+
+func (r TDSResolver) ResolveDatasource(ctx context.Context, selector identity.Selector) (Datasource, error) {
+	if luid := string(selector.LUID); luid != "" {
+		return r.Adapter.getDatasource(ctx, canonicalTDSLUID(luid))
+	}
+	if project := string(selector.ProjectLUID); project != "" && selector.ProjectPath == "" {
+		selector.ProjectLUID = identity.LUID(canonicalTDSLUID(project))
+		return r.Adapter.resolveNamedDatasource(ctx, selector, false, nil)
+	}
+	return r.Adapter.ResolveDatasource(ctx, selector)
+}
+
+func canonicalTDSLUID(luid string) string {
+	if value.ValidTDSLUID(luid) {
+		return strings.ToLower(luid)
+	}
+	return luid
+}
+
+func (a *Adapter) getDatasource(ctx context.Context, luid string) (Datasource, error) {
+	item, err := a.client.Get(ctx, luid)
+	if err != nil {
+		return Datasource{}, err
+	}
+	if strings.TrimSpace(item.LUID) != luid {
+		return Datasource{}, fmt.Errorf("datasource response returned LUID %q, expected %q", item.LUID, luid)
+	}
+	if err := validateDatasourceIdentity(item); err != nil {
+		return Datasource{}, err
+	}
+	return normalizeDatasource(item, ""), nil
+}
+
 // ResolveDatasource resolves one authoritative LUID or exact name and canonical project path.
 func (a *Adapter) ResolveDatasource(ctx context.Context, selector identity.Selector) (Datasource, error) {
 	return a.resolveDatasource(ctx, selector, nil)
@@ -322,22 +360,20 @@ func (a *Adapter) resolveDatasource(ctx context.Context, selector identity.Selec
 		return Datasource{}, errors.New("datasource resource adapter is not configured for identity resolution")
 	}
 	if selector.LUID != "" {
-		item, err := a.client.Get(ctx, string(selector.LUID))
+		item, err := a.getDatasource(ctx, string(selector.LUID))
 		if err != nil {
 			return Datasource{}, err
 		}
-		if strings.TrimSpace(item.LUID) != string(selector.LUID) {
-			return Datasource{}, fmt.Errorf("datasource response returned LUID %q, expected %q", item.LUID, selector.LUID)
-		}
-		if err := validateDatasourceIdentity(item); err != nil {
-			return Datasource{}, err
-		}
-		path, err := a.projects.ResolveProjectPath(ctx, item.ProjectLUID)
+		item.ProjectPath, err = a.projects.ResolveProjectPath(ctx, item.ProjectLUID)
 		if err != nil {
 			return Datasource{}, err
 		}
-		return normalizeDatasource(item, path), nil
+		return item, nil
 	}
+	return a.resolveNamedDatasource(ctx, selector, true, occupied)
+}
+
+func (a *Adapter) resolveNamedDatasource(ctx context.Context, selector identity.Selector, includeProjectPath bool, occupied map[string]bool) (Datasource, error) {
 	if strings.TrimSpace(selector.Name) == "" || (strings.TrimSpace(selector.ProjectPath) == "" && strings.TrimSpace(string(selector.ProjectLUID)) == "") {
 		return Datasource{}, errors.New("datasource selection requires a LUID or exact name and project path or project LUID")
 	}
@@ -385,12 +421,18 @@ func (a *Adapter) resolveDatasource(ctx context.Context, selector identity.Selec
 			if item.Name != selector.Name {
 				continue
 			}
+			if !includeProjectPath {
+				item.ProjectLUID = canonicalTDSLUID(item.ProjectLUID)
+			}
 			if selector.ProjectLUID != "" && item.ProjectLUID != string(selector.ProjectLUID) {
 				continue
 			}
-			path, err := a.projects.ResolveProjectPath(ctx, item.ProjectLUID)
-			if err != nil {
-				return Datasource{}, err
+			var path string
+			if includeProjectPath {
+				path, err = a.projects.ResolveProjectPath(ctx, item.ProjectLUID)
+				if err != nil {
+					return Datasource{}, err
+				}
 			}
 			if selector.ProjectLUID != "" || path == selector.ProjectPath {
 				normalized := normalizeDatasource(item, path)
@@ -524,7 +566,7 @@ func validateDatasourcePage(page tableaudatasource.Page, number, requestedSize i
 func normalizeDatasource(item tableaudatasource.Datasource, path string) Datasource {
 	return Datasource{
 		LUID: item.LUID, Name: item.Name, ProjectLUID: item.ProjectLUID, ProjectName: item.ProjectName, ProjectPath: path,
-		Description: item.Description, Type: item.Type, ContentURL: item.ContentURL, OwnerLUID: item.OwnerLUID,
+		Description: item.Description, DescriptionPresent: item.DescriptionPresent, Type: item.Type, ContentURL: item.ContentURL, OwnerLUID: item.OwnerLUID,
 		CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, Size: item.Size, EncryptExtracts: item.EncryptExtracts,
 		HasExtracts: item.HasExtracts, IsCertified: item.IsCertified, CertificationNote: item.CertificationNote,
 		UseRemoteQueryAgent: item.UseRemoteQueryAgent, WebpageURL: item.WebpageURL, Tags: append([]string(nil), item.Tags...),

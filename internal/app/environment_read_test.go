@@ -116,7 +116,8 @@ func TestEnvironmentWarningsFollowReadSnapshotAndRefreshAfterRepair(t *testing.T
 				// Another command repairs the file between execution and rendering.
 				resilienceReplace(t, path, resilienceRejectedValue, "FIXED_SECRET_ENV")
 			}
-			compact := capture.configurationMetadata(false, path)
+			capture.hintConfig = path
+			compact := capture.configurationMetadata(false, nil)
 			if operation == "env.profile.update" {
 				if compact != nil || capture.metadata != nil {
 					t.Fatalf("warnings after repair = %v, saved = %v", compact, capture.metadata)

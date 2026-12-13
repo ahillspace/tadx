@@ -106,24 +106,14 @@ func FromDefinition(definition Definition) Discovery {
 	}
 }
 
-// AllDiscoveries returns the canonical registry in stable ID order.
-func AllDiscoveries() []Discovery {
-	definitions := canonicalRegistry()
+// AllDiscoveries returns the active registry in stable ID order.
+func (r Registry) AllDiscoveries() []Discovery {
+	definitions := r.entries()
 	result := make([]Discovery, len(definitions))
 	for index, definition := range definitions {
 		result[index] = FromDefinition(definition)
 	}
 	return result
-}
-
-// LookupDiscovery returns one exact canonical registry entry as a discovery
-// contract.
-func LookupDiscovery(id string) (Discovery, bool) {
-	definition, ok := Lookup(id)
-	if !ok {
-		return Discovery{}, false
-	}
-	return FromDefinition(definition), true
 }
 
 func classify(definition Definition) (string, string) {

@@ -3,11 +3,12 @@ package lineage_test
 import (
 	"context"
 	"errors"
-	"strings"
+	"slices"
 	"testing"
 
 	resourcelineage "github.com/ahillspace/tadx/internal/resources/lineage"
 	tableaumetadata "github.com/ahillspace/tadx/internal/tableau/metadata"
+	"github.com/ahillspace/tadx/internal/value"
 )
 
 type captureClient struct {
@@ -67,23 +68,45 @@ func TestAdapterNormalizesAndSortsLineageDeterministically(t *testing.T) {
 }
 
 func TestAdapterTruncatesGraphAndMarksItIncomplete(t *testing.T) {
-	nodes := make([]tableaumetadata.Node, resourcelineage.MaxNodes+1)
-	for index := range nodes {
-		nodes[index] = tableaumetadata.Node{MetadataID: strings.Repeat("x", 4) + formatIndex(index), Kind: "flow"}
-	}
-	nodes[0].RESTLUID = "flow-1"
-	client := &captureClient{result: tableaumetadata.Capture{RootRESTLUID: "flow-1", RootMetadataID: nodes[0].MetadataID, Complete: true, Nodes: nodes}}
-	graph, err := resourcelineage.NewAdapter(client).Capture(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1"})
+	selection, err := value.SelectLineageTypes([]string{"fields"}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if graph.Complete || len(graph.Nodes) != resourcelineage.MaxNodes || len(graph.Warnings) == 0 {
-		t.Fatalf("graph = %#v", graph)
+	capture := tableaumetadata.Capture{
+		RootRESTLUID: "ds-1", RootMetadataID: "root", Complete: true, RootFieldsComplete: true,
+		Nodes:    []tableaumetadata.Node{{MetadataID: "root", Kind: "published_datasource", RESTLUID: "ds-1"}},
+		Coverage: []value.LineageTypeCoverage{{Type: "column-fields", Count: resourcelineage.MaxNodes, Status: "observed"}},
+	}
+	for i := range resourcelineage.MaxNodes {
+		id := "field-" + formatIndex(i)
+		capture.Nodes = append(capture.Nodes, tableaumetadata.Node{MetadataID: id, Kind: "field", TableauType: "ColumnField"})
+		capture.MatchIDs = append(capture.MatchIDs, id)
+		capture.Edges = append(capture.Edges, tableaumetadata.Edge{FromMetadataID: "root", ToMetadataID: id, Relationship: "contains", ProviderRelation: "fieldsConnection"})
+	}
+	client := &captureClient{result: capture}
+	graph, err := resourcelineage.NewAdapter(client).Capture(t.Context(), resourcelineage.Request{Kind: "published_datasource", RESTLUID: "ds-1", Selection: &selection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if graph.Complete || graph.RootFieldsComplete || len(graph.Nodes) != resourcelineage.MaxNodes || len(graph.Warnings) == 0 {
+		t.Fatalf("complete=%t fields complete=%t nodes=%d warnings=%v", graph.Complete, graph.RootFieldsComplete, len(graph.Nodes), graph.Warnings)
+	}
+	retained := resourcelineage.MaxNodes - 1
+	if !slices.Equal(graph.MatchIDs, capture.MatchIDs[:retained]) || !slices.Equal(graph.Edges, capture.Edges[:retained]) {
+		t.Fatal("retained matches and edges must refer only to stored fields")
+	}
+	if len(graph.Coverage) != 1 || graph.Coverage[0].Status != "incomplete" || graph.Coverage[0].Count != resourcelineage.MaxNodes {
+		t.Fatalf("coverage must retain the provider count: %+v", graph.Coverage)
+	}
+	if capture.Coverage[0].Status != "observed" || capture.MatchIDs[retained] == "" {
+		t.Fatal("normalization modified provider evidence")
 	}
 }
 
-func TestAdapterRejectsConflictsAndUnknownEdgeEndpoints(t *testing.T) {
+func TestAdapterRejectsConflictsAndInvalidReferences(t *testing.T) {
 	tests := []tableaumetadata.Capture{
+		{RootRESTLUID: "flow-1", RootMetadataID: "root", Nodes: []tableaumetadata.Node{{MetadataID: "root", Kind: "flow", RESTLUID: "flow-1"}}, MatchIDs: []string{"root"}},
+		{RootRESTLUID: "flow-1", RootMetadataID: "root", Nodes: []tableaumetadata.Node{{MetadataID: "root", Kind: "flow", RESTLUID: "flow-1"}}, MatchIDs: []string{"missing"}},
 		{RootRESTLUID: "flow-1", RootMetadataID: "root", Nodes: []tableaumetadata.Node{{MetadataID: "root", Kind: "flow", RESTLUID: "flow-1"}, {MetadataID: "root", Kind: "flow", RESTLUID: "flow-2"}}},
 		{RootRESTLUID: "flow-1", RootMetadataID: "root", Complete: true, Nodes: []tableaumetadata.Node{{MetadataID: "root", Kind: "workbook", RESTLUID: "flow-1"}}},
 		{RootRESTLUID: "flow-1", RootMetadataID: "root", Nodes: []tableaumetadata.Node{{MetadataID: "root", Kind: "flow", RESTLUID: "flow-1"}}, Edges: []tableaumetadata.Edge{{FromMetadataID: "root", ToMetadataID: "missing", Relationship: "downstream"}}},

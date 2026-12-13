@@ -15,7 +15,6 @@ import (
 
 const workbookEmbeddedFields = `id name hasExtracts hasUserReference containsUnsupportedCustomSql extractLastUpdateTime extractLastRefreshTime extractLastIncrementalUpdateTime`
 const workbookRelationPage = `{totalCount pageInfo{hasNextPage endCursor} nodes{`
-const workbookFieldDescriptionFields = fieldProvenanceFields + ` __typename isHidden folderName ... on DataField {role dataType} ... on AnalyticsField {aggregation} ... on CalculatedField {formula} ... on DatasourceField {remoteField{__typename id name fullyQualifiedName}}`
 
 // WorkbookDatasources reads datasource relationships for inspection. Only
 // field identities are needed to establish distinct counts and coverage.
@@ -274,7 +273,7 @@ func (c *Client) workbookEmbeddedDetails(ctx context.Context, id string, g *valu
 		return err
 	}
 	inspect := read == workbookInspection
-	fields := workbookFieldDescriptionFields
+	fields := fieldSchemaFields
 	if inspect {
 		fields = fieldIdentityFields
 	}

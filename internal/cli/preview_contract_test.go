@@ -288,6 +288,10 @@ func (s *previewActionSpy) CreatePulseDefinition(_ context.Context, input pulsed
 	s.record(preview)
 	return pulsedefinition.CreateOutput{}, nil
 }
+func (s *previewActionSpy) UpdatePulseDefinition(_ context.Context, input pulsedefinition.UpdateInput) (pulsedefinition.UpdateOutput, error) {
+	s.record(input.Preview)
+	return pulsedefinition.UpdateOutput{}, nil
+}
 func (s *previewActionSpy) DeletePulseDefinition(_ context.Context, input pulsedefinition.DeleteInput) (pulsedefinition.DeleteOutput, error) {
 	s.record(input.Preview)
 	return pulsedefinition.DeleteOutput{}, nil
@@ -390,6 +394,7 @@ func previewDependencies(spy *previewActionSpy) cli.Dependencies {
 			DefinitionPuller:    spy,
 			DefinitionPublisher: spy,
 			DefinitionCreator:   spy,
+			DefinitionUpdater:   spy,
 			DefinitionDeleter:   spy,
 			MetricLister:        spy,
 			MetricInspector:     spy,
@@ -440,6 +445,7 @@ func TestEveryRemoteMutationDispatchesPreviewWithoutWrites(t *testing.T) {
 		"project.update":            "--project-id project --name Renamed",
 		"pulse.definition.create":   "--name Revenue --datasource-id source --measure-field Sales --date-field Date --dimension Region",
 		"pulse.definition.delete":   "--id definition",
+		"pulse.definition.update":   "--id definition --measure-field Net",
 		"pulse.definition.publish":  "--workspace local --artifact artifacts/pulse-definition/example --datasource-map source=destination",
 		"pulse.metric.delete":       "--id metric",
 		"pulse.metric.follow":       "--id metric --user-id user",

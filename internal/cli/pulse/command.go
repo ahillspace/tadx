@@ -52,6 +52,11 @@ type DefinitionCreator interface {
 	CreatePulseDefinition(context.Context, pulsedefinition.CreateInput, bool) (pulsedefinition.CreateOutput, error)
 }
 
+// DefinitionUpdater changes selected fields on an existing Pulse definition.
+type DefinitionUpdater interface {
+	UpdatePulseDefinition(context.Context, pulsedefinition.UpdateInput) (pulsedefinition.UpdateOutput, error)
+}
+
 // DefinitionDeleter deletes one Pulse definition or returns a preview.
 type DefinitionDeleter interface {
 	DeletePulseDefinition(context.Context, pulsedefinition.DeleteInput) (pulsedefinition.DeleteOutput, error)
@@ -105,6 +110,7 @@ type Dependencies struct {
 	DefinitionPuller    DefinitionPuller
 	DefinitionPublisher DefinitionPublisher
 	DefinitionCreator   DefinitionCreator
+	DefinitionUpdater   DefinitionUpdater
 	DefinitionDeleter   DefinitionDeleter
 	MetricLister        MetricLister
 	MetricInspector     MetricInspector
@@ -133,6 +139,7 @@ func New(deps Dependencies, selected ...string) *cobra.Command {
 	selection.Add(definition, "pulse.definition.pull", func() *cobra.Command { return newDefinitionPull(deps) })
 	selection.Add(definition, "pulse.definition.publish", func() *cobra.Command { return newDefinitionPublish(deps) })
 	selection.Add(definition, "pulse.definition.create", func() *cobra.Command { return newDefinitionCreate(deps) })
+	selection.Add(definition, "pulse.definition.update", func() *cobra.Command { return newDefinitionUpdate(deps) })
 	selection.Add(definition, "pulse.definition.delete", func() *cobra.Command { return newDefinitionDelete(deps) })
 	metric := &cobra.Command{Use: "metric", Short: "Manage Pulse metric variants and followers"}
 	selection.Add(metric, "pulse.metric.list", func() *cobra.Command { return newMetricList(deps) })
@@ -167,6 +174,37 @@ func newSubscriptionList(deps Dependencies) *cobra.Command {
 	command.Flags().BoolVar(&input.All, "all", false, "return all subscriptions within 100 pages and 10000 records; cannot combine with --limit")
 	command.MarkFlagsMutuallyExclusive("all", "limit")
 	command.MarkFlagsMutuallyExclusive("all", "cursor")
+	return command
+}
+
+func newDefinitionUpdate(deps Dependencies) *cobra.Command {
+	var input pulsedefinition.UpdateInput
+	var name, description, measure string
+	command := exactIDCommand("update", "Update the name, description, or measure of one existing Pulse definition.", "pulse.definition.update", &input.LUID, func(cmd *cobra.Command) error {
+		if input.Environment == "" {
+			return usage("pulse.definition.update", "--environment is required")
+		}
+		if cmd.Flags().Changed("name") {
+			input.Name = &name
+		}
+		if cmd.Flags().Changed("description") {
+			input.Description = &description
+		}
+		if cmd.Flags().Changed("measure-field") {
+			input.MeasureField = &measure
+		}
+		result, err := deps.DefinitionUpdater.UpdatePulseDefinition(cmd.Context(), input)
+		if err != nil {
+			return clierr.WithOutput(result, err)
+		}
+		return deps.Renderer.Render(result)
+	})
+	command.Flags().StringVar(&input.Environment, "environment", "", "explicit write environment alias")
+	command.Flags().StringVar(&name, "name", "", "new nonempty definition name")
+	command.Flags().StringVar(&description, "description", "", "new description; an explicitly empty value clears it")
+	command.Flags().StringVar(&measure, "measure-field", "", "new measure field ID or unique display name on the saved datasource; retains the aggregation")
+	command.Flags().BoolVar(&input.Preview, "preview", false, "read the existing definition and show intended edits")
+	command.MarkFlagsOneRequired("name", "description", "measure-field")
 	return command
 }
 

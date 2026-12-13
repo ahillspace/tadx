@@ -103,7 +103,7 @@ func moveDestination(ctx context.Context, root string, source Item) (string, err
 	var err error
 	switch source.Kind {
 	case "lineage":
-		existing, _, err = findStandaloneLineage(parent, filepath.Base(parent), source.ServerOrigin, source.SiteLUID, source.LUID)
+		existing, _, err = findStandaloneLineage(parent, filepath.Base(parent), source.ServerOrigin, source.SiteLUID, source.LUID, source.lineageScope)
 	case "workbook":
 		existing, _, err = findWorkbookIdentity(parent, source.ServerOrigin, source.SiteLUID, source.LUID, true)
 	case "datasource":

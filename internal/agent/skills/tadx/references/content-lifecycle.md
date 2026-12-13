@@ -69,6 +69,26 @@ Workbook schema is live-only; cached workbook inspection explicitly identifies d
 Use `catalog audit --type workbook --id <workbook-luid>` for description and supported tag checks, separated into local and published-source groups.
 Field tags are not independently authored metadata; reported upstream column tags retain their source identity.
 
+## Datasource semantic edits
+
+Identify who owns the metadata before proposing an edit.
+Field and table descriptions live in the Tableau datasource definition.
+A TDS work copy has its own LUID and retains draft edits until publication.
+Published datasource tags belong to the published item and take effect on that item directly.
+Catalog column tags belong to the physical upstream column and require its exact Catalog identity.
+
+Run `tadx content datasource validate-changes --workspace <name> --from-changes <relative-path>` to validate typed intent locally when managed policy allows it.
+Use `tadx capability get <capability-id> --full` to check availability for the exact operation.
+Remote TDS operations are gated in standard builds.
+A source build with `-tags tds_qualification` exposes checkout, reads, edits, and tags for authorized live tests with normal policy and consent checks.
+Both save modes and column deletion return `datasource.evidence_required`.
+Use `elements --all` or `work-copy --all` to show every returned row within the transport bound, or `--limit` to select a smaller collection view.
+Use `set-column-caption`, `set-column-role`, or `set-column-type` for one exact property on the selected copy.
+Preview `apply-changes` to inspect request groups and role-before-type dependencies.
+An acknowledged edit needs readback of the requested value, including an empty string for description removal.
+When a named read is available, use it for a field outside a bounded inventory or after a lost response.
+A matching value shows what is observable now and leaves an uncertain submission unattributed.
+
 ## Document structure
 
 Before writing workbook or datasource XML by hand, run `tadx content workbook structure "<parent> > <element>"` or `tadx content datasource structure <element>` to see what the Tableau document schema allows there.

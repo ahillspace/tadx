@@ -25,7 +25,7 @@ TADX configuration reads do not return current metric values or generated insigh
 | Create a definition or review its preview | [Creation contract](references/authoring-contract.md); read [Authoring](references/authoring.md) when the source, fields, dimensions, or business meaning remain unresolved |
 | Choose a calculation, entity count, average, rate, percentage, snapshot, or measure spanning multiple facts | Also read [Semantics](references/semantics.md) before finalizing that choice |
 | Fork a metric for a particular period or adjustable filter | [Variants](references/variants.md), before creating a base that depends on that choice |
-| Resolve names, list, inspect, pull or publish a portable bundle, follow, unfollow, delete, or assess an edit | [Operations](references/operations.md) |
+| Resolve names, list, inspect, update a definition in place, pull or publish a portable bundle, follow, unfollow, or delete | [Operations](references/operations.md) |
 | Verify saved settings or retain configuration context for numeric validation | [Configuration context](references/analytics-context.md) |
 
 Read only the routes needed for the task.

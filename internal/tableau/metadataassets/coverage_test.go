@@ -67,3 +67,49 @@ func TestNestedDatasourceCoveragePreservesConfirmedRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestDatasourceAuditRetainsIndependentInlineIdentities(t *testing.T) {
+	client := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Tableau-Request-Id", "audit-page")
+		fmt.Fprint(w, `{"data":{"parents":{"nodes":[{
+			"id":"ds-meta","luid":"ds-1","name":"Sales",
+			"items":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{
+				"__typename":"CalculatedField","id":"profit","name":"Profit","fullyQualifiedName":"[Profit]",
+				"descriptionInherited":[],
+				"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},
+				"referencedFields":{"totalCount":5,"pageInfo":{"hasNextPage":false},"nodes":[
+					{"id":"conflict","name":"A"},{"id":"conflict","name":"B"},{"name":"Unknown"},
+					{"id":"cost","name":"Cost"},{"id":"cost","name":"Cost"}
+				]},
+				"relatedSheets":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[
+					{"id":"sheet","luid":"sheet-1","name":"Overview"}
+				]}
+			}]}
+		}]}}}`)
+	})
+	out, err := client.DatasourceAuditFields(t.Context(), "ds-1", true)
+	if err == nil || out.Complete || out.TableauRequestID != "audit-page" || len(out.Fields) != 1 {
+		t.Fatalf("expected partial audit with confirmed field, got %+v, error %v", out, err)
+	}
+	field := out.Fields[0]
+	if len(field.ReferencedFields) != 1 || field.ReferencedFields[0].MetadataID != "cost" ||
+		len(field.Sheets) != 1 || field.Sheets[0].LUID != "sheet-1" {
+		t.Fatalf("incorrect inline identities: %+v", field)
+	}
+	if coverage := field.ReferencedFieldsCoverage; coverage == nil || coverage.Omitted == nil || *coverage.Omitted != 4 {
+		t.Fatalf("incorrect omitted count: %+v", coverage)
+	}
+}
+
+func TestDatasourceAuditRejectsPartiallyDecodedGraph(t *testing.T) {
+	client := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"parents":{"nodes":[{
+			"id":"ds-meta","luid":"ds-1","name":"Sales",
+			"items":{"totalCount":"invalid","pageInfo":{"hasNextPage":false},"nodes":[]}
+		}]}}}`)
+	})
+	out, err := client.DatasourceAuditFields(t.Context(), "ds-1", false)
+	if err == nil || out.Complete || out.Identity.MetadataID != "" || len(out.Fields) != 0 {
+		t.Fatalf("partially decoded graph escaped: %+v, error %v", out, err)
+	}
+}

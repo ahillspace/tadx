@@ -67,6 +67,8 @@ type graphNode struct {
 	FullyQualifiedName string           `json:"fullyQualifiedName"`
 	Inherited          []graphInherited `json:"descriptionInherited"`
 	Columns            *graphPage       `json:"upstreamColumnsConnection"`
+	References         *graphPage       `json:"referencedFields"`
+	Sheets             *graphPage       `json:"relatedSheets"`
 	Hidden             *bool            `json:"isHidden"`
 	FolderName         string           `json:"folderName"`
 	Role               string           `json:"role"`
@@ -121,6 +123,7 @@ const tableFields = `__typename id luid name description fullName schema databas
 const columnFields = `__typename id luid name description remoteType isNullable table{__typename id name ... on DatabaseTable {luid}}`
 const fieldIdentityFields = `id name fullyQualifiedName`
 const fieldProvenanceFields = fieldIdentityFields + ` description descriptionInherited(inheritanceType:FIRST,permissionMode:OBFUSCATE_RESULTS){value assetId attribute distance edges} upstreamColumnsConnection(first:100,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{` + columnFields + ` ` + graphTagFields + `}}`
+const fieldSchemaFields = fieldProvenanceFields + ` __typename isHidden folderName ... on DataField {role dataType} ... on AnalyticsField {aggregation} ... on CalculatedField {formula} ... on DatasourceField {remoteField{__typename id name fullyQualifiedName}}`
 
 func (c *Client) graph(ctx context.Context, query string, variables map[string]any) (graphEnvelope, tableau.Response, error) {
 	if e := c.configured(); e != nil {
@@ -139,7 +142,7 @@ func (c *Client) graph(ctx context.Context, query string, variables map[string]a
 	}
 	var out graphEnvelope
 	if e = json.Unmarshal(r.Body, &out); e != nil {
-		return out, r, protocol("catalog.metadata.read", r, e)
+		return graphEnvelope{}, r, protocol("catalog.metadata.read", r, e)
 	}
 	if out.coverageWarningsOnly, e = graphIssues(out.Errors, out.Warnings); e != nil {
 		return out, r, protocol("catalog.metadata.read", r, e)
@@ -459,16 +462,7 @@ func (c *Client) datasourcePage(ctx context.Context, luid, connection, fields, c
 		}
 		*budget++
 	}
-	parentFields := "luid"
-	if connection == "fieldsConnection" {
-		parentFields = "id luid name description " + graphTagFields
-	}
-	query := `query DatasourceUpstream($parent:String!,$first:Int!,$after:String){parents:publishedDatasourcesConnection(filter:{luid:$parent},first:2,permissionMode:OBFUSCATE_RESULTS){nodes{` + parentFields + ` items:` + connection + `(first:$first,after:$after,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{` + fields + `}}}}}`
-	var after any
-	if cursor != "" {
-		after = cursor
-	}
-	env, r, e := c.graph(ctx, query, map[string]any{"parent": luid, "first": 100, "after": after})
+	env, r, e := c.datasourceGraph(ctx, luid, connection, fields, cursor)
 	if e != nil {
 		return nil, graphNode{}, r, e
 	}
@@ -481,6 +475,20 @@ func (c *Client) datasourcePage(ctx context.Context, luid, connection, fields, c
 	}
 	return p, env.Data.Parents.Nodes[0], r, nil
 }
+
+func (c *Client) datasourceGraph(ctx context.Context, luid, connection, fields, cursor string) (graphEnvelope, tableau.Response, error) {
+	parentFields := "luid"
+	if connection == "fieldsConnection" {
+		parentFields = "id luid name description " + graphTagFields
+	}
+	query := `query DatasourceUpstream($parent:String!,$first:Int!,$after:String){parents:publishedDatasourcesConnection(filter:{luid:$parent},first:2,permissionMode:OBFUSCATE_RESULTS){nodes{` + parentFields + ` items:` + connection + `(first:$first,after:$after,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{` + fields + `}}}}}`
+	var after any
+	if cursor != "" {
+		after = cursor
+	}
+	return c.graph(ctx, query, map[string]any{"parent": luid, "first": maxPageSize, "after": after})
+}
+
 func (c *Client) DatasourceUpstream(ctx context.Context, luid string) (DatasourceUpstream, error) {
 	return c.datasourceUpstream(ctx, luid, nil)
 }

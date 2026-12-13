@@ -57,7 +57,7 @@ func BenchmarkLookup(b *testing.B) {
 
 func TestCanonicalRegistryIsValidAndComplete(t *testing.T) {
 	definitions := All()
-	if got, want := len(definitions), 140; got != want {
+	if got, want := len(definitions), 160; got != want {
 		t.Fatalf("All() returned %d definitions, want %d", got, want)
 	}
 	if err := Validate(definitions); err != nil {
@@ -79,13 +79,13 @@ func TestCanonicalRegistryIsValidAndComplete(t *testing.T) {
 			blocked++
 		}
 	}
-	if cli != 127 || delegated != 13 || ship != 127 || blocked != 0 {
-		t.Fatalf("registry totals = cli:%d delegated:%d ship-disposition:%d blocked:%d, want 127/13/127/0", cli, delegated, ship, blocked)
+	if cli != 147 || delegated != 13 || ship != 147 || blocked != 17 {
+		t.Fatalf("registry totals = cli:%d delegated:%d ship-disposition:%d blocked:%d, want 147/13/147/17", cli, delegated, ship, blocked)
 	}
 }
 
 func TestDiscoveriesAreFreshAndSorted(t *testing.T) {
-	items := AllDiscoveries()
+	items := Registry(nil).AllDiscoveries()
 	if len(items) == 0 {
 		t.Fatal("empty capability registry")
 	}
@@ -105,7 +105,7 @@ func TestDiscoveriesAreFreshAndSorted(t *testing.T) {
 	}
 	items[0].ID = "changed"
 	items[0].Selectors[0] = "changed"
-	if got := AllDiscoveries()[0]; !reflect.DeepEqual(got, FromDefinition(definitions[0])) {
+	if got := Registry(nil).AllDiscoveries()[0]; !reflect.DeepEqual(got, FromDefinition(definitions[0])) {
 		t.Fatalf("discovery source retained caller mutation: %#v", got)
 	}
 }
@@ -119,7 +119,7 @@ func TestCanonicalExecutableBindingsIncludeImplementedSlices(t *testing.T) {
 	// Preserve the original slice inventory and independently assert this round's additions.
 	additions := []string{"job.cancel", "job.inspect", "job.wait", "last", "mutation.set", "mutation.status", "pulse.definition.publish", "session.overview", "update"}
 	additions = append(additions, "policy.install", "policy.samples", "policy.status", "policy.validate", "pulse.subscription.list")
-	additions = append(additions, "datasource.structure", "workbook.structure")
+	additions = append(additions, "datasource.validate-changes", "datasource.structure", "workbook.structure", "workbook.validate", "pulse.definition.update")
 	additions = append(additions, "catalog.database.list", "catalog.database.inspect", "catalog.database.update", "catalog.table.list", "catalog.table.inspect", "catalog.table.update", "catalog.column.list", "catalog.column.inspect", "catalog.column.update", "catalog.search", "catalog.audit", "content.label.list", "content.label.inspect", "content.label.update", "content.label.delete", "admin.label.value.list", "admin.label.value.inspect", "admin.label.value.update", "admin.label.value.delete", "admin.label.category.list", "admin.label.category.inspect", "admin.label.category.create", "admin.label.category.update", "admin.label.category.delete")
 	for _, id := range additions {
 		if !slices.Contains(ids, id) {
@@ -275,7 +275,7 @@ func TestValidateAllowsPreviewForConsequentialLocalWrite(t *testing.T) {
 }
 
 func TestValidateBindingsRejectsBindingWithoutRegistryEntry(t *testing.T) {
-	err := ValidateBindings([]Binding{{CapabilityID: "missing.get", CommandPath: []string{"missing", "get"}}})
+	err := Registry(nil).ValidateBindings([]Binding{{CapabilityID: "missing.get", CommandPath: []string{"missing", "get"}}})
 	if err == nil || !strings.Contains(err.Error(), "binding has no registry entry") {
 		t.Fatalf("ValidateBindings() error = %v, want orphan binding error", err)
 	}
@@ -304,7 +304,7 @@ func TestValidateBindingsRejectsNonExecutableBindings(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateBindings([]Definition{test.def}, []Binding{test.binding})
+			err := Registry{test.def}.ValidateBindings([]Binding{test.binding})
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("ValidateBindings() error = %v, want error containing %q", err, test.want)
 			}

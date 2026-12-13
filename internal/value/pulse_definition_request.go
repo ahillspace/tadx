@@ -100,3 +100,13 @@ type PulseCompareConfig struct {
 type PulseCertification struct {
 	IsCertified bool `json:"is_certified"`
 }
+
+// PulseDefinitionPatch changes the supplied top-level members of one definition.
+// A changed measure carries its complete saved specification, including fields
+// unknown to this CLI. A non-nil empty description explicitly clears the text.
+type PulseDefinitionPatch struct {
+	DefinitionID  string         `json:"definition_id"`
+	Name          *string        `json:"name,omitempty"`
+	Description   *string        `json:"description,omitempty"`
+	Specification map[string]any `json:"specification,omitempty"`
+}

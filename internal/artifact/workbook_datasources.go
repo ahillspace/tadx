@@ -337,6 +337,7 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 		output = contextWriter{ctx: ctx, writer: output}
 	}
 	decoder := xml.NewDecoder(recorder)
+	seenAttrs := make(map[xml.Name]struct{})
 	var (
 		stack       []string
 		rootSeen    bool
@@ -386,12 +387,17 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, errors.New("workbook definition contains invalid XML")
+			line, _ := decoder.InputPos()
+			return nil, fmt.Errorf("workbook definition contains invalid XML on line %d", line)
 		}
 		raw := recorder.take(decoder.InputOffset() - start)
 		part := segment{raw: raw}
 		switch token := token.(type) {
 		case xml.StartElement:
+			if duplicateXMLAttribute(token.Attr, seenAttrs) {
+				line, _ := decoder.InputPos()
+				return nil, fmt.Errorf("workbook definition repeats an XML attribute on line %d", line)
+			}
 			name := token.Name.Local
 			depth := len(stack)
 			if depth == 0 {

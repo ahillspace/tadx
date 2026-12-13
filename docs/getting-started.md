@@ -245,6 +245,119 @@ tadx admin user create --environment dev --name USERNAME --site-role SITE_ROLE -
 
 Choose a supported Tableau site role and use the site's identity configuration for the authentication setting.
 
+## Prepare datasource semantic edits
+
+### Validate a changes file locally
+
+Use `tadx content datasource validate-changes` to check a changes file without signing in to Tableau.
+The machine's managed policy must allow `datasource.validate-changes`.
+If an existing standard superuser policy predates this build, refresh it with the branch executable after checking [policy compatibility](managed-policy.md#refresh-a-standard-template).
+Use `tadx capability get datasource.validate-changes --full` to confirm the validator is enabled.
+Use an existing registered workspace or run `tadx workspace create demo --full` to create one and see its root.
+
+Save the following example as `changes.yaml` in the workspace root.
+Use the canonical server, signed-in site LUID, work-copy LUID and exact TDS element names when preparing a real intent file.
+A known original datasource LUID can be added as `datasource_luid` under `target`.
+
+```yaml
+target:
+  server: https://tableau.example.test
+  site_luid: 11111111-1111-4111-8111-111111111111
+  work_copy_luid: 22222222-2222-4222-8222-222222222222
+changes:
+  - op: set-field-description
+    field: Sales
+    description: Gross invoiced amount before discounts.
+  - op: set-table-description
+    table: Orders
+    description: One row per order line.
+```
+
+```text
+tadx content datasource validate-changes --workspace demo --from-changes changes.yaml --json
+```
+
+If you used an existing workspace, replace `demo` with its registered name.
+The validator accepts one UTF-8 YAML document up to 256 KiB with one to 50 edits.
+It rejects unknown keys, duplicate edits and conflicting edits.
+A successful check returns status `valid`, the parsed target and the operation names in file order.
+Work-copy existence, permissions and current values require Tableau observations.
+
+| YAML operation | Entry properties after `op` |
+| --- | --- |
+| `set-field-description`, `remove-field-description` | `field`. Setting also requires `description` |
+| `set-table-description`, `remove-table-description` | `table`. Setting also requires `description` |
+| `set-column-caption` | `field` and `caption` |
+| `set-column-role` | `field` and `role` (`DIMENSION` or `MEASURE`) |
+| `set-column-type` | `field` and `type` (`CONTINUOUS`, `ORDINAL`, or `NOMINAL`) |
+
+Tableau can accept a type name and still leave a particular field unchanged.
+Column deletion is blocked because the tested provider returned an unimplemented error.
+
+### Test the remote workflow from source
+
+Build the CLI with the `tds_qualification` tag from the TDS feature checkout.
+
+```sh
+go build -tags tds_qualification -trimpath -o ./bin/ ./cmd/tadx
+./bin/tadx capability get datasource.elements --full
+```
+
+Use `bin/tadx.exe` on Windows.
+This build exposes checkout, published and work-copy reads, description and column edits, `apply-changes`, and published datasource tags for live verification.
+Use an authorized test site and a disposable datasource.
+Managed policy, saved exact-site mutation consent, and Tableau authorization still apply.
+If an existing standard superuser policy predates the branch, [check compatibility and refresh it](managed-policy.md#refresh-a-standard-template) with the branch executable.
+Both save modes and remote TDS commands in standard builds return `datasource.evidence_required`.
+Run `go test ./internal/app -run '^TestTDS' -count=1` to exercise the CLI against a disposable local HTTP fixture.
+See the [TDS Edit contract](evidence/tds-edit-contract.md) for the provider requirements and remaining live checks.
+
+The following sequence previews checkout, creates a copy, and sets a field description on that copy.
+Use the copy LUID returned by checkout and the token returned by preview.
+
+```sh
+./bin/tadx content datasource checkout --environment dev --id "$SOURCE_LUID" --preview
+./bin/tadx content datasource checkout --environment dev --id "$SOURCE_LUID"
+./bin/tadx content datasource set-field-description --environment dev --work-copy "$COPY_LUID" --field Sales --description "Gross invoiced amount" --preview
+./bin/tadx content datasource set-field-description --environment dev --work-copy "$COPY_LUID" --field Sales --description "Gross invoiced amount" --expect-preview "$TOKEN"
+./bin/tadx content datasource work-copy --environment dev --work-copy "$COPY_LUID" --field Sales
+```
+
+Use `set-column-caption --caption`, `set-column-role --role`, or `set-column-type --type` with the same `--work-copy` and `--field` selectors for one column property.
+The column commands also support `--preview` and `--expect-preview`.
+Use `--limit N` to select the first N rows per collection or `--all` to show all rows Tableau returned within the 16 MiB per-response limit.
+The default selects the first 10 rows per collection in exact-name order.
+Failed records remain visible beyond the selected prefix.
+Both `elements` and `work-copy` report how many rows were returned, shown, and omitted.
+`complete` reports whether the provider reads succeeded, and `more_available` reports rows omitted from the view.
+`--full` expands details for the same selection.
+Exact `--field` and `--table` reads have their own scope.
+
+Tableau publishes the entire work copy when an eligible save completes.
+The field edit above changes only the selected work copy.
+For a reviewed file, use `apply-changes --from-changes changes.yaml --preview` and inspect the request groups and intended effects before execution.
+Compatible edits share a request.
+Role edits run before type edits on the same column because a role change can reset its type.
+On failure, TADX stops sending writes and reports the readback and any identified offending elements.
+An acknowledged write whose requested value differs on readback exits nonzero.
+Description removal requires a readback of the empty string, and a repeated removal of a cleared description submits no DELETE.
+Generated `usr:…:qk` fields are readable and appear as non-editable in column inspection.
+Use `work-copy --attempts` to see recorded checkout times, and `work-copy --attempt <id> --verify` to check current reachability for an acknowledged copy.
+An audit reports current TDS observations and separate Metadata API context from the published source when the exact source is known and the managed `datasource.schema` capability is allowed.
+The audit includes up to 100 indexed fields and 100 upstream columns per field, reports omissions and retains observations from a partial metadata read.
+A changes template starts with an empty list and commented examples using observed fields.
+Save as new needs verified project placement and create-only behavior.
+Save overwrite needs a documented request that preserves the original datasource LUID and a revision check that covers its full definition.
+Native TDS/TDSX publication remains available through `tadx content datasource publish`.
+
+Tags have a different target.
+`datasource.add-tag` and `datasource.remove-tag` target membership on the published datasource.
+For example, `./bin/tadx content datasource add-tag --environment dev --id "$SOURCE_LUID" --tag Finance --preview` checks current membership.
+Omitting `--preview` submits the change when consent and policy allow it.
+Use `remove-tag` with the same published LUID and label for removal.
+Use `tadx catalog column update --help` for tagging a physical upstream column by its Catalog identity.
+Tableau's TDS element schema provides no direct field-tag write contract.
+
 ## Explore Pulse authoring
 
 Start from an exact published datasource and inspect its field metadata:

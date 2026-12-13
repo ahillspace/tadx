@@ -3,6 +3,7 @@ package artifact
 import (
 	"archive/zip"
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -167,6 +168,22 @@ func (r contextReaderAt) ReadAt(data []byte, offset int64) (int, error) {
 	return r.source.ReadAt(data, offset)
 }
 
+// encoding/xml accepts duplicate attributes, which XML forbids. Reuse the
+// set across start tags while checking each element independently.
+func duplicateXMLAttribute(attrs []xml.Attr, seen map[xml.Name]struct{}) bool {
+	if len(attrs) < 2 {
+		return false
+	}
+	clear(seen)
+	for _, attr := range attrs {
+		if _, duplicate := seen[attr.Name]; duplicate {
+			return true
+		}
+		seen[attr.Name] = struct{}{}
+	}
+	return false
+}
+
 func validateNativeDatasource(ctx context.Context, source io.Reader) (datasourceDefinition, error) {
 	// Skip only a literal UTF-8 BOM before XML decoding turns character references into text.
 	const bom = "\ufeff"
@@ -183,6 +200,7 @@ func validateNativeDatasource(ctx context.Context, source io.Reader) (datasource
 	}
 	decoder := xml.NewDecoder(reader)
 	var metadata datasourceDefinitionCollector
+	seenAttrs := make(map[xml.Name]struct{})
 	depth, roots := 0, 0
 	for {
 		token, err := decoder.Token()
@@ -193,10 +211,15 @@ func validateNativeDatasource(ctx context.Context, source io.Reader) (datasource
 			if ctx.Err() != nil {
 				return datasourceDefinition{}, ctx.Err()
 			}
-			return datasourceDefinition{}, errors.New("native definition contains invalid XML")
+			line, _ := decoder.InputPos()
+			return datasourceDefinition{}, fmt.Errorf("native definition contains invalid XML on line %d", line)
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
+			if duplicateXMLAttribute(token.Attr, seenAttrs) {
+				line, _ := decoder.InputPos()
+				return datasourceDefinition{}, fmt.Errorf("native definition repeats an XML attribute on line %d", line)
+			}
 			if depth == 0 {
 				roots++
 				if token.Name.Local != "datasource" {
@@ -274,4 +297,27 @@ func primaryPackageEntry(archive *zip.Reader, kind string) (*zip.File, error) {
 		}
 	}
 	return selected, nil
+}
+
+// ReadWorkbookXML reads and validates one bounded plain TWB snapshot for a
+// local schema comparison. Both checks operate on exactly the bytes returned.
+func ReadWorkbookXML(ctx context.Context, path string, limit int64) ([]byte, error) {
+	if !strings.EqualFold(filepath.Ext(path), ".twb") {
+		return nil, errors.New("select a plain .twb file")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	doc, err := readBoundedFile(path, limit)
+	if err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			return nil, fmt.Errorf("read workbook %q: %w", filepath.Base(path), pathErr.Err)
+		}
+		return nil, err
+	}
+	if _, err := walkWorkbookDefinition(ctx, bytes.NewReader(doc), nil, nil); err != nil {
+		return nil, err
+	}
+	return doc, nil
 }

@@ -1,6 +1,7 @@
 # Lineage Metadata API contract evidence
 
-This record freezes the bounded factual lineage contract used by `lineage.pull` and automatic workbook, datasource, and flow pull capture.
+Standalone lineage lets callers choose which kinds of related items they need.
+Pulling a workbook, datasource, or flow also records a smaller graph with the downloaded file.
 The captured official Metadata API guide is `Tableau API Documentation/tableau_metadata_api.md`.
 Its official source is the [Metadata API guide](https://help.tableau.com/current/api/metadata_api/en-us/).
 Its SHA-256 digest is `79e5542a70484f14f5d0a8cf057f16ae7c6b7caf56a582581babb50ece745fc7`.
@@ -35,60 +36,53 @@ The local captures and their line references are historical provenance; see [cap
 - [DatasourceField](https://help.tableau.com/current/api/metadata_api/en-us/reference/datasourcefield.doc.html) defines `remoteField` as a reference to a published datasource field.
 - [Column](https://help.tableau.com/current/api/metadata_api/en-us/reference/column.doc.html) defines its containing `table`.
 
-## Frozen identity contract
+## Starting item
 
-The selected root is first resolved through its authoritative REST LUID.
-Metadata object IDs and REST LUIDs remain separate fields.
-Metadata results never replace REST identity.
-Published content nodes require a separate REST LUID, checked for presence and consistency.
-Physical database and table nodes use only their Metadata IDs; a missing REST LUID is expected for these kinds and is never synthesized.
-Workbook embedded datasource, field, and column nodes also use Metadata IDs without invented REST LUIDs.
-An embedded datasource is never a lineage pull root.
+Start with a workbook, published datasource, or flow.
+An exact REST LUID can identify its kind in a single Metadata API lookup across all three types.
+TADX requires one visible match and checks its identity with REST.
+Supplying the kind with an ID skips the cross-type lookup.
+A name requires both a kind and an exact project path.
+A graph node always carries its Metadata ID.
+The REST LUID is a separate property when Tableau supplies one, so hidden sheets can appear with their Metadata ID alone.
 
-## Frozen lineage scope
+## Choosing the result types
 
-Lineage is factual, bounded, and non-recursive beyond the requested depth.
-Supported roots are one exact workbook, published datasource, or flow.
-Supported directions are `upstream`, `downstream`, and `both`.
-The default depth is one and the maximum depth is three.
-The artifact limit is 500 unique nodes and 1,000 unique directed edges.
-Each Metadata connection page requests at most 100 nodes.
+Run `tadx catalog lineage pull --list-types` to list the accepted names and group members offline.
+With no filter, TADX requests every supported type reachable in the chosen direction and depth.
+Repeat `--type` to combine names and groups, then use `--exclude-type` to remove any of their members.
+The `views` filter selects worksheets.
+The `dashboards` filter selects dashboards.
+The `artifacts` group contains workbooks, published datasources, and flows.
+On workbook and published datasource roots, `--fields` adds fields and columns before exclusions.
+The direction defaults to both, and depth defaults to one with a maximum of three.
+Each hop follows a relationship that Tableau reports.
+Tableau can summarize several dependencies in one upstream or downstream relationship.
 
-Flow-to-flow structure uses linked-flow objects when edge structure is required.
-Workbook, published datasource, and flow roots include the schema's upstream database and table connections.
-Published datasource and flow roots also include downstream database and table connections; Workbook has no corresponding downstream physical connections in the captured schema.
-These are Tableau-reported lineage shortcuts, not assertions that every returned asset is an immediate execution input or output.
-The depth limit counts traversals of these reported relationships, not hidden physical hops inside Tableau's lineage shortcuts.
-Workbook capture retains its direct published datasource, database, and table shortcuts.
-Workbook capture also records reported embedded datasources and `contains` edges from the workbook.
-These containment edges use the same depth-bound asset traversal and never replace a direct shortcut with a longer path.
-At deeper requested depths, a physical table's documented database relationship can connect it to its containing database by Metadata identity.
-Database and table nodes are graph members, not new REST-root selectors or downloadable content artifacts.
-TADX records nodes and directed edges only.
-`lineage pull --fields` adds field evidence for workbook and published datasource roots.
-Flow roots reject `--fields` during input validation.
-Automatic workbook, datasource, and flow pulls remain depth-one asset captures without field enrichment.
-The field pass starts after asset traversal and reads fields only from published or embedded datasources already in the captured asset graph.
-The selected asset direction and depth govern asset traversal; `--fields` adds containment and reported upstream field links within that selected asset scope.
-The field pass does not traverse new published datasources, workbooks, flows, databases, or tables outside that scope.
-Datasource-to-field and table-to-column `contains` edges record verified ownership.
-Calculated field `fieldsConnection`, embedded `remoteField`, and field `upstreamColumnsConnection` supply reported reference edges.
-TADX does not parse formulas to infer edges, acquire dependencies, rewrite packages, or manage flow schedules, runs, connections, credentials, parameters, or owners.
+## Reading the graph
 
-## Completeness contract
+The result counts distinct matches and keeps the starting item and any intermediate items needed to connect them.
+The graph records the kind of relationship and the Tableau property that supplied it.
+Workbook membership, a sheet's direct use of a field, a downstream shortcut, and an owner's attachment carry different labels.
+The effective filter, the requested filter names, the direction, and the depth are saved alongside the graph.
+All-types pulls use the existing lineage artifact location.
+Filtered pulls use a location specific to the effective types, direction, and depth.
+Equivalent filter selections share a location.
+Use `--full` for the IDs and edges or open the saved `lineage.json` for every retained item.
 
-Every connection validates `totalCount`, `nodes`, and `pageInfo.hasNextPage`.
-A connection with another page must provide a new `pageInfo.endCursor`.
-Repeated cursors, repeated nodes within one connection, changing totals, missing fields, GraphQL errors, and incomplete-result warnings prevent a complete claim.
-An incomplete capture remains explicit and retains bounded safe diagnostics.
-Counts are never rendered as zero when the result is unknown.
-The asset graph consumes the shared 500-node and 1,000-edge capacity before optional field nodes and edges.
-Field and column nodes retain their Metadata identities and use the same artifact limits.
-Datasource field connections follow cursors until completion or the graph limit.
-Calculated-field reference and upstream-column connections follow cursors until completion or the shared graph limit.
-If a later page fails or changes identity, the graph retains confirmed evidence and reports an incomplete capture.
-The requested `fields` mode appears in full command output and the existing `metadata.json` and `lineage.json` files.
-Asset-only output omits the `fields` key, preserving its previous shape apart from reported embedded datasources.
+Each result type has a coverage status.
+
+| Status | Meaning |
+| --- | --- |
+| observed | Tableau returned at least one matching item in the checked scope. |
+| empty | The read finished and found zero visible matches. |
+| unavailable | The schema has no supported route in this direction and depth. |
+| incomplete | A permission warning, error, or limit kept TADX from finishing the check. Known matches are retained. |
+
+The graph can hold up to 500 nodes and 1,000 edges.
+Page cursors, changing counts, mismatched identities, and warnings limit what TADX can confirm.
+Preview checks the destination without capturing the graph.
+Automatic workbook, datasource, and flow pulls keep their depth-one asset scope.
 
 ## Verification status
 
@@ -99,7 +93,11 @@ Physical IDs survive without invented REST LUIDs, while graph edges retain their
 Hermetic provider tests cover embedded datasource containment, retained workbook shortcuts, field ownership, calculated references, remote published fields, upstream columns, nested pagination past 100 nodes, and incomplete later pages.
 An app test exercises `--fields` through CLI input, REST root resolution, Metadata HTTP, resource normalization, full output, the persisted lineage artifact, and the saved full result.
 The app test also checks that flow `--fields` fails before workspace setup.
-The captured guide, schema, and hermetic contract tests establish contract-verified evidence without claiming deployment verification.
+A read-only CLI check on one site returned 13 worksheets and two dashboards for a workbook, including ten worksheets without REST IDs.
+A published datasource returned column fields and a file, and an unfiltered flow capture returned 112 nodes.
+A depth-two sheet field instance pull excluded calculations and retained eleven column fields.
+Four of five ID-only lookups succeeded.
+One returned HTTP 400 without a field-specific diagnosis, and a later lookup for that same ID succeeded.
 A build-tagged live test is available for opt-in deployment verification against a configured profile.
 That test stores only the static query, issue codes, counts, and hashed identifiers.
 This evidence record does not claim that the live test has run.

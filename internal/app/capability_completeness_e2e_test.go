@@ -41,7 +41,7 @@ func TestCapabilityListAllMatchesRegistryInventory(t *testing.T) {
 		t.Fatalf("output is not JSON: %v\n%s", err, stdout.String())
 	}
 
-	expected := capability.AllDiscoveries()
+	expected := capability.Registry(nil).AllDiscoveries()
 	if document.Page.Returned != len(expected) || document.Page.Total != len(expected) || document.Page.Limit != 10000 || document.Page.MoreAvailable || document.NextCommand != "" {
 		t.Fatalf("page = %#v, next_command = %q, registry size = %d", document.Page, document.NextCommand, len(expected))
 	}

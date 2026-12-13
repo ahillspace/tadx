@@ -21,6 +21,7 @@ import (
 	"github.com/ahillspace/tadx/internal/cli/progress"
 	"github.com/ahillspace/tadx/internal/contentbatch"
 	"github.com/ahillspace/tadx/internal/errs"
+	"github.com/ahillspace/tadx/internal/jsoncheck"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -555,7 +556,9 @@ func readBatchFile(path string) ([]byte, error) {
 }
 
 func decodeBatchItems(data []byte) ([]map[string]json.RawMessage, error) {
-	if err := uniqueJSONKeys(data); err != nil {
+	// The envelope decodes into a struct with case-insensitive field matching,
+	// while row maps keep exact keys.
+	if err := jsoncheck.UniqueKeys(json.NewDecoder(bytes.NewReader(data)), 8, "items"); err != nil {
 		return nil, fmt.Errorf("invalid batch JSON: %w", err)
 	}
 	var document struct {
@@ -575,58 +578,6 @@ func decodeBatchItems(data []byte) ([]map[string]json.RawMessage, error) {
 		}
 	}
 	return document.Items, nil
-}
-
-func uniqueJSONKeys(data []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	var walk func(int) error
-	walk = func(depth int) error {
-		if depth > 8 {
-			return errors.New("JSON nesting exceeds 8")
-		}
-		token, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		delim, ok := token.(json.Delim)
-		if !ok {
-			return nil
-		}
-		seen := map[string]bool{}
-		for decoder.More() {
-			if delim == '{' {
-				key, err := decoder.Token()
-				if err != nil {
-					return err
-				}
-				name, ok := key.(string)
-				if !ok {
-					return errors.New("invalid object key")
-				}
-				// The envelope decodes into a struct with case-insensitive
-				// field matching, while row maps keep exact keys.
-				if depth == 0 && strings.EqualFold(name, "items") {
-					name = "items"
-				}
-				if seen[name] {
-					return fmt.Errorf("duplicate key %q", name)
-				}
-				seen[name] = true
-			}
-			if err := walk(depth + 1); err != nil {
-				return err
-			}
-		}
-		_, err = decoder.Token()
-		return err
-	}
-	if err := walk(0); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return errors.New("expected exactly one JSON document")
-	}
-	return nil
 }
 
 func batchArguments(command *cobra.Command, item map[string]json.RawMessage) ([]string, int, error) {

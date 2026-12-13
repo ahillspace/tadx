@@ -11,6 +11,7 @@ import (
 
 // PullPreview selects the same source identity and overwrite policy as acquisition.
 type PullPreview struct {
+	Lineage                                                           LineageDocument
 	Workspace, Kind, ResourceKind, Name, LUID, ServerOrigin, SiteLUID string
 	Overwrite                                                         bool
 }
@@ -66,6 +67,7 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 	}
 	root := filepath.Join(workspace, "artifacts", input.Kind)
 	component := ""
+	var scope *lineageScope
 	switch input.Kind {
 	case "workbook":
 		component = identityComponent(input.Name, origin, input.SiteLUID, input.LUID)
@@ -76,11 +78,12 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 	case "pulse-definition":
 		component = pulseDefinitionIdentityComponent(input.Name, origin, input.SiteLUID, input.LUID)
 	case "lineage":
-		if input.ResourceKind != "workbook" && input.ResourceKind != "published_datasource" && input.ResourceKind != "flow" {
+		if !isLineageResourceKind(input.ResourceKind) {
 			return PullPreviewResult{}, errors.New("unsupported lineage root kind")
 		}
 		root = filepath.Join(root, input.ResourceKind)
-		component = lineageIdentityComponent(input.Name, origin, input.SiteLUID, input.ResourceKind, input.LUID)
+		scope = input.Lineage.Selection.scope(input.Lineage.Direction, input.Lineage.Depth)
+		component = lineageIdentityComponent(input.Name, origin, input.SiteLUID, input.ResourceKind, input.LUID, scope)
 	default:
 		return PullPreviewResult{}, errors.New("unsupported acquisition artifact kind")
 	}
@@ -135,7 +138,7 @@ func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLooku
 		case "lineage":
 			var metadata *LineageMetadata
 			var found string
-			found, metadata, err = findStandaloneLineage(root, input.ResourceKind, origin, input.SiteLUID, input.LUID)
+			found, metadata, err = findStandaloneLineage(root, input.ResourceKind, origin, input.SiteLUID, input.LUID, scope)
 			if err == nil && metadata != nil {
 				target, exists = found, true
 				canonical, baseline = filepath.Join(target, metadata.LineagePath), metadata.Fingerprint

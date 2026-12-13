@@ -63,6 +63,7 @@ type Item struct {
 	HasUnmanagedEntries bool
 	managedPaths        []string
 	bundleBaseline      string
+	lineageScope        *lineageScope
 	Warnings            []string
 }
 
@@ -543,6 +544,7 @@ func readArtifactMetadata(ctx context.Context, workspace, kind, directory string
 		item.ServerOrigin, item.SiteLUID = metadata.SourceServerOrigin, metadata.SourceSiteLUID
 		item.SourceEnvironment, item.SourceSite = metadata.SourceEnvironment, metadata.SourceSite
 		item.BaselineFingerprint = metadata.Fingerprint
+		item.lineageScope = metadata.Selection.scope(metadata.Direction, metadata.Depth)
 		canonical, err = inventoryCanonicalPath(directory, metadata.LineagePath, ".json")
 		if err != nil {
 			return Item{}, err

@@ -70,6 +70,9 @@ The following aliases are supported by the CLI command tree.
 | `remove` | `rm` | Remove action. |
 | `schema` | `sch` | Schema action. |
 | `search` | `sea` | Search action. |
+| `set-column-caption` | `scc` | Set a work-copy column caption. |
+| `set-column-role` | `scr` | Set a work-copy column role. |
+| `set-column-type` | `sct` | Set a work-copy column type. |
 | `set-default` | `sdf` | Set-default action. |
 | `status` | `st` | Status action. |
 | `uninstall` | `uni` | Uninstall action. |
@@ -96,6 +99,9 @@ Word-like aliases use two dashes, even when the alias is short.
 
 | Canonical flag | Alias | Meaning |
 | --- | --- | --- |
+| `--exclude-type` | `--exty` | Remove a lineage result type or group. |
+| `--list-types` | `--lty` | List lineage result types and groups. |
+| `--original` | `--ori` | Select the original workbook for comparison. |
 | `--fields` | `--fds` | Include field-level lineage. |
 | `--datasource` | `--ds` | Exact datasource group or selector. |
 | `--no-wait` | `--nwt` | Return local operation status without polling. |

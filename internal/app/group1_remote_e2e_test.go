@@ -329,7 +329,10 @@ func writeGroupOneLineage(t *testing.T, writer http.ResponseWriter, request *htt
 			break
 		}
 	}
-	node := map[string]any{"id": "flow-meta", "luid": "flow-1", "name": "Daily Prep"}
+	node := map[string]any{"__typename": "Flow", "id": "flow-meta", "luid": "flow-1", "name": "Daily Prep"}
+	if writeTypedNeighbors(t, writer, body.Query, node, nil) {
+		return
+	}
 	if field != "" {
 		node[field] = map[string]any{
 			"totalCount": 0,

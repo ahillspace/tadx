@@ -370,6 +370,13 @@ func fileImports(root *os.Root, path string) ([]string, error) {
 }
 
 func forbiddenReason(file, imported, modulePath string) string {
+	if hasPathPrefix(file, "internal/jsoncheck") {
+		dependency, err := build.Default.Import(imported, "", build.FindOnly)
+		if err != nil || !dependency.Goroot {
+			return "JSON input checks must depend only on the standard library"
+		}
+		return ""
+	}
 	if hasPathPrefix(file, "internal/commitguard") {
 		dependency, err := build.Default.Import(imported, "", build.FindOnly)
 		if err != nil || !dependency.Goroot {
@@ -456,6 +463,10 @@ func localImportPath(imported, modulePath string) (string, bool) {
 }
 
 func localImportAllowed(file, imported string) bool {
+	// Batch input and Pulse update both reject ambiguous JSON before decoding.
+	if imported == "internal/jsoncheck" {
+		return matchesExact(file, "internal/cli/batch.go", "internal/app/pulse.go")
+	}
 	// The native updater implements only the update action's runtime port.
 	// It may reuse release metadata and embedded installers, never Tableau wiring.
 	if hasPathPrefix(file, "internal/update") {
@@ -563,12 +574,10 @@ func localImportAllowed(file, imported string) bool {
 		if hasPathPrefix(file, "internal/jobmonitor") {
 			return matchesExact(imported, "internal/fsreplace", "internal/lock", "internal/value")
 		}
-		// Detached operations persist bounded worker state and use the leaf lock
-		// package for cross-process coordination and the leaf replace package to
-		// install records. The composition root is the only higher layer allowed
-		// to consume this durable boundary.
+		// Operation recovery stores worker and work-copy attempts. It shares typed
+		// receipt records, cross-process locks, and durable replacement primitives.
 		if hasPathPrefix(file, "internal/operationrun") {
-			return matchesExact(imported, "internal/fsreplace", "internal/lock")
+			return matchesExact(imported, "internal/fsreplace", "internal/lock", "internal/value")
 		}
 		// Authentication serializes PAT sign-ins with the leaf advisory lock and
 		// replaces the shared sign-in epoch atomically.

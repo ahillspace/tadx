@@ -27,7 +27,15 @@ A controlled live test confirmed that Tableau can return a group-derived subscri
 Do not promise that the result includes every metric followed through a group without supporting evidence.
 Retain confirmed subscription identities when metadata enrichment is incomplete, and report the coverage limitation rather than treating missing details as absent subscriptions.
 
-## Pull and assess edits
+## Update a definition in place
+
+Use `tadx pulse definition update` with the exact environment and definition ID to change its name, description or basic measure field.
+Preview shows the changed fields and their saved and proposed values.
+A measure edit preserves the saved aggregation, date, filters and other specification settings, and changes the meaning of dependent metrics.
+Execution checks for concurrent edits, submits a PATCH to the same definition, and verifies the saved settings.
+Inspect the exact definition after a failed verification before attempting another edit.
+
+## Pull and publish a bundle
 
 Pull writes a local artifact; `--preview` checks bundle scope and local conflicts without writing it.
 Execution retrieves the specifications again and rechecks conflicts; preview does not prove filesystem write access.
@@ -38,7 +46,6 @@ Known bookkeeping metadata is converted to the create document, while unsupporte
 Publish validates destination fields and creates new definition and metric identities, reporting their mapping and leaving originals untouched.
 No followers, principals, values, or insights are transported.
 After reviewing the complete plan, remove --preview only for an authorized recreation.
-Changing local files does not change Tableau; identity-preserving updates remain unsupported.
 For local definition edits, keep `resource.json` and the definition copy in `bundle.json` consistent; publish rejects disagreement before authentication.
 Metric variant edits belong in `bundle.json`.
 
