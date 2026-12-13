@@ -1,10 +1,9 @@
 package pulse
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/ahillspace/tadx/internal/value"
@@ -43,12 +42,9 @@ func (c *Client) ReconcileMetric(ctx context.Context, expected ExpectedMetric) (
 					result.Status = "ownership_mismatch"
 					return result, nil
 				}
-				if raw, exists := metric.Specification["datasource"]; exists {
-					datasource, ok := raw.(map[string]any)
-					if !ok || datasource["id"] != expected.DatasourceLUID {
-						result.Status = "ownership_mismatch"
-						return result, nil
-					}
+				if !value.PulseMetricDatasourceMatches(metric.Specification, expected.DatasourceLUID) {
+					result.Status = "ownership_mismatch"
+					return result, nil
 				}
 				if !sameMetricSpecification(metric.Specification, expected.Specification) {
 					result.Status = "specification_mismatch"
@@ -92,34 +88,26 @@ func (c *Client) ReconcileMetric(ctx context.Context, expected ExpectedMetric) (
 // Compare saved configuration losslessly, allowing only unordered dimensional
 // filters/values and the datasource reference that the server adds to metrics.
 func sameMetricSpecification(saved, requested map[string]any) bool {
-	normalize := func(spec map[string]any) ([]byte, error) {
-		if spec == nil {
-			return nil, errors.New("missing specification")
-		}
-		data, err := json.Marshal(spec)
-		if err != nil {
-			return nil, err
-		}
-		var copy map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
-		if err := decoder.Decode(&copy); err != nil {
-			return nil, err
-		}
-		delete(copy, "datasource")
-		if filters, ok := copy["filters"].([]any); ok {
-			if err := value.NormalizePulseFilterArray(filters); err != nil {
-				return nil, err
-			}
-		}
-		return json.Marshal(copy)
-	}
-	savedJSON, err := normalize(saved)
-	if err != nil {
+	if saved == nil || requested == nil {
 		return false
 	}
-	requestedJSON, err := normalize(requested)
-	return err == nil && bytes.Equal(savedJSON, requestedJSON)
+	saved = maps.Clone(saved)
+	requested = maps.Clone(requested)
+	delete(saved, "datasource")
+	delete(requested, "datasource")
+	if len(saved) != len(requested) {
+		return false
+	}
+	for key, want := range requested {
+		got, ok := saved[key]
+		if !ok {
+			return false
+		}
+		if same, err := value.SamePulseMetricSetting(key, got, want); err != nil || !same {
+			return false
+		}
+	}
+	return true
 }
 
 func statusCode(err error) int {

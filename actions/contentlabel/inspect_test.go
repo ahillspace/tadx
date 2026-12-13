@@ -22,7 +22,7 @@ func TestExactIdentityAndValidation(t *testing.T) {
 		t.Fatal("missing identity contacted reader")
 	}
 	out, e := contentlabel.Inspect(context.Background(), r, contentlabel.InspectInput{ID: "label-1"})
-	if e != nil || out.Item.LUID != r.item.LUID {
+	if e != nil || out.Status != "inspected" || out.Item == nil || out.Item.LUID != r.item.LUID {
 		t.Fatalf("inspect: %+v %v", out, e)
 	}
 	r.item.LUID = "other"

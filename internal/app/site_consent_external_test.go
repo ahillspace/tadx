@@ -29,7 +29,7 @@ func withSiteMutationConsent(t *testing.T, options app.Options, enabled bool) ap
 		cfg.Environments = map[string]config.Environment{"production": {URL: "https://tableau.example.test", Auth: config.Auth{Type: config.AuthTypePAT}}}
 	}
 	for _, environment := range cfg.Environments {
-		if err := cfg.SetMutationSetting(environment, enabled); err != nil {
+		if _, err := cfg.SetMutationSetting(environment, enabled); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -72,7 +72,7 @@ func newRefreshCommand(deps Dependencies) *cobra.Command {
 	}
 	command.Flags().StringVar(&input.Environment, "environment", "", "exact environment alias")
 	command.Flags().StringVar(&input.Site, "site", "", "exact source site content URL")
-	command.Flags().StringSliceVar(&input.Scopes, "scope", nil, "inventory scope; repeat for users, groups, projects, workbooks, datasources, flows, views, or permissions; omit for all")
+	command.Flags().StringSliceVar(&input.Scopes, "scope", nil, "inventory scope; repeat for users, groups, projects, workbooks, datasources, flows, views, or permissions; omit for all except permissions")
 	command.Flags().BoolVar(&input.Preview, "preview", false, "plan the requested cache generation without authentication, hydration, or local cache writes")
 	return command
 }

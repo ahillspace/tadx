@@ -1,13 +1,15 @@
 package definition
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -50,7 +52,8 @@ func publishDatasourceMappings(values []string) (map[string]string, error) {
 	result := map[string]string{}
 	for _, value := range values {
 		source, destination, ok := strings.Cut(value, "=")
-		if !ok || strings.TrimSpace(source) == "" || strings.TrimSpace(destination) == "" || strings.Contains(destination, "=") {
+		if !ok || source == "" || destination == "" || strings.Contains(destination, "=") ||
+			strings.TrimSpace(source) != source || strings.TrimSpace(destination) != destination {
 			return nil, errors.New("mapping must use exact source=destination datasource LUIDs")
 		}
 		if _, exists := result[source]; exists {
@@ -74,25 +77,23 @@ func Publish(ctx context.Context, validator PublishValidator, writer PublishWrit
 	if input.Preview {
 		return output, nil
 	}
-	if err := validator.ValidateDefinition(ctx, document, plan.Metrics); err != nil {
-		output.Status = "invalid"
-		output.Complete = false
-		return output, publishFailureState(input, "revalidation", errs.KindOperation, "Destination datasource field revalidation failed; no objects were created.", err, errs.PhaseValidation, errs.OutcomeNotAttempted)
-	}
 	output.Status = "failed"
 	output.Complete = false
 	created, err := writer.CreateDefinition(ctx, document)
 	if created.LUID != "" {
 		output.Mappings = append(output.Mappings, PublishMapping{Kind: "definition", SourceLUID: plan.SourceDefinitionLUID, DestinationLUID: created.LUID})
 		output.Status = "partial"
-		output.Help = []string{commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", created.LUID)}
-	}
-	if err != nil {
-		outcome := errs.OutcomeUnknown
-		if created.LUID != "" {
-			outcome = errs.OutcomeConfirmed
+		inspect := commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", created.LUID)
+		output.Help = []string{inspect}
+		if err != nil {
+			failure := publishFailureState(input, "create", errs.KindOperation, "The Pulse definition was created, but its default metric could not be resolved.", err, errs.PhaseVerification, errs.OutcomeConfirmed)
+			failure.Resource = created.LUID
+			failure.TableauRequestID = cmp.Or(failure.TableauRequestID, created.RequestID)
+			failure.CorrectiveAction = inspect + "; do not repeat the confirmed create."
+			return output, failure
 		}
-		return output, publishFailureState(input, "create", errs.KindOperation, "Pulse definition creation or default-metric resolution failed. Inspect confirmed identities before retrying; publishing again creates another definition.", err, errs.PhaseSubmission, outcome)
+	} else if err != nil {
+		return output, publishSubmissionFailure(input, "create", "Pulse definition creation failed.", err)
 	}
 	if created.LUID == "" || created.LUID == plan.SourceDefinitionLUID {
 		return output, publishFailureState(input, "identity", errs.KindOperation, "The provider did not return a new authoritative Pulse definition identity.", nil, errs.PhaseSubmission, errs.OutcomeUnknown)
@@ -106,11 +107,11 @@ func Publish(ctx context.Context, validator PublishValidator, writer PublishWrit
 			output.Mappings = append(output.Mappings, PublishMapping{Kind: "metric", SourceLUID: metric.LUID, DestinationLUID: result.LUID})
 		}
 		if err != nil {
-			outcome := errs.OutcomeUnknown
+			const summary = "Pulse bundle publish stopped after a metric creation failure. Confirmed mappings are retained; do not blindly republish."
 			if result.LUID != "" {
-				outcome = errs.OutcomeConfirmed
+				return output, publishFailureState(input, "metric_create", errs.KindOperation, summary, err, errs.PhaseSubmission, errs.OutcomeConfirmed)
 			}
-			return output, publishFailureState(input, "metric_create", errs.KindOperation, "Pulse bundle publish stopped after a metric creation failure. Confirmed mappings are retained; do not blindly republish.", err, errs.PhaseSubmission, outcome)
+			return output, publishSubmissionFailure(input, "metric_create", summary, err)
 		}
 		if result.LUID == "" || result.LUID == metric.LUID {
 			return output, publishFailureState(input, "metric_identity", errs.KindOperation, "The provider did not return a new authoritative Pulse metric identity.", nil, errs.PhaseSubmission, errs.OutcomeUnknown)
@@ -146,11 +147,18 @@ func PublishPrepareBundle(input PublishInput, bundle PublishBundle) (PublishPlan
 	}
 	metrics := make([]PublishMetric, len(bundle.Metrics))
 	seen := map[string]bool{}
+	defaultSeen := false
 	for i, metric := range bundle.Metrics {
 		if metric.LUID == "" || seen[metric.LUID] {
 			return PublishPlan{}, publishFailure(input, "metric_identity", errs.KindUsage, "Metric identities must be nonempty and unique.", nil)
 		}
 		seen[metric.LUID] = true
+		if metric.IsDefault {
+			if defaultSeen {
+				return PublishPlan{}, publishFailure(input, "metrics", errs.KindUsage, "Pulse bundle may contain at most one default metric.", nil)
+			}
+			defaultSeen = true
+		}
 		var specification map[string]json.RawMessage
 		if json.Unmarshal(metric.Specification, &specification) != nil || specification == nil {
 			return PublishPlan{}, publishFailure(input, "metric_specification", errs.KindUsage, "Metric specification must be complete.", nil)
@@ -195,16 +203,29 @@ func publishCreateDocument(configuration []byte, destination string, metricCount
 		case "metadata":
 			document["name"], _ = json.Marshal(metadata.Name)
 			document["description"], _ = json.Marshal(metadata.Description)
-		case "specification", "extension_options", "representation_options", "insights_options", "comparisons", "datasource_goals", "related_links", "certification":
+		case "specification", "extension_options", "representation_options", "insights_options", "comparisons", "datasource_goals", "related_links":
 			document[section] = raw
+		case "certification":
+			var certification map[string]json.RawMessage
+			if json.Unmarshal(raw, &certification) != nil || certification == nil {
+				return nil, "", errors.New("definition.certification must be a JSON object")
+			}
+			// Only the destination can attribute changes to its certification.
+			for _, key := range []string{"modified_by", "modified_at"} {
+				var value *string
+				if audit, exists := certification[key]; exists && (json.Unmarshal(audit, &value) != nil || value == nil) {
+					return nil, "", fmt.Errorf("definition.certification.%s must be a JSON string", key)
+				}
+				delete(certification, key)
+			}
+			document[section], _ = json.Marshal(certification)
 		case "metrics", "tags":
 			var items []json.RawMessage
 			if json.Unmarshal(raw, &items) != nil || items == nil || len(items) != 0 {
 				return nil, "", fmt.Errorf("unsupported source definition observation %q; no field was silently discarded", section)
 			}
 		case "total_metrics":
-			var count string
-			if json.Unmarshal(raw, &count) != nil || count != strconv.Itoa(metricCount) {
+			if !metricTotalMatches(raw, metricCount) {
 				return nil, "", errors.New("source definition metric count differs from the retained bundle variants")
 			}
 		default:
@@ -226,12 +247,20 @@ func publishCreateDocument(configuration []byte, destination string, metricCount
 	return data, metadata.Name, err
 }
 
-func publishFailure(input PublishInput, id string, kind errs.Kind, summary string, cause error) error {
+func publishSubmissionFailure(input PublishInput, id, summary string, cause error) *errs.Error {
+	failure := errs.MutationFailure(*publishFailure(input, id, errs.KindOperation, summary, cause), "")
+	if failure.Outcome == errs.OutcomeNotApplied {
+		failure.CorrectiveAction = "Review the Tableau rejection and correct its cause. Preserve any confirmed destination mappings before publishing again."
+	}
+	return failure
+}
+
+func publishFailure(input PublishInput, id string, kind errs.Kind, summary string, cause error) *errs.Error {
 	return &errs.Error{ID: "pulse.definition.publish." + id, Kind: kind, Operation: "pulse.definition.publish", Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, TableauRequestID: errs.TableauRequestID(cause), Retryable: errs.Bool(false), CorrectiveAction: "Inspect any confirmed destination identities. Correct the bundle or explicit datasource mapping and preview before publishing; never blindly retry an uncertain create.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 }
 
-func publishFailureState(input PublishInput, id string, kind errs.Kind, summary string, cause error, phase errs.Phase, outcome errs.Outcome) error {
-	result := publishFailure(input, id, kind, summary, cause).(*errs.Error)
+func publishFailureState(input PublishInput, id string, kind errs.Kind, summary string, cause error, phase errs.Phase, outcome errs.Outcome) *errs.Error {
+	result := publishFailure(input, id, kind, summary, cause)
 	result.Phase = phase
 	result.Outcome = outcome
 	return result
@@ -286,6 +315,39 @@ type PublishPlan struct {
 	DefinitionConfiguration   json.RawMessage `json:"definition_configuration,omitempty"`
 	Metrics                   []PublishMetric `json:"metrics"`
 	ReviewComplete            bool            `json:"review_complete"`
+}
+
+// SpecificationKey compares prepared, mapped specifications independently of
+// names, presentation and metric variants. Keep unknown specification fields
+// and exact numbers so a narrower create model cannot merge distinct bundles.
+func (p PublishPlan) SpecificationKey() (string, error) {
+	var document struct {
+		Specification map[string]any `json:"specification"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(p.DefinitionConfiguration))
+	decoder.UseNumber()
+	if err := decoder.Decode(&document); err != nil {
+		return "", err
+	}
+	spec := document.Specification
+	basic, _ := spec["basic_specification"].(map[string]any)
+	filters, ok := basic["filters"].([]any)
+	if !ok {
+		return "", errors.New("prepared Pulse definition is missing basic specification filters")
+	}
+	if err := normalizeDefinitionFilters(filters); err != nil {
+		return "", err
+	}
+	temporality, _ := spec["temporality"].(string)
+	spec["temporality"] = definitionTemporality(temporality)
+	if _, exists := spec["is_running_total"]; !exists {
+		spec["is_running_total"] = false
+	}
+	data, err := json.Marshal(spec)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
 type PublishDefinitionResult struct{ LUID, DefaultMetricLUID, RequestID string }

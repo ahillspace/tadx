@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 
+	contentcli "github.com/ahillspace/tadx/internal/cli/content"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -127,7 +128,7 @@ func contentReferenceActionNotes(action *cobra.Command) []string {
 		}
 		return []string{"Limit: fields. --field-id: <=10000, match filters; --table resolves duplicate IDs.", "Descriptions/tags: sourced metadata. Live schema reads attempt cache updates; --cache needs prior live schema observations. Cache refresh omits schema."}
 	case "structure":
-		return []string{"Element: name or chain (worksheet > table). Children: ? optional, * many, + 1+, | one of."}
+		return []string{"Element: name or chain (" + contentcli.StructureExample(resource) + "). Children: ? optional, * many, + 1+, | one of."}
 	case "create":
 		return []string{"Omit parent for top level; omit content-permissions for the server default."}
 	case "move":

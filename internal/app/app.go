@@ -59,24 +59,27 @@ type Options struct {
 	JobDirectory  string
 	// PublicationWorkers enables detached workers for native publish and pull.
 	// The executable enables it; embedders may run actions inline.
-	PublicationWorkers   bool
-	OperationDirectory   string
-	WorkerLauncher       func(context.Context, string, string) error
-	publicationExecution *publicationExecution
-	publicationResult    func(any, bool, int) error
+	PublicationWorkers        bool
+	OperationDirectory        string
+	WorkerLauncher            func(context.Context, string, string) error
+	publicationExecution      *publicationExecution
+	expectedPreparationDigest string
+	publicationResult         func(any, bool, int) error
 }
 
 // Run wires and runs the CLI, renders structured output, and returns an AXI exit code.
 func Run(ctx context.Context, args []string, stdout io.Writer, options Options) (exitCode int) {
 	if len(args) > 0 && args[0] == "__publication-worker" {
-		if len(args) != 3 {
+		if len(args) == 4 && len(args[3]) == 64 {
+			options.expectedPreparationDigest = args[3]
+		} else if len(args) != 3 {
 			return 2
 		}
 		return runPublicationWorker(context.Background(), args[1], args[2], options)
 	}
 	ctx = ensurePublicationScopes(ctx)
-	definitions := capability.All()
-	renderOptions := &cli.RenderOptions{HintConfig: func() string { return options.ConfigPath }}
+	options.ConfigPath = cli.StartupConfigPath(args, options.ConfigPath)
+	renderOptions := &cli.RenderOptions{HintConfig: options.ConfigPath}
 	renderOptions.JSON = hasJSONFlag(args)
 	runtime, err := newRuntime(options)
 	if err != nil {
@@ -85,15 +88,11 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	defer runtime.Close()
 	source := registrySource{runtime: runtime}
 	capture := newLastCapture(runtime)
-	capture.hintConfig = func() string { return hintConfigPath(renderOptions) }
+	capture.hintConfig = hintConfigPath(renderOptions)
 	defer func() {
 		var metadata map[string]any
 		if capture.value != nil && !capture.renderError && capture.operation != "last" {
-			if configuration, err := config.Load(runtime.configPath); err == nil {
-				warnings := configuration.ConfigurationWarnings()
-				metadata = configurationMetadata(warnings, renderOptions.Full, hintConfigPath(renderOptions))
-				capture.metadata = configurationMetadata(warnings, true, hintConfigPath(renderOptions))
-			}
+			metadata = capture.configurationMetadata(renderOptions.Full, hintConfigPath(renderOptions))
 		}
 		if options.publicationResult != nil && capture.value != nil {
 			if err := options.publicationResult(capture.value, capture.renderError, exitCode); err != nil {
@@ -140,14 +139,13 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 		Getter:                capabilityget.New(source),
 		Renderer:              writerRenderer{writer: stdout, options: renderOptions, capture: capture},
 		RenderOptions:         renderOptions,
-		BatchSelectors:        capability.BatchSelectors(),
 		BatchOptions:          capability.BatchOptions(),
 		BatchTargets:          batchTargetResolver{runtime: runtime},
-		ConfigPath:            &runtime.configPath,
 		MutationsEnabled:      false,
 		MutationPolicy:        registryMutationPolicy{},
 		Policy:                runtime.policyDependencies(),
 		ResolveMutationPolicy: runtime.mutationPolicy,
+		DiscoveryPolicy:       source.MutationsEnabled,
 		MutationStatus:        runtime,
 		MutationSetter:        runtime,
 		LastReader:            lastaction.New(managedLastReader{runtime: runtime}),
@@ -200,7 +198,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, options Options) 
 	for index, registration := range registrations {
 		bindings[index] = capability.Binding{CapabilityID: registration.CapabilityID, CommandPath: registration.CommandPath}
 	}
-	if err := capability.ValidateBindings(definitions, bindings); err != nil {
+	if err := capability.ValidateBindings(bindings); err != nil {
 		return renderError(stdout, &errs.Error{Kind: errs.KindRuntime, Operation: "startup", Summary: "Capability registry validation failed.", Cause: err}, renderOptions)
 	}
 	root.SetOut(stdout)
@@ -283,7 +281,20 @@ func (r writerRenderer) Render(value any) error {
 	return output.RenderWithOptions(r.writer, value, output.Options{Full: full, JSON: jsonOutput, ConfigPath: configPath, SavedResult: r.saved, Metadata: r.metadata})
 }
 
-func configurationMetadata(warnings []config.EntryWarning, full bool, configPath string) map[string]any {
+func (c *lastCapture) configurationMetadata(full bool, configPath string) map[string]any {
+	var configuration config.Config
+	var err error
+	// Reads describe the invocation snapshot. Local writes may have repaired
+	// settings since setup, so their warnings must reflect the installed file.
+	if operation, ok := capability.Lookup(c.operation); ok && !operation.LocalWrite {
+		configuration, err = c.runtime.configuration()
+	} else {
+		configuration, err = config.Load(c.runtime.configPath)
+	}
+	if err != nil {
+		return nil
+	}
+	warnings := configuration.ConfigurationWarnings()
 	if len(warnings) == 0 {
 		return nil
 	}
@@ -296,21 +307,18 @@ func configurationMetadata(warnings []config.EntryWarning, full bool, configPath
 		details[index] = warning
 		compact[index] = warning.Summary
 	}
-	metadata := map[string]any{"warnings": compact}
+	c.metadata = map[string]any{"warnings": compact, "configuration_warnings": details}
 	if full {
-		metadata["configuration_warnings"] = details
+		return c.metadata
 	}
-	return metadata
+	return map[string]any{"warnings": compact}
 }
 
 func hintConfigPath(options *cli.RenderOptions) string {
-	if options == nil || options.HintConfig == nil {
+	if options == nil || options.HintConfig == "" {
 		return ""
 	}
-	path := options.HintConfig()
-	if path == "" {
-		return ""
-	}
+	path := options.HintConfig
 	if absolute, err := filepath.Abs(path); err == nil {
 		return absolute
 	}
@@ -521,7 +529,7 @@ func (s *pullService) Execute(ctx context.Context, input workbookops.PullInput) 
 	if err := workbookops.ValidatePullInput(input); err != nil {
 		return workbookops.PullOutput{}, err
 	}
-	resolvedWorkspace, err := resolvePullWorkspace(ctx, s.runtime, "workbook.pull", input.Environment, input.Workspace, "", "")
+	resolvedWorkspace, err := resolvePullWorkspace(ctx, s.runtime, "workbook.pull", input.Environment, input.Workspace, input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot)
 	if err != nil {
 		return workbookops.PullOutput{}, err
 	}
@@ -535,7 +543,8 @@ func (s *pullService) Execute(ctx context.Context, input workbookops.PullInput) 
 	}
 	clients := s.runtime.clients(connection)
 	workbookClient, metadataClient, datasourceClient := clients.workbooks, clients.metadata, clients.datasources
-	projects := s.runtime.discoveryPaths(connection)
+	projects := clients.projectDiscovery
+	ctx = pullProjectResolution(ctx, projects.Adapter, input.Selector)
 	workbooks := resourceworkbook.NewAdapterWithProjectResolver(workbookClient, projects)
 	lineage := resourcelineage.NewAdapter(metadataClient)
 	datasources := resourcedatasource.NewAdapter(datasourceClient)
@@ -550,6 +559,7 @@ func (s *pullService) Execute(ctx context.Context, input workbookops.PullInput) 
 	if input.Preview {
 		downloads = workspacecore.NewTemporaryDownloads()
 	} else {
+		ctx = workspacecore.WithPullDestination(ctx, resolvedWorkspace)
 		downloads = workspacecore.NewDownloads(input.Workspace)
 	}
 	defer downloads.Close()
@@ -559,7 +569,7 @@ func (s *pullService) Execute(ctx context.Context, input workbookops.PullInput) 
 type pullReader struct {
 	workbooks   *resourceworkbook.Adapter
 	datasources *resourcedatasource.Adapter
-	projects    *commandDiscoveryPaths
+	projects    *resourceproject.DiscoveryPaths
 	lineage     *resourcelineage.Adapter
 	downloads   *workspacecore.Downloads
 }
@@ -582,7 +592,7 @@ func (r pullReader) PublishedDatasources(ctx context.Context, download workbooko
 	progress.SetLabel(ctx, "Reading workbook dependencies")
 	references, err := artifact.ReadWorkbookDatasources(ctx, download.Filename, download.Path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", workbookops.ErrUnreadableWorkbook, err)
 	}
 	if len(references) == 0 {
 		return nil, nil
@@ -671,12 +681,11 @@ func (w artifactWriter) WriteBundle(ctx context.Context, workbook workbookops.Pu
 	for index, item := range datasources {
 		bundle.Datasources[index] = artifact.DatasourcePull{Workspace: item.Workspace, Filename: item.Filename, PayloadPath: item.Path, Overwrite: item.Overwrite, Metadata: artifact.DatasourceMetadata{Kind: "datasource", Name: item.Name, TableauID: item.TableauID, SourceServerOrigin: item.ServerOrigin, SourceSiteLUID: item.SiteLUID, SourceEnvironment: item.Environment, SourceSite: item.Site, SourceProjectName: item.ProjectName, SourceProjectID: item.ProjectID}}
 	}
-	result, err := w.bundles.Pull(ctx, bundle)
-	if err != nil {
-		return workbookops.PullArtifactResult{}, err
+	result, pullErr := w.bundles.Pull(ctx, bundle)
+	if pullErr != nil && result.Workbook.ArtifactPath == "" {
+		return workbookops.PullArtifactResult{}, pullErr
 	}
 	dependencies := make([]workbookops.DependencyArtifactResult, len(result.Datasources))
-	pathByLUID := make(map[string]string, len(result.Datasources))
 	for index, item := range result.Datasources {
 		source := datasources[index]
 		canonicalPath, err := artifactWorkspaceRelativePath(source.Workspace, item.CanonicalPath, "datasource", "canonical path")
@@ -684,12 +693,6 @@ func (w artifactWriter) WriteBundle(ctx context.Context, workbook workbookops.Pu
 			return workbookops.PullArtifactResult{}, err
 		}
 		dependencies[index] = workbookops.DependencyArtifactResult{LUID: source.TableauID, Name: source.Name, Path: item.WorkspaceRelativePath, CanonicalPath: canonicalPath, BaselineFingerprint: item.BaselineFingerprint, Warnings: item.Warnings}
-		pathByLUID[source.TableauID] = item.WorkspaceRelativePath
-	}
-	outputReferences := make([]workbookops.PublishedDatasourceRef, len(workbook.PublishedDatasources))
-	for index, item := range workbook.PublishedDatasources {
-		item.LocalArtifactPath = pathByLUID[item.LUID]
-		outputReferences[index] = item
 	}
 	path, err := artifactWorkspaceRelativePath(workbook.Workspace, result.Workbook.ArtifactPath, "workbook", "path")
 	if err != nil {
@@ -706,7 +709,7 @@ func (w artifactWriter) WriteBundle(ctx context.Context, workbook workbookops.Pu
 			return workbookops.PullArtifactResult{}, err
 		}
 	}
-	return workbookops.PullArtifactResult{Path: path, CanonicalPath: canonicalPath, LineagePath: lineagePath, LineageStatus: result.Workbook.LineageStatus, BaselineFingerprint: result.Workbook.BaselineFingerprint, Portability: workbook.Portability, PublishedDatasources: outputReferences, DependenciesAcquired: true, Dependencies: dependencies, Warnings: result.Workbook.Warnings}, nil
+	return workbookops.PullArtifactResult{Path: path, CanonicalPath: canonicalPath, LineagePath: lineagePath, LineageStatus: result.Workbook.LineageStatus, BaselineFingerprint: result.Workbook.BaselineFingerprint, Dependencies: dependencies, Warnings: result.Workbook.Warnings}, pullErr
 }
 
 func workbookLineageDocument(input workbookops.LineageCapture) artifact.LineageDocument {
@@ -752,7 +755,8 @@ func (s *publishService) Execute(ctx context.Context, input workbookops.PublishI
 		if err != nil {
 			return workbookops.PublishOutput{}, capabilitySetupError("workbook.publish.workspace", "workbook.publish", input.Environment, input.Site, "Workbook workspace resolution failed.", "Select or configure an exact workspace, then retry.", err)
 		}
-		managedArtifact, err := artifact.Select(ctx, resolvedWorkspace.Root, artifact.Selector{Path: input.ArtifactPath, Kind: "workbook", LUID: input.ArtifactID, Name: input.ArtifactName})
+		selector := artifact.Selector{Path: input.ArtifactPath, Kind: "workbook", LUID: input.ArtifactID, Name: input.ArtifactName}
+		managedArtifact, err := artifact.Select(ctx, resolvedWorkspace.Root, selector)
 		if err != nil {
 			if _, ambiguous := errors.AsType[*artifact.AmbiguousSelectorError](err); ambiguous {
 				return workbookops.PublishOutput{}, mapArtifactResolutionError("workbook.publish", resolvedWorkspace.Name, input.ArtifactID, err)
@@ -761,7 +765,7 @@ func (s *publishService) Execute(ctx context.Context, input workbookops.PublishI
 		}
 		input.ArtifactPath = filepath.Join(resolvedWorkspace.Root, filepath.FromSlash(managedArtifact.Path))
 		input.WorkspaceName = resolvedWorkspace.Name
-		reader = artifactReader{manager: manager, displayPath: managedArtifact.Path}
+		reader = artifactReader{manager: manager, source: managedPublicationSource(resolvedWorkspace.ID, selector, managedArtifact)}
 	}
 	connection, err := s.runtime.tableauConnection(ctx, input.Environment, true)
 	if err != nil {
@@ -780,13 +784,16 @@ func (s *publishService) Execute(ctx context.Context, input workbookops.PublishI
 		runtime: s.runtime, environment: environment.Alias, serverURL: environment.URL, site: environment.SiteContentURL, sourcePath: input.ArtifactPath, lifecycle: &lifecycle,
 	}
 	if managed, ok := reader.(artifactReader); ok {
-		bridge.sourcePath = managed.displayPath
+		bridge.sourcePath = managed.source.Path
 	}
 	action := workbookops.NewPublish(reader, bridge, bridge)
 	out, err := action.Execute(ctx, input, preview)
-	if out.Result != nil && out.Result.Status != "" && lifecycle != nil {
+	if result := out.Result; result != nil && result.Status != "" && lifecycle != nil {
 		var saveErr error
-		out.Result.ReceiptPath, saveErr = lifecycle.record(ctx, out.Result.Status, out.Result.WorkbookLUID, out.Result.TableauRequestID, out.Result.Verification)
+		result.ReceiptPath, saveErr = lifecycle.record(ctx, publicationResult{
+			status: result.Status, resourceID: result.WorkbookLUID, requestID: result.TableauRequestID,
+			verification: result.Verification, name: result.WorkbookName, projectID: result.ProjectLUID,
+		})
 		err = errors.Join(err, saveErr)
 	}
 	return out, err
@@ -808,14 +815,17 @@ func capabilitySetupError(id, operation, environment, site, summary, fallbackAct
 }
 
 type artifactReader struct {
-	manager     *artifact.WorkbookManager
-	displayPath string
+	source  publicationSource
+	manager *artifact.WorkbookManager
 }
 
 func (r artifactReader) ReadWorkbook(ctx context.Context, path string) (workbookops.PublishArtifact, error) {
 	item, err := r.manager.Read(ctx, path)
-	if err == nil && r.displayPath != "" {
-		item.Path = r.displayPath
+	if err == nil {
+		err = r.source.check(ctx, item.TableauID, item.Fingerprint)
+	}
+	if err == nil && r.source.Path != "" {
+		item.Path = r.source.Path
 	}
 	return workbookops.PublishArtifact{Path: item.Path, PayloadPath: item.PayloadPath, Filename: item.Filename, Size: item.Size, Name: item.Name, TableauID: item.TableauID, Fingerprint: item.Fingerprint, SourceEnvironment: item.SourceEnvironment, SourceSite: item.SourceSite, SourceProjectName: item.SourceProjectName, SourceProjectID: item.SourceProjectID, Datasources: publishDatasources(item.Datasources)}, err
 }

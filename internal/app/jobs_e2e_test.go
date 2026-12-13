@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -15,6 +16,57 @@ import (
 	"github.com/ahillspace/tadx/internal/jobmonitor"
 	"github.com/ahillspace/tadx/internal/value"
 )
+
+func TestJobRefreshWithoutInitialProgress(t *testing.T) {
+	for _, tc := range []struct {
+		verb, status string
+		reads        int32
+	}{
+		{"inspect", "pending", 1},
+		{"cancel", "preview", 1},
+		{"wait", "failed", 2},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			var reads atomic.Int32
+			options := cancelJobFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected job request: %s", r.Method)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				if reads.Add(1) == 1 {
+					io.WriteString(w, `<tsResponse><job id="refresh" type="RefreshExtract"/></tsResponse>`)
+					return
+				}
+				io.WriteString(w, `<tsResponse><job id="refresh" type="RefreshExtract" progress="100" finishCode="1" completedAt="2026-12-13T12:34:56Z"/></tsResponse>`)
+			})
+			options.JobDirectory = t.TempDir()
+			args := []string{"job", tc.verb, "--environment", "production", "--id", "refresh", "--json"}
+			if tc.verb == "cancel" {
+				args = append(args, "--preview")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			var out strings.Builder
+			code := app.Run(ctx, args, &out, options)
+			var got struct {
+				Status    string
+				Job       value.JobStatus
+				Confirmed bool
+			}
+			if err := json.Unmarshal([]byte(out.String()), &got); err != nil || code != 0 || got.Status != tc.status || reads.Load() != tc.reads || got.Job.ID != "refresh" || got.Job.Type != "RefreshExtract" || got.Confirmed {
+				t.Fatalf("code=%d reads=%d output=%s", code, reads.Load(), out.String())
+			}
+			if tc.verb == "wait" {
+				if got.Job.Status != "failed" || got.Job.FinishCode == nil || *got.Job.FinishCode != 1 {
+					t.Fatalf("lost terminal observation: %s", out.String())
+				}
+			} else if got.Job.Status != "pending" || got.Job.Progress != nil || got.Job.FinishCode != nil {
+				t.Fatalf("unexpected initial observation: %s", out.String())
+			}
+		})
+	}
+}
 
 func TestJobInspectCancelAndWaitUseExactRemoteJobs(t *testing.T) {
 	var gets, cancels, pendingCancels, signins, observedGets atomic.Int32
@@ -183,5 +235,33 @@ func TestJobInspectRejectsConflictingSelectorsBeforeSetup(t *testing.T) {
 	code := app.Run(t.Context(), []string{"job", "inspect", "--id", "job-1", "--operation-id", "run-1"}, &output, app.Options{ConfigPath: filepath.Join(t.TempDir(), "config.yaml")})
 	if code == 0 || !strings.Contains(output.String(), "job.inspect.selector") {
 		t.Fatalf("code=%d output=%s", code, output.String())
+	}
+}
+
+func TestJobWaitTerminalIDChecksSelectedEnvironment(t *testing.T) {
+	store := jobmonitor.Store{Directory: t.TempDir()}
+	path, err := store.Save(t.Context(), jobmonitor.Receipt{
+		Version: 1, Operation: "workbook.publish", Environment: "production",
+		Server: "https://original.example.test/", Site: "team-site", SiteID: "site-1",
+		CoordinationKey: "fixture-coordination", AcceptedAt: time.Now().UTC(),
+		Observation: value.JobStatus{ID: "job-1", Type: "PublishWorkbook", Status: "succeeded"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := app.Options{JobDirectory: store.Directory, ConfigPath: writePhaseOneConfigWithSite(t, "https://original.example.test", "team-site")}
+	args := []string{"job", "wait", "--environment", "production", "--site", "team-site", "--id", "job-1"}
+	var matched strings.Builder
+	if code := app.Run(t.Context(), args, &matched, options); code != 0 || !strings.Contains(matched.String(), "status: succeeded") {
+		t.Fatalf("matching server code=%d output=%s", code, matched.String())
+	}
+	options.ConfigPath = writePhaseOneConfigWithSite(t, "https://other.example.test", "team-site")
+	var mismatch strings.Builder
+	if code := app.Run(t.Context(), args, &mismatch, options); code == 0 || !strings.Contains(mismatch.String(), "job.wait.target") || strings.Contains(mismatch.String(), "succeeded") || strings.Contains(mismatch.String(), "job inspect") {
+		t.Fatalf("changed server code=%d output=%s", code, mismatch.String())
+	}
+	var exact strings.Builder
+	if code := app.Run(t.Context(), []string{"job", "wait", "--receipt", path}, &exact, options); code != 0 || !strings.Contains(exact.String(), "status: succeeded") {
+		t.Fatalf("exact receipt code=%d output=%s", code, exact.String())
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -146,10 +147,15 @@ func (c *pulseCommands) ListPulseDefinitions(ctx context.Context, input pulsedef
 			return pulsedefinition.ListOutput{}, capabilitySetupError("pulse.definition.list.cache.setup", "pulse.definition.list", input.Environment, "", "Cache Pulse definition setup failed.", "Verify the selected environment and cache configuration.", err)
 		}
 		input.Environment, input.Site = environment.Alias, environment.SiteContentURL
-		reader := &cachePulseDefinitionListReader{store: c.runtime.cacheStore(environment), environment: environment.Alias, site: environment.SiteContentURL}
+		session, err := c.runtime.cacheStore(environment).OpenResourceRead(ctx, input.Environment, input.Site)
+		if err != nil {
+			return pulsedefinition.ListOutput{}, cacheReadError("pulse.definition.list", input.Environment, input.Site, err)
+		}
+		defer session.Close()
+		reader := &cachePulseListReader{session: session, environment: input.Environment, site: input.Site}
 		output, err := pulsedefinition.List(ctx, reader, input)
 		if err == nil {
-			output.Source = reader.source
+			output.Source = cacheReadSource(reader.source)
 		}
 		return output, err
 	}
@@ -236,7 +242,6 @@ func (c *pulseCommands) PreparePulseDefinitionPull(ctx context.Context, input pu
 	}
 	resolved.Workspace = workspace.Name
 	resolved.LUID = item.LUID
-	resolved.ExpectedWorkspaceID, resolved.ExpectedWorkspaceRoot = workspace.ID, workspace.Root
 	resolved.ExpectedArtifactPath = target.Path
 	return resolved, batchinput.Target{WorkspaceID: workspace.ID, WorkspaceRoot: workspace.Root, ResourceKind: "pulse-definition", ResourceID: target.Path}, nil
 }
@@ -250,6 +255,7 @@ func (c *pulseCommands) resolvePulseDefinitionPull(ctx context.Context, input pu
 		return input, workspace, pulseConnection{}, err
 	}
 	input.Workspace = workspace.Root
+	input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot = workspace.ID, workspace.Root
 	input.WorkspaceName = workspace.Name
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -265,9 +271,6 @@ func (c *pulseCommands) resolvePulseDefinitionPull(ctx context.Context, input pu
 }
 
 func (c *pulseCommands) CreatePulseDefinition(ctx context.Context, input pulsedefinition.CreateInput, preview bool) (pulsedefinition.CreateOutput, error) {
-	if err := pulsedefinition.CreateValidateInput(&input); err != nil {
-		return pulsedefinition.CreateOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return pulsedefinition.CreateOutput{}, remoteSetupError("pulse.definition.create", input.Environment, input.Site, connection.environment, err)
@@ -311,10 +314,15 @@ func (c *pulseCommands) ListPulseMetrics(ctx context.Context, input pulsemetric.
 			return pulsemetric.ListOutput{}, capabilitySetupError("pulse.metric.list.cache.setup", "pulse.metric.list", input.Environment, "", "Cache Pulse metric setup failed.", "Verify the selected environment and cache configuration.", err)
 		}
 		input.Environment, input.Site = environment.Alias, environment.SiteContentURL
-		reader := &cachePulseMetricListReader{store: c.runtime.cacheStore(environment), environment: environment.Alias, site: environment.SiteContentURL}
+		session, err := c.runtime.cacheStore(environment).OpenResourceRead(ctx, input.Environment, input.Site)
+		if err != nil {
+			return pulsemetric.ListOutput{}, cacheReadError("pulse.metric.list", input.Environment, input.Site, err)
+		}
+		defer session.Close()
+		reader := &cachePulseListReader{session: session, environment: input.Environment, site: input.Site}
 		output, err := pulsemetric.List(ctx, reader, input)
 		if err == nil {
-			output.Source = reader.source
+			output.Source = cacheReadSource(reader.source)
 		}
 		return output, err
 	}
@@ -368,15 +376,12 @@ func (c *pulseCommands) InspectPulseMetric(ctx context.Context, input pulsemetri
 }
 
 func (c *pulseCommands) ForkPulseMetric(ctx context.Context, input pulsemetric.ForkInput, preview bool) (pulsemetric.ForkOutput, error) {
-	if err := pulsemetric.ForkValidateInput(&input); err != nil {
-		return pulsemetric.ForkOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return pulsemetric.ForkOutput{}, remoteSetupError("pulse.metric.fork", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site, input.SiteLUID = connection.environment.Alias, connection.environment.SiteContentURL, connection.siteLUID
-	adapter := &pulseMetricMutationAdapter{pulseMetricGetAdapter: &pulseMetricGetAdapter{client: connection.client}, schema: connection.schema}
+	adapter := &pulseMetricMutationAdapter{client: connection.client, schema: connection.schema}
 	return pulsemetric.Fork(ctx, adapter, adapter, adapter, input, preview)
 }
 
@@ -409,16 +414,13 @@ func (c *pulseCommands) ListPulseMetricFollowers(ctx context.Context, input puls
 		return output, err
 	}
 	output.Source = liveSource(c.runtime.now)
-	if err := c.writePulseFollowers(ctx, connection.environment, input.MetricLUID, reader.items); err != nil {
+	if err := c.writePulseFollowers(ctx, connection.environment, output.MetricLUID, output.Subscriptions); err != nil {
 		output.Warnings = append(output.Warnings, "The live follower snapshot could not be cached; the previous cached snapshot was preserved.")
 	}
 	return output, nil
 }
 
 func (c *pulseCommands) FollowPulseMetric(ctx context.Context, input pulsemetric.FollowInput, preview bool) (pulsemetric.FollowOutput, error) {
-	if err := pulsemetric.FollowValidateInput(input); err != nil {
-		return pulsemetric.FollowOutput{}, err
-	}
 	principalCapability := "admin.user.inspect"
 	if input.GroupLUID != "" {
 		principalCapability = "admin.group.inspect"
@@ -436,9 +438,6 @@ func (c *pulseCommands) FollowPulseMetric(ctx context.Context, input pulsemetric
 }
 
 func (c *pulseCommands) UnfollowPulseMetric(ctx context.Context, input pulsemetric.UnfollowInput, preview bool) (pulsemetric.UnfollowOutput, error) {
-	if err := pulsemetric.UnfollowValidateInput(input); err != nil {
-		return pulsemetric.UnfollowOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return pulsemetric.UnfollowOutput{}, remoteSetupError("pulse.metric.unfollow", input.Environment, input.Site, connection.environment, err)
@@ -449,9 +448,6 @@ func (c *pulseCommands) UnfollowPulseMetric(ctx context.Context, input pulsemetr
 }
 
 func (c *pulseCommands) DeletePulseMetric(ctx context.Context, input pulsemetric.DeleteInput) (pulsemetric.DeleteOutput, error) {
-	if err := pulsemetric.DeleteValidateInput(input); err != nil {
-		return pulsemetric.DeleteOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return pulsemetric.DeleteOutput{}, remoteSetupError("pulse.metric.delete", input.Environment, input.Site, connection.environment, err)
@@ -546,6 +542,10 @@ func (r *pulseDefinitionPullReader) GetDefinition(ctx context.Context, luid stri
 		}
 		for _, summary := range page.Metrics {
 			metric := byID[summary.LUID]
+			if summary.DefaultKnown && metric.DefaultKnown && summary.IsDefault != metric.IsDefault {
+				// Leave the inventory incomplete when the two reads disagree.
+				return result, nil
+			}
 			specification, err := json.Marshal(metric.Specification)
 			if err != nil {
 				return result, err
@@ -574,34 +574,39 @@ type pulseDefinitionArtifactWriter struct {
 }
 
 func (w pulseDefinitionArtifactWriter) WriteDefinition(ctx context.Context, input pulsedefinition.PullArtifact) (pulsedefinition.PullArtifactResult, error) {
-	bundle := pulseDefinitionBundle(input)
-	data, err := json.MarshalIndent(bundle, "", "  ")
+	data, err := encodePulseDefinitionBundle(input)
 	if err != nil {
 		return pulsedefinition.PullArtifactResult{}, err
 	}
 	result, err := w.manager.Pull(ctx, artifact.PulseDefinitionPull{
-		Workspace: input.Workspace, Configuration: input.Configuration, Bundle: append(data, '\n'), Overwrite: input.Overwrite,
+		Workspace: input.Workspace, Configuration: input.Configuration, Bundle: data, Overwrite: input.Overwrite,
 		ExpectedWorkspaceID: input.ExpectedWorkspaceID, ExpectedPath: input.ExpectedPath,
 		Metadata: artifact.PulseDefinitionMetadata{Kind: "pulse-definition", Name: input.Name, TableauID: input.DefinitionLUID, DatasourceLUID: input.DatasourceLUID, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: input.Environment, SourceSite: input.Site},
 	})
 	if err != nil {
 		return pulsedefinition.PullArtifactResult{}, err
 	}
-	return pulsedefinition.PullArtifactResult{Path: result.WorkspaceRelativePath, CanonicalPath: result.CanonicalPath, BaselineFingerprint: result.BaselineFingerprint}, nil
+	return pulsedefinition.PullArtifactResult{Path: result.WorkspaceRelativePath, CanonicalPath: result.CanonicalPath, BaselineFingerprint: result.BaselineFingerprint, Warnings: result.Warnings}, nil
 }
 
-func pulseDefinitionBundle(input pulsedefinition.PullArtifact) artifact.PulseBundle {
+func encodePulseDefinitionBundle(input pulsedefinition.PullArtifact) ([]byte, error) {
 	bundle := artifact.PulseBundle{Version: 1, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, DefinitionLUID: input.DefinitionLUID, DatasourceReferences: []string{input.DatasourceLUID}, Definition: input.Configuration, Metrics: make([]artifact.PulseBundleMetric, len(input.Metrics))}
 	for i, metric := range input.Metrics {
 		bundle.Metrics[i] = artifact.PulseBundleMetric{LUID: metric.LUID, DefinitionLUID: metric.DefinitionLUID, IsDefault: metric.IsDefault, Specification: metric.Specification}
 	}
-	return bundle
+	data, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 type pulseDefinitionMutationAdapter struct{ client *tableaupulse.Client }
 
 func (a *pulseDefinitionMutationAdapter) FindDefinitions(ctx context.Context, datasourceLUID string) ([]pulsedefinition.CreateCandidate, error) {
 	result := []pulsedefinition.CreateCandidate{}
+	seenIDs := map[string]bool{}
+	seenTokens := map[string]bool{}
 	token := ""
 	for pageNumber := 0; pageNumber < 100; pageNumber++ {
 		page, err := a.client.ListDefinitions(ctx, tableaupulse.PageRequest{PageSize: 100, PageToken: token})
@@ -609,6 +614,10 @@ func (a *pulseDefinitionMutationAdapter) FindDefinitions(ctx context.Context, da
 			return nil, err
 		}
 		for _, item := range page.Definitions {
+			if seenIDs[item.LUID] {
+				return nil, errors.New("Pulse definition collision scan returned a duplicate definition identity")
+			}
+			seenIDs[item.LUID] = true
 			if item.DatasourceLUID == datasourceLUID {
 				result = append(result, pulsedefinition.CreateCandidate{LUID: item.LUID, Name: item.Name, MeasureField: item.MeasureField, Aggregation: item.Aggregation, TimeDimension: item.TimeDimension, Temporality: item.Temporality, RunningTotal: item.RunningTotal, FixedFilters: item.FixedFilters, FixedFiltersKnown: item.FixedFiltersKnown})
 			}
@@ -616,6 +625,10 @@ func (a *pulseDefinitionMutationAdapter) FindDefinitions(ctx context.Context, da
 		if page.NextPageToken == "" {
 			return result, nil
 		}
+		if seenTokens[page.NextPageToken] || strings.TrimSpace(page.NextPageToken) == "" {
+			return nil, errors.New("Pulse definition collision scan returned an invalid or repeated continuation token")
+		}
+		seenTokens[page.NextPageToken] = true
 		token = page.NextPageToken
 	}
 	return nil, errors.New("Pulse definition collision scan exceeded 100 pages")
@@ -647,10 +660,6 @@ func (v *pulseDefinitionFieldValidator) ResolveDefinitionFields(ctx context.Cont
 	if err != nil {
 		return references, err
 	}
-	fields := make(map[string][]fieldcatalog.Field, len(schema.Fields))
-	for _, field := range schema.Fields {
-		fields[field.ID] = append(fields[field.ID], field)
-	}
 	dimensionEnd := 2 + len(references.AllowedDimensions)
 	selectors := make([]string, 0, dimensionEnd+len(references.FilterFields))
 	selectors = append(selectors, references.MeasureField, references.TimeDimension)
@@ -660,43 +669,37 @@ func (v *pulseDefinitionFieldValidator) ResolveDefinitionFields(ctx context.Cont
 	if err != nil {
 		return references, err
 	}
+	if err := validatePulseMeasure(resolved[0], references.Aggregation); err != nil {
+		return references, fmt.Errorf("measure field: %w", err)
+	}
+	if err := validatePulseField(resolved[1], "date"); err != nil {
+		return references, fmt.Errorf("time dimension: %w", err)
+	}
 	references.MeasureField, references.TimeDimension = resolved[0].ID, resolved[1].ID
 	references.AllowedDimensions = make([]string, dimensionEnd-2)
 	for i, field := range resolved[2:dimensionEnd] {
+		if err := validatePulseField(field, "dimension"); err != nil {
+			return references, fmt.Errorf("allowed dimension %q: %w", field.ID, err)
+		}
 		references.AllowedDimensions[i] = field.ID
 	}
 	references.FilterFields = make([]string, len(resolved)-dimensionEnd)
 	for i, field := range resolved[dimensionEnd:] {
+		if err := validatePulseField(field, "dimension"); err != nil {
+			return references, fmt.Errorf("fixed filter field %q: %w", field.ID, err)
+		}
 		references.FilterFields[i] = field.ID
 	}
-	return references, v.validateFields(fields, references)
+	return references, nil
 }
 
-func (v *pulseDefinitionFieldValidator) validateFields(fields map[string][]fieldcatalog.Field, references pulsedefinition.CreateFieldReferences) error {
-	aggregation := strings.ToUpper(strings.TrimSpace(references.Aggregation))
-	if aggregation == "" {
-		aggregation = "AGGREGATION_SUM"
-	}
+func validatePulseMeasure(measure fieldcatalog.Field, aggregation string) error {
 	measureRoles := []string{"measure"}
 	if aggregation == "AGGREGATION_COUNT" || aggregation == "AGGREGATION_COUNT_DISTINCT" {
 		measureRoles = append(measureRoles, "dimension")
 	}
-	measure, err := exactPulseField(fields, references.MeasureField, measureRoles...)
-	if err != nil {
-		return fmt.Errorf("measure field: %w", err)
-	}
-	if _, err := exactPulseField(fields, references.TimeDimension, "date"); err != nil {
-		return fmt.Errorf("time dimension: %w", err)
-	}
-	for _, fieldID := range references.AllowedDimensions {
-		if _, err := exactPulseField(fields, fieldID, "dimension"); err != nil {
-			return fmt.Errorf("allowed dimension %q: %w", fieldID, err)
-		}
-	}
-	for _, fieldID := range references.FilterFields {
-		if _, err := exactPulseField(fields, fieldID, "dimension"); err != nil {
-			return fmt.Errorf("fixed filter field %q: %w", fieldID, err)
-		}
+	if err := validatePulseField(measure, measureRoles...); err != nil {
+		return err
 	}
 	if measure.RequiresUserAggregation && aggregation != "AGGREGATION_USER" {
 		return fmt.Errorf("field %q is already aggregated; use --aggregation USER", measure.ID)
@@ -710,25 +713,20 @@ func (v *pulseDefinitionFieldValidator) validateFields(fields map[string][]field
 	return nil
 }
 
-func exactPulseField(fields map[string][]fieldcatalog.Field, id string, roles ...string) (fieldcatalog.Field, error) {
-	id = strings.TrimSpace(id)
-	matches := fields[id]
-	if len(matches) != 1 {
-		return fieldcatalog.Field{}, fmt.Errorf("exact field ID %q matched %d fields", id, len(matches))
-	}
-	field := matches[0]
+func validatePulseField(field fieldcatalog.Field, roles ...string) error {
+	id := field.ID
 	if field.Excluded || field.Role == "excluded" {
 		if field.ExclusionReason == "table_calc" && len(roles) > 0 && roles[0] == "measure" {
-			return fieldcatalog.Field{}, fmt.Errorf("field %q is a table calculation; table calculations cannot be used as Pulse measures", id)
+			return fmt.Errorf("field %q is a table calculation; table calculations cannot be used as Pulse measures", id)
 		}
-		return fieldcatalog.Field{}, fmt.Errorf("field %q is excluded: %s", id, field.ExclusionReason)
+		return fmt.Errorf("field %q is excluded: %s", id, field.ExclusionReason)
 	}
 	for _, role := range roles {
 		if field.Role == role {
-			return field, nil
+			return nil
 		}
 	}
-	return fieldcatalog.Field{}, fmt.Errorf("field %q has role %q, expected %q", id, field.Role, strings.Join(roles, " or "))
+	return fmt.Errorf("field %q has role %q, expected %q", id, field.Role, strings.Join(roles, " or "))
 }
 
 func numericPulseType(value string) bool {
@@ -773,8 +771,17 @@ func (a *pulseMetricGetAdapter) GetMetric(ctx context.Context, luid string) (pul
 }
 
 type pulseMetricMutationAdapter struct {
-	*pulseMetricGetAdapter
+	client *tableaupulse.Client
 	schema *resourcedatasource.SchemaAdapter
+}
+
+func (a *pulseMetricMutationAdapter) GetMetric(ctx context.Context, luid string) (pulsemetric.Metric, error) {
+	item, err := a.client.GetMetric(ctx, luid)
+	if err != nil {
+		return pulsemetric.Metric{}, err
+	}
+	// Fork takes its own copy before editing the specification.
+	return pulsemetric.Metric{LUID: item.LUID, DefinitionLUID: item.DefinitionLUID, SiteLUID: item.SiteLUID, Specification: item.Specification}, nil
 }
 
 func (a *pulseMetricMutationAdapter) ResolveFilterFields(ctx context.Context, datasource string, selectors []string) ([]string, error) {
@@ -823,7 +830,6 @@ type pulseFollowerAdapter struct {
 	*pulseMetricGetAdapter
 	checkCapability func(string) error
 	adminClient     *tableauadmin.Client
-	items           []tableaupulse.Subscription
 }
 
 func (a *pulseFollowerAdapter) ResolveMetric(ctx context.Context, luid string) (pulsemetric.FollowMetric, error) {
@@ -864,7 +870,6 @@ func (a *pulseFollowerAdapter) ListSubscriptions(ctx context.Context, metricLUID
 	if err != nil {
 		return nil, err
 	}
-	a.items = append([]tableaupulse.Subscription(nil), items...)
 	result := make([]pulsemetric.Subscription, len(items))
 	for index, item := range items {
 		result[index] = pulsemetric.Subscription{LUID: item.LUID, MetricLUID: item.MetricLUID, FollowerType: item.FollowerType, FollowerLUID: item.FollowerLUID, FollowerName: item.FollowerName, RequestID: item.TableauRequestID}
@@ -881,10 +886,23 @@ func definitionListItem(item tableaupulse.Definition) pulsedefinition.ListDefini
 	return pulsedefinition.ListDefinition{LUID: item.LUID, Name: item.Name, Description: item.Description, DatasourceLUID: item.DatasourceLUID, MeasureField: item.MeasureField, Aggregation: item.Aggregation, TimeDimension: item.TimeDimension, AllowedDimensions: append([]string(nil), item.AllowedDimensions...)}
 }
 
+// Pulse configurations and specifications may contain numbers outside float64 precision.
+func decodePulseJSON(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("unexpected data after Pulse JSON value")
+	}
+	return nil
+}
+
 func definitionGetItem(item tableaupulse.Definition) (pulsedefinition.Definition, error) {
 	configuration := map[string]any{}
 	if len(item.Configuration) != 0 {
-		if err := json.Unmarshal(item.Configuration, &configuration); err != nil {
+		if err := decodePulseJSON(item.Configuration, &configuration); err != nil {
 			return pulsedefinition.Definition{}, fmt.Errorf("decode Pulse definition configuration: %w", err)
 		}
 	}
@@ -899,34 +917,54 @@ func definitionObservation(item tableaupulse.Definition) pulsedefinition.Definit
 }
 
 func metricListItem(item tableaupulse.Metric) pulsemetric.ListMetric {
-	return pulsemetric.ListMetric{LUID: item.LUID, Name: item.Name, DefinitionLUID: item.DefinitionLUID, IsDefault: item.IsDefault, Specification: cloneJSONMap(item.Specification)}
+	metric := pulsemetric.ListMetric{LUID: item.LUID, Name: item.Name, DefinitionLUID: item.DefinitionLUID, Specification: cloneJSONMap(item.Specification)}
+	if item.DefaultKnown {
+		metric.IsDefault = new(item.IsDefault)
+	}
+	return metric
 }
 
 func metricGetItem(item tableaupulse.Metric) pulsemetric.Metric {
 	return pulsemetric.Metric{LUID: item.LUID, Name: item.Name, DefinitionLUID: item.DefinitionLUID, SiteLUID: item.SiteLUID, IsDefault: item.IsDefault, DefaultKnown: item.DefaultKnown, Specification: cloneJSONMap(item.Specification), Configuration: append([]byte(nil), item.Configuration...), RequestID: item.TableauRequestID}
 }
 
-type cachePulseDefinitionListReader struct {
-	store       *cache.Store
+type cachePulseListReader struct {
+	session     *cache.ResourceReadSession
 	environment string
 	site        string
-	source      *readsource.Metadata
+	source      cache.ResourceResult
 }
 
-func (r *cachePulseDefinitionListReader) ListDefinitions(ctx context.Context, request pulsedefinition.ListPageRequest) (pulsedefinition.ListPage, error) {
+func (r *cachePulseListReader) readPage(ctx context.Context, query cache.ResourceQuery) (cache.ResourceResult, error) {
+	query.Environment, query.Site = r.environment, r.site
+	page, err := r.session.ReadResources(ctx, query)
+	if err != nil {
+		return cache.ResourceResult{}, err
+	}
+	// Scope metadata is fixed by the snapshot, but freshness is page-local.
+	previous := r.source
+	r.source = page
+	r.source.Entries = nil
+	r.source.Stale = previous.Stale || page.Stale
+	if previous.NewestObserved.After(page.NewestObserved) {
+		r.source.NewestObserved = previous.NewestObserved
+	}
+	return page, nil
+}
+
+func (r *cachePulseListReader) ListDefinitions(ctx context.Context, request pulsedefinition.ListPageRequest) (pulsedefinition.ListPage, error) {
 	offset, err := pulseCacheOffset(request.PageToken)
 	if err != nil {
 		return pulsedefinition.ListPage{}, err
 	}
-	result, err := r.store.ReadResources(ctx, cache.ResourceQuery{Environment: r.environment, Site: r.site, Kind: pulseDefinitionKind, Offset: offset, Limit: request.PageSize})
+	result, err := r.readPage(ctx, cache.ResourceQuery{Kind: pulseDefinitionKind, Offset: offset, Limit: request.PageSize})
 	if err != nil {
 		return pulsedefinition.ListPage{}, cacheReadError("pulse.definition.list", r.environment, r.site, err)
 	}
-	r.source = cacheReadSource(result)
 	items := make([]pulsedefinition.ListDefinition, len(result.Entries))
 	for index, entry := range result.Entries {
 		var item tableaupulse.Definition
-		if err := json.Unmarshal(entry.Payload, &item); err != nil {
+		if err := decodePulseJSON(entry.Payload, &item); err != nil {
 			return pulsedefinition.ListPage{}, fmt.Errorf("decode cache Pulse definition %q: %w", entry.LUID, err)
 		}
 		items[index] = definitionListItem(item)
@@ -948,34 +986,26 @@ func (r *cachePulseDefinitionGetReader) GetDefinition(ctx context.Context, luid 
 	}
 	r.source = cacheRecordSource(result, result.Entries[0])
 	var item tableaupulse.Definition
-	if err := json.Unmarshal(result.Entries[0].Payload, &item); err != nil {
+	if err := decodePulseJSON(result.Entries[0].Payload, &item); err != nil {
 		return pulsedefinition.Definition{}, fmt.Errorf("decode cache Pulse definition %q: %w", luid, err)
 	}
 	item.TableauRequestID = ""
 	return definitionGetItem(item)
 }
 
-type cachePulseMetricListReader struct {
-	store       *cache.Store
-	environment string
-	site        string
-	source      *readsource.Metadata
-}
-
-func (r *cachePulseMetricListReader) ListMetrics(ctx context.Context, definitionLUID string, request pulsemetric.ListPageRequest) (pulsemetric.ListPage, error) {
+func (r *cachePulseListReader) ListMetrics(ctx context.Context, definitionLUID string, request pulsemetric.ListPageRequest) (pulsemetric.ListPage, error) {
 	offset, err := pulseCacheOffset(request.PageToken)
 	if err != nil {
 		return pulsemetric.ListPage{}, err
 	}
-	result, err := r.store.ReadResources(ctx, cache.ResourceQuery{Environment: r.environment, Site: r.site, Kind: pulseMetricKind, ProjectPath: definitionLUID, Offset: offset, Limit: request.PageSize})
+	result, err := r.readPage(ctx, cache.ResourceQuery{Kind: pulseMetricKind, ProjectPath: definitionLUID, Offset: offset, Limit: request.PageSize})
 	if err != nil {
 		return pulsemetric.ListPage{}, cacheReadError("pulse.metric.list", r.environment, r.site, err)
 	}
-	r.source = cacheReadSource(result)
 	items := make([]pulsemetric.ListMetric, len(result.Entries))
 	for index, entry := range result.Entries {
 		var item tableaupulse.Metric
-		if err := json.Unmarshal(entry.Payload, &item); err != nil {
+		if err := decodePulseJSON(entry.Payload, &item); err != nil {
 			return pulsemetric.ListPage{}, fmt.Errorf("decode cache Pulse metric %q: %w", entry.LUID, err)
 		}
 		items[index] = metricListItem(item)
@@ -997,7 +1027,7 @@ func (r *cachePulseMetricGetReader) GetMetric(ctx context.Context, luid string) 
 	}
 	r.source = cacheRecordSource(result, result.Entries[0])
 	var item tableaupulse.Metric
-	if err := json.Unmarshal(result.Entries[0].Payload, &item); err != nil {
+	if err := decodePulseJSON(result.Entries[0].Payload, &item); err != nil {
 		return pulsemetric.Metric{}, fmt.Errorf("decode cache Pulse metric %q: %w", luid, err)
 	}
 	item.TableauRequestID = ""
@@ -1069,12 +1099,9 @@ type pulseFollowerSnapshot struct {
 	Subscriptions []pulsemetric.Subscription `json:"subscriptions"`
 }
 
-func (c *pulseCommands) writePulseFollowers(ctx context.Context, environment config.Environment, metricLUID string, items []tableaupulse.Subscription) error {
+func (c *pulseCommands) writePulseFollowers(ctx context.Context, environment config.Environment, metricLUID string, items []pulsemetric.Subscription) error {
 	observedAt := c.runtime.now().UTC()
-	snapshot := pulseFollowerSnapshot{Version: 1, MetricLUID: metricLUID, Subscriptions: make([]pulsemetric.Subscription, 0, len(items))}
-	for _, item := range items {
-		snapshot.Subscriptions = append(snapshot.Subscriptions, pulsemetric.Subscription{LUID: item.LUID, MetricLUID: item.MetricLUID, FollowerType: item.FollowerType, FollowerLUID: item.FollowerLUID, FollowerName: item.FollowerName})
-	}
+	snapshot := pulseFollowerSnapshot{Version: 1, MetricLUID: metricLUID, Subscriptions: items}
 	entry, err := resourceEntry(environment.Alias, environment.SiteContentURL, pulseFollowerSnapshotKind, metricLUID, metricLUID, "", "", "detail", observedAt, snapshot)
 	if err != nil {
 		return err
@@ -1109,9 +1136,7 @@ func cloneJSONMap(input map[string]any) map[string]any {
 		return nil
 	}
 	var output map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if decoder.Decode(&output) != nil {
+	if decodePulseJSON(data, &output) != nil {
 		return nil
 	}
 	return output

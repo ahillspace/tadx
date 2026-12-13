@@ -20,6 +20,8 @@ type ListInput struct {
 	Categories        []string
 }
 type ListReader interface {
+	// GetLabels returns a caller-owned slice of canonical attachments for the
+	// requested target, each with a unique, nonempty LUID.
 	GetLabels(context.Context, value.LabelTarget, []string) ([]value.ContentLabel, error)
 }
 type ListOutput struct {
@@ -94,7 +96,7 @@ func ValidateListInput(in ListInput) error {
 	return nil
 }
 func List(ctx context.Context, reader ListReader, in ListInput) (ListOutput, error) {
-	out := ListOutput{Status: "listed", Environment: in.Environment, Site: in.Site, Target: ListRequestedTarget{Type: in.Type, TargetID: in.TargetID, Categories: slices.Clone(in.Categories)}}
+	out := ListOutput{Status: "failed", Environment: in.Environment, Site: in.Site, Target: ListRequestedTarget{Type: in.Type, TargetID: in.TargetID, Categories: slices.Clone(in.Categories)}}
 	if reader == nil {
 		return out, listUsage("label reader is not configured")
 	}
@@ -105,19 +107,6 @@ func List(ctx context.Context, reader ListReader, in ListInput) (ListOutput, err
 	if len(items) > 10000 {
 		return out, listFailure(in.Environment, in.Site, fmt.Errorf("label collection exceeds 10000-item bound"))
 	}
-	seen := map[string]bool{}
-	for i := range items {
-		items[i].Type = value.CanonicalContentType(items[i].Type)
-		v := items[i]
-		if v.LUID == "" || v.TargetLUID != in.TargetID || v.Type != in.Type {
-			return out, listFailure(in.Environment, in.Site, fmt.Errorf("label target mismatch: requested type=%q target=%q, returned attachment=%q type=%q target=%q", in.Type, in.TargetID, v.LUID, v.Type, v.TargetLUID))
-		}
-		if seen[v.LUID] {
-			return out, listFailure(in.Environment, in.Site, fmt.Errorf("duplicate label identity"))
-		}
-		seen[v.LUID] = true
-	}
-	items = append([]value.ContentLabel{}, items...)
 	slices.SortFunc(items, func(a, b value.ContentLabel) int { return cmp.Compare(a.LUID, b.LUID) })
 	limit := in.Limit
 	if in.All {
@@ -134,11 +123,12 @@ func List(ctx context.Context, reader ListReader, in ListInput) (ListOutput, err
 	if out.MoreAvailable {
 		out.NextCommand = listNextCommand(in, out.Total)
 	}
+	out.Status = "listed"
 	out.Returned = len(items)
 	return out, nil
 }
 func listNextCommand(in ListInput, total int) string {
-	args := []string{"content", "label", "list", "--type", in.Type, "--target-id", in.TargetID, "--limit", strconv.Itoa(total)}
+	args := []string{"catalog", "label", "list", "--type", in.Type, "--target-id", in.TargetID, "--limit", strconv.Itoa(total)}
 	for _, category := range in.Categories {
 		args = append(args, "--category", category)
 	}

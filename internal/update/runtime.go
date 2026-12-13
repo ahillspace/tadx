@@ -83,18 +83,22 @@ func (r Runtime) Install(ctx context.Context, release action.Release, targets []
 	if err != nil {
 		return err
 	}
-	expected := "tadx"
-	if runtime.GOOS == "windows" {
-		expected += ".exe"
-	}
-	if !strings.EqualFold(filepath.Base(executable), expected) {
-		return errors.New("run tadx update from the installed tadx executable")
+	if !installerExecutableName(runtime.GOOS, filepath.Base(executable)) {
+		return action.ErrInvalidExecutable
 	}
 	program, err := installerProgram()
 	if err != nil {
 		return err
 	}
 	return install(ctx, runtime.GOOS, program, filepath.Dir(executable), release, targets, r.runner())
+}
+
+func installerExecutableName(platform, name string) bool {
+	if platform == "windows" {
+		return strings.EqualFold(name, "tadx.exe")
+	}
+	// The Unix installer always replaces the literal path <install-dir>/tadx.
+	return name == "tadx"
 }
 
 type runner func(context.Context, time.Duration, string, ...string) ([]byte, error)
@@ -151,9 +155,10 @@ func install(ctx context.Context, platform, program, directory string, release a
 	if err = os.WriteFile(scriptPath, []byte(script), 0600); err != nil {
 		return err
 	}
-	args := []string{scriptPath, "--version", release.Version, "--install-dir", directory, "--no-modify-path", "--no-completion"}
+	tag := "v" + release.Version
+	args := []string{scriptPath, "--version", tag, "--install-dir", directory, "--no-modify-path", "--no-completion"}
 	if platform == "windows" {
-		args = []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-Version", release.Version, "-InstallDir", directory, "-NoModifyPath", "-NoCompletion", "-Target", strings.Join(targets, ",")}
+		args = []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-Version", tag, "-InstallDir", directory, "-NoModifyPath", "-NoCompletion", "-Target", strings.Join(targets, ",")}
 	} else {
 		for _, target := range targets {
 			args = append(args, "--target", target)
@@ -198,8 +203,9 @@ func runProcess(ctx context.Context, timeout time.Duration, environment []string
 	defer scope.close()
 	cmd.WaitDelay = 3 * time.Second
 	out := &capture{limit: 16 * 1024}
+	diagnostics := &capture{limit: out.limit}
 	cmd.Stdout = out
-	cmd.Stderr = out
+	cmd.Stderr = diagnostics
 	err = cmd.Start()
 	if err == nil {
 		if startErr := scope.started(); startErr != nil {
@@ -211,6 +217,13 @@ func runProcess(ctx context.Context, timeout time.Duration, environment []string
 	}
 	if ctx.Err() != nil {
 		return out.body, ctx.Err()
+	}
+	// Successful stdout may contain JSON. On failure prioritize stderr,
+	// retaining stdout within the same diagnostic limit.
+	if err != nil && len(diagnostics.body) > 0 {
+		diagnostics.Write([]byte("\n"))
+		diagnostics.Write(out.body)
+		return diagnostics.body, err
 	}
 	return out.body, err
 }

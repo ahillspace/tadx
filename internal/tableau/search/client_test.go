@@ -210,3 +210,33 @@ func TestSearchDoesNotTreatNumericSearchAssociationIDsAsLUIDs(t *testing.T) {
 		t.Fatal("accepted a native search ID as a Tableau LUID")
 	}
 }
+
+func TestSearchShortPagesRequireEndOfResultsOrWindow(t *testing.T) {
+	const first = `{"content":{"luid":"wb-1","type":"workbook","name":"A"}}`
+	const second = `{"content":{"luid":"wb-2","type":"workbook","name":"B"}}`
+	for _, test := range []struct {
+		name      string
+		page      int
+		body      string
+		wantError bool
+	}{
+		{"gap before next page", 0, `{"items":[` + first + `],"limit":3,"pageIndex":0,"startIndex":0,"total":4,"next":"/api/-/search?page=1"}`, true},
+		{"end of results", 0, `{"items":[` + first + `],"limit":3,"pageIndex":0,"startIndex":0,"total":1}`, false},
+		{"end of window", 666, `{"items":[` + first + `,` + second + `],"limit":3,"pageIndex":666,"startIndex":1998,"total":2001}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := newClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writer.Header().Set("X-Tableau-Request-Id", "short-page")
+				_, _ = io.WriteString(writer, test.body)
+			}), "3.29")
+			page, err := client.Search(t.Context(), tableausearch.Request{Types: []string{"workbook"}, Limit: 3, Page: test.page})
+			if test.wantError {
+				if err == nil || tableau.RequestID(err) != "short-page" {
+					t.Fatalf("expected pagination error with request ID, got %v", err)
+				}
+			} else if err != nil || page.HasNext {
+				t.Fatalf("expected terminal page, got %+v, err=%v", page, err)
+			}
+		})
+	}
+}

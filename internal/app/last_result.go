@@ -17,7 +17,7 @@ type lastCapture struct {
 	enabled     bool
 	saved       bool
 	renderError bool
-	hintConfig  func() string
+	hintConfig  string
 	metadata    map[string]any
 }
 
@@ -49,11 +49,7 @@ func (c *lastCapture) save(code int) error {
 	if !c.enabled || c.value == nil {
 		return nil
 	}
-	configPath := ""
-	if c.hintConfig != nil {
-		configPath = c.hintConfig()
-	}
-	data, err := output.SnapshotWithOptions(c.value, lastcommand.MaxBytes/2, output.Options{ConfigPath: configPath, Metadata: c.metadata})
+	data, err := output.SnapshotWithOptions(c.value, lastcommand.MaxBytes/2, output.Options{ConfigPath: c.hintConfig, Metadata: c.metadata})
 	record := value.SavedExecution{RecordedAt: c.now().UTC(), Operation: c.operation, ExitCode: code, Result: data}
 	if c.runtime != nil {
 		record.RequiredCapabilities = c.runtime.managedChecks.snapshot()

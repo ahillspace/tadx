@@ -109,6 +109,58 @@ func TestAdapterListsOneBoundedWorkbookPage(t *testing.T) {
 	}
 }
 
+func TestWorkbookListsRejectMissingProjectWithoutPersonalSpace(t *testing.T) {
+	c := &inventoryClient{page: tableauworkbook.WorkbookPage{
+		Page:  tableauworkbook.Page{Number: 1, Size: 25, Total: 1},
+		Items: []tableauworkbook.Workbook{{LUID: "wb-1", Name: "Unlocated"}},
+	}}
+	adapter := resource.NewAdapterWithProjectResolver(c, projectPaths{})
+	for _, project := range []string{"", "project-1"} {
+		_, err := adapter.ListWorkbooks(t.Context(), tableauworkbook.ListRequest{PageNumber: 1, PageSize: 25, ProjectLUID: project})
+		if err == nil || !strings.Contains(err.Error(), "authoritative project LUID") {
+			t.Errorf("project %q: error = %v", project, err)
+		}
+	}
+}
+
+func TestWorkbookListIdentityChecksBeforeProjectFiltering(t *testing.T) {
+	first := tableauworkbook.Workbook{LUID: "wb-1", Name: "Ops", ProjectLUID: "other"}
+	conflict := first
+	conflict.Name = "Changed"
+	const conflictErr = `Tableau workbook list returned conflicting records for LUID "wb-1"`
+	for _, tc := range []struct {
+		name, project string
+		second        tableauworkbook.Workbook
+		wantErr       string
+	}{
+		{"page keeps equivalent rows", "", first, ""},
+		{"page rejects conflicts", "", conflict, conflictErr},
+		{"scan rejects conflicts", "target", conflict, conflictErr},
+		{"scan rejects equivalent rows", "target", first, `Tableau workbook list returned repeated LUID "wb-1"`},
+		{"missing project precedes conflict", "target", tableauworkbook.Workbook{LUID: "wb-1", Name: "Ops"}, `workbook "Ops" with LUID "wb-1" omitted its authoritative project LUID`},
+		{"missing workbook precedes project", "", tableauworkbook.Workbook{Name: "Ops"}, `workbook "Ops" omitted its authoritative LUID`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &inventoryClient{page: tableauworkbook.WorkbookPage{
+				Page:  tableauworkbook.Page{Number: 1, Size: 2, Total: 2},
+				Items: []tableauworkbook.Workbook{first, tc.second},
+			}}
+			paths := &batchedProjectPaths{projectPaths: projectPaths{"other": "Other"}}
+			adapter := resource.NewAdapterWithProjectResolver(c, paths)
+			page, err := adapter.ListWorkbooks(t.Context(), tableauworkbook.ListRequest{PageNumber: 1, PageSize: 2, ProjectLUID: tc.project})
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr || paths.calls != 0 {
+					t.Fatalf("error = %v, want %q before path resolution, calls = %d", err, tc.wantErr, paths.calls)
+				}
+				return
+			}
+			if err != nil || page.Total != 2 || len(page.Items) != 2 {
+				t.Fatalf("page = %#v, error = %v", page, err)
+			}
+		})
+	}
+}
+
 func TestAdapterListsWorkbookPageWithOneProjectHierarchyResolution(t *testing.T) {
 	c := &inventoryClient{page: tableauworkbook.WorkbookPage{
 		Page: tableauworkbook.Page{Number: 1, Size: 25, Total: 2},
@@ -203,6 +255,22 @@ func TestAdapterRejectsWorkbookPaginationDrift(t *testing.T) {
 	_, err := adapter.ResolveWorkbook(context.Background(), identity.Selector{Name: "Finance"})
 	if err == nil || !strings.Contains(err.Error(), "pagination total changed") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestAdapterRejectsWorkbookPageOverlapBeforeClearingDestination(t *testing.T) {
+	other := tableauworkbook.Workbook{LUID: "wb-other", Name: "Other", ProjectLUID: "project-1"}
+	source := tableauworkbook.Workbook{LUID: "wb-source", Name: "Sales, Ops", ProjectLUID: "project-1"}
+	adapter := resource.NewAdapterWithProjectResolver(client{pages: map[int]tableauworkbook.WorkbookPage{
+		1: {Page: tableauworkbook.Page{Number: 1, Size: 1, Total: 3}, Items: []tableauworkbook.Workbook{other}},
+		2: {Page: tableauworkbook.Page{Number: 2, Size: 1, Total: 3}, Items: []tableauworkbook.Workbook{source}},
+		3: {Page: tableauworkbook.Page{Number: 3, Size: 1, Total: 3}, Items: []tableauworkbook.Workbook{other}},
+	}}, projectPaths{"project-1": "Ops"})
+	if _, err := adapter.ResolveWorkbook(t.Context(), identity.Selector{Name: source.Name}); err == nil || !strings.Contains(err.Error(), "pagination") {
+		t.Errorf("ResolveWorkbook() error = %v", err)
+	}
+	if _, err := adapter.FindWorkbooks(t.Context(), source.Name, "project-2"); err == nil || !strings.Contains(err.Error(), "pagination") {
+		t.Errorf("FindWorkbooks() error = %v", err)
 	}
 }
 
@@ -358,6 +426,22 @@ func TestAdapterUsesExactGetForWorkbookLUID(t *testing.T) {
 	}
 	if workbook.LUID != "wb-1" || getCalls != 1 || listCalls != 0 {
 		t.Fatalf("workbook = %#v, get calls = %d, list calls = %d", workbook, getCalls, listCalls)
+	}
+}
+
+func TestAdapterLimitsPartialWorkbookEvidenceToExactDestinationReads(t *testing.T) {
+	adapter := resource.NewAdapter(client{workbooks: map[string]tableauworkbook.Workbook{
+		"wb-1": {LUID: "wb-1", Name: "Finance"},
+		"wb-2": {LUID: "wb-other", Name: "Finance"},
+		"wb-3": {Name: "Finance"},
+	}})
+	if _, err := adapter.ResolveWorkbook(t.Context(), identity.Selector{LUID: "wb-1"}); err == nil {
+		t.Fatal("selected workbook without a project LUID")
+	}
+	for _, id := range []string{"wb-2", "wb-3"} {
+		if _, err := adapter.ReadWorkbookDestination(t.Context(), id); err == nil {
+			t.Fatalf("accepted unverified destination for %s", id)
+		}
 	}
 }
 

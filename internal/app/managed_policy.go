@@ -58,17 +58,28 @@ func (r managedLastReader) Read(ctx context.Context) (value.SavedExecution, erro
 	if err != nil {
 		return record, err
 	}
-	if err := r.runtime.checkManagedCapability(record.Operation); err != nil {
+	checked := map[string]bool{}
+	check := func(id string) error {
+		if checked[id] {
+			return nil
+		}
+		if err := r.runtime.checkManagedCapability(id); err != nil {
+			return err
+		}
+		checked[id] = true
+		return nil
+	}
+	if err := check(record.Operation); err != nil {
 		return value.SavedExecution{}, err
 	}
 	for _, id := range record.RequiredCapabilities {
-		if err := r.runtime.checkManagedCapability(id); err != nil {
+		if err := check(id); err != nil {
 			return value.SavedExecution{}, err
 		}
 	}
-	if record.Operation == "search.run" {
+	if record.Operation == "search.run" && (!checked["admin.user.list"] || !checked["admin.group.list"]) {
 		for _, id := range legacySearchPrerequisites(record.Result) {
-			if err := r.runtime.checkManagedCapability(id); err != nil {
+			if err := check(id); err != nil {
 				return value.SavedExecution{}, err
 			}
 		}
@@ -76,7 +87,7 @@ func (r managedLastReader) Read(ctx context.Context) (value.SavedExecution, erro
 	return record, nil
 }
 
-// Old search snapshots have no prerequisite ledger. Inspect only the known
+// The search prerequisite ledger may be missing or incomplete. Inspect only the known
 // search row shape, including the partial-result envelope, never owner fields.
 func legacySearchPrerequisites(data json.RawMessage) []string {
 	type row struct {
@@ -289,7 +300,7 @@ func (r *runtimeDependencies) ValidateCandidate(ctx context.Context, path string
 	if err != nil {
 		return policyops.ValidationOutput{}, &errs.Error{ID: "policy.validate.invalid", Kind: errs.KindUsage, Operation: "policy.validate", Resource: filepath.ToSlash(path), Summary: "Candidate policy is invalid.", Cause: err, Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false), CorrectiveAction: "Correct the candidate schema or capability IDs. No policy was activated."}
 	}
-	return policyops.ValidationOutput{Status: "valid", Candidate: filepath.ToSlash(path), AllowedCapabilities: len(doc.AllowedCapabilities), RemoteMutations: doc.RemoteMutations, Help: []string{"Schema and capability IDs are valid. This file is not activated or trusted; an administrator must deploy it with protected ownership and permissions.", "tadx policy status"}}, nil
+	return policyops.ValidationOutput{Status: "valid", Candidate: filepath.ToSlash(path), AllowedCapabilities: len(doc.AllowedCapabilities), RemoteMutations: doc.RemoteMutations, Help: []string{"Schema and capability IDs are valid. Validation does not activate the file or check whether it is active or protected.", "tadx policy status"}}, nil
 }
 
 func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string) (policyops.SamplesOutput, error) {
@@ -311,11 +322,19 @@ func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return out, policyToolError("policy.samples", "The output directory could not be created.", err)
 	}
+	// Preserve traversal through symlinks and parent components without
+	// requiring read permission on the directory. A bare Windows drive
+	// such as C: names its current directory only without a separator.
+	bareDrive := filepath.VolumeName(directory) == directory && !filepath.IsAbs(directory)
+	if !bareDrive && !os.IsPathSeparator(directory[len(directory)-1]) {
+		directory += string(filepath.Separator)
+	}
+	candidatePath := func(name string) string { return directory + name + ".json" }
 	names := []string{"read-only", "read-write-no-admin", "superuser"}
 	// Reject existing targets before writing any candidate, then create exclusively
 	// to preserve the same protection against races.
 	for _, name := range names {
-		if _, err := os.Lstat(filepath.Join(directory, name+".json")); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(candidatePath(name)); !errors.Is(err, os.ErrNotExist) {
 			if err == nil {
 				err = errors.New("candidate already exists")
 			}
@@ -335,18 +354,20 @@ func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string
 		if err != nil {
 			return out, policySampleWriteError(out, err)
 		}
-		filePath := filepath.Join(directory, name+".json")
-		file, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		file, err := os.OpenFile(candidatePath(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return out, policySampleWriteError(out, err)
 		}
+		out.Status = "partial"
+		filePath := filepath.ToSlash(file.Name())
 		_, writeErr := file.Write(append(data, '\n'))
 		closeErr := file.Close()
 		if err := errors.Join(writeErr, closeErr); err != nil {
-			return out, policySampleWriteError(out, err)
+			failure := policySampleWriteError(out, err)
+			failure.Resource = filePath
+			return out, failure
 		}
-		out.Files = append(out.Files, filepath.ToSlash(filePath))
-		out.Status = "partial"
+		out.Files = append(out.Files, filePath)
 	}
 	out.Status = "created"
 	return out, nil
@@ -354,6 +375,6 @@ func (r *runtimeDependencies) WriteSamples(ctx context.Context, directory string
 func policyToolError(operation, summary string, cause error) error {
 	return &errs.Error{ID: operation + ".failed", Kind: errs.KindOperation, Operation: operation, Summary: summary, Cause: cause, Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false), CorrectiveAction: "Review the candidate path and reported error; no active managed policy was changed."}
 }
-func policySampleWriteError(out policyops.SamplesOutput, cause error) error {
+func policySampleWriteError(out policyops.SamplesOutput, cause error) *errs.Error {
 	return &errs.Error{ID: "policy.samples.write", Kind: errs.KindOperation, Operation: "policy.samples", Summary: "Policy sample creation stopped.", Cause: cause, Completed: out.Files, Phase: errs.PhasePersistence, Outcome: errs.OutcomeUnknown, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the returned files and output directory before retrying; existing files are never overwritten."}
 }

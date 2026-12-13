@@ -68,3 +68,26 @@ func TestMapArtifactResolutionErrorCarriesBoundedCandidatesInJSON(t *testing.T) 
 		t.Fatalf("cause was not concise: %#v", document.Error)
 	}
 }
+
+func TestMapArtifactResolutionErrorPreservesExplicitConfigInBothStatusHints(t *testing.T) {
+	err := mapArtifactResolutionError("workspace.artifact.delete", "demo", "wb-1", &artifact.AmbiguousSelectorError{})
+	var rendered bytes.Buffer
+	if renderErr := output.RenderError(&rendered, err, output.Options{JSON: true, ConfigPath: "other registry/config.yaml"}); renderErr != nil {
+		t.Fatal(renderErr)
+	}
+	var document struct {
+		Output struct {
+			FullStatusCommand string `json:"full_status_command"`
+		} `json:"output"`
+		Error struct {
+			CorrectiveAction string `json:"corrective_action"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rendered.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	const want = "tadx --config 'other registry/config.yaml' workspace status --workspace demo --full"
+	if document.Output.FullStatusCommand != want || !strings.Contains(document.Error.CorrectiveAction, want) {
+		t.Fatalf("status hints lost the selected config: %s", rendered.String())
+	}
+}

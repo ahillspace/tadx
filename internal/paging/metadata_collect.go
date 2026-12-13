@@ -1,6 +1,7 @@
 package paging
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
@@ -19,16 +20,56 @@ type MetadataResult[T any] struct {
 	TableauRequestID string
 }
 
+// MetadataRows tracks distinct rows of one resource kind across Metadata API pages.
+type MetadataRows[T any] struct {
+	items        []T
+	byMetadataID map[string]int
+	byLUID       map[string]int
+}
+
+// Len counts distinct rows before any local filtering.
+func (r *MetadataRows[T]) Len() int { return len(r.items) }
+
+// Add accepts an identical repeat without counting it again. Either identifier
+// must agree with the whole row previously observed in its own namespace.
+func (r *MetadataRows[T]) Add(id value.MetadataIdentity, item T) (added bool, err error) {
+	if strings.TrimSpace(cmp.Or(id.MetadataID, id.LUID)) == "" {
+		return false, fmt.Errorf("metadata item has no authoritative identity")
+	}
+	prior, ok := r.byMetadataID[id.MetadataID]
+	if !ok {
+		prior, ok = r.byLUID[id.LUID]
+	}
+	if ok {
+		if !reflect.DeepEqual(r.items[prior], item) {
+			return false, fmt.Errorf("conflicting duplicate metadata identity")
+		}
+		return false, nil
+	}
+	if r.byMetadataID == nil {
+		r.byMetadataID = make(map[string]int)
+		r.byLUID = make(map[string]int)
+	}
+	if id.MetadataID != "" {
+		r.byMetadataID[id.MetadataID] = len(r.items)
+	}
+	if id.LUID != "" {
+		r.byLUID[id.LUID] = len(r.items)
+	}
+	r.items = append(r.items, item)
+	return true, nil
+}
+
 // CollectMetadata traverses bounded metadata pages and preserves confirmed partial results.
 // Callers own request selectors, user-facing bounds, and error and output projections.
-func CollectMetadata[T any](ctx context.Context, limit int, read func(context.Context, int, string) (value.MetadataPage[T], error), identity func(T) string) (result MetadataResult[T], err error) {
-	result.Items = []T{}
+func CollectMetadata[T any](ctx context.Context, limit int, read func(context.Context, int, string) (value.MetadataPage[T], error), identity func(T) value.MetadataIdentity) (result MetadataResult[T], err error) {
+	rows := MetadataRows[T]{items: []T{}}
+	defer func() { result.Items = rows.items }()
 	cursor := ""
 	seen := map[string]bool{}
-	identities := map[string]T{}
 	var coverage MetadataCoverage
 	for pageNumber := 0; pageNumber < 1000; pageNumber++ {
-		size := min(100, limit-len(result.Items))
+		size := min(100, limit-rows.Len())
 		page, err := read(ctx, size, cursor)
 		if err != nil {
 			return result, err
@@ -39,21 +80,12 @@ func CollectMetadata[T any](ctx context.Context, limit int, read func(context.Co
 			return result, fmt.Errorf("inconsistent metadata page")
 		}
 		for _, item := range page.Items {
-			key := identity(item)
-			if strings.TrimSpace(key) == "" {
-				return result, fmt.Errorf("metadata item has no authoritative identity")
+			if _, err := rows.Add(identity(item), item); err != nil {
+				return result, err
 			}
-			if prior, ok := identities[key]; ok {
-				if !reflect.DeepEqual(prior, item) {
-					return result, fmt.Errorf("conflicting duplicate metadata identity")
-				}
-				continue
-			}
-			identities[key] = item
-			result.Items = append(result.Items, item)
 		}
 		result.Total = page.Total
-		if err := coverage.Page(page.Total, len(identities), page.NextCursor == ""); err != nil {
+		if err := coverage.Page(page.Total, rows.Len(), page.NextCursor == ""); err != nil {
 			return result, err
 		}
 		result.Complete = page.Complete && page.NextCursor == ""
@@ -65,7 +97,7 @@ func CollectMetadata[T any](ctx context.Context, limit int, read func(context.Co
 			return result, fmt.Errorf("repeated metadata continuation")
 		}
 		seen[page.NextCursor] = true
-		if len(result.Items) >= limit {
+		if rows.Len() >= limit {
 			return result, nil
 		}
 		cursor = page.NextCursor

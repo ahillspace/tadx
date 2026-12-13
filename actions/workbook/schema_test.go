@@ -139,6 +139,22 @@ func TestSchemaRejectsAmbiguousOrUnmatchedSelectors(t *testing.T) {
 	}
 }
 
+func TestSchemaReportsFirstInvalidFieldInRequestOrder(t *testing.T) {
+	for _, tc := range []struct {
+		ids  []string
+		want string
+	}{
+		{[]string{"Region", "Unknown", "Revenue"}, `Field "Unknown" matched 0 fields`},
+		{[]string{"Region", "Revenue", "Unknown"}, `Field "Revenue" matched 2 fields`},
+	} {
+		_, err := Schema(t.Context(), filteredSchemaFixture(), SchemaInput{WorkbookLUID: "wb", FieldIDs: tc.ids})
+		failure, ok := errors.AsType[*errs.Error](err)
+		if !ok || failure.Kind != errs.KindUsage || !strings.HasPrefix(failure.Summary, tc.want) {
+			t.Fatalf("selectors %v: got %v, want usage error starting with %q", tc.ids, err, tc.want)
+		}
+	}
+}
+
 func TestSchemaMetadataFlagsPreserveProviderObservation(t *testing.T) {
 	r := filteredSchemaFixture()
 	metadata := value.FieldDescription{
@@ -261,24 +277,25 @@ func TestSchemaGroupsAndGlobalPaging(t *testing.T) {
 		Fields: [][]value.SchemaField{{{ID: "Revenue", Caption: "Revenue", Role: "measure"}}, {{ID: "Revenue", Caption: "Revenue", Role: "measure"}}},
 	}}
 	o, err := Schema(t.Context(), r, SchemaInput{WorkbookLUID: "wb", Limit: 1})
-	if err != nil || o.Page.Total != 2 || o.Page.Returned != 1 || o.Page.NextCursor == "" {
+	if err != nil || o.Page.Total != 2 || o.Page.Returned != 1 || !o.Page.MoreAvailable || o.Page.NextCursor == "" {
 		t.Fatalf("%+v %v", o, err)
 	}
+	cursor := o.Page.NextCursor
 	_, err = Schema(t.Context(), r, SchemaInput{WorkbookLUID: "wb", FieldIDs: []string{"Revenue"}})
 	if err == nil {
 		t.Fatal("ambiguous field accepted")
 	}
 	o, err = Schema(t.Context(), r, SchemaInput{WorkbookLUID: "wb", Datasource: "Local", FieldIDs: []string{"Revenue"}})
-	if err != nil || o.Page.Total != 1 {
+	if err != nil || o.Page.Total != 1 || o.Page.MoreAvailable || o.Page.NextCursor != "" {
 		t.Fatalf("scoped selection: %+v %v", o, err)
 	}
-	first, _ := Schema(t.Context(), r, SchemaInput{WorkbookLUID: "wb", Limit: 1})
-	o, err = Schema(t.Context(), r, SchemaInput{WorkbookLUID: "wb", Limit: 1, Cursor: first.Page.NextCursor})
-	if err != nil || o.Datasources[0].Kind != "published" {
+
+	o, err = Schema(t.Context(), r, SchemaInput{WorkbookLUID: "wb", Cursor: cursor})
+	if err != nil || o.Page.Returned != 1 || o.Page.MoreAvailable || o.Page.NextCursor != "" || o.Datasources[0].Kind != "published" {
 		t.Fatalf("continuation: %+v %v", o, err)
 	}
 	r.data.Fields[0][0].Caption = "Changed"
-	if _, err = Schema(t.Context(), r, SchemaInput{WorkbookLUID: "wb", Limit: 1, Cursor: first.Page.NextCursor}); err == nil {
+	if _, err = Schema(t.Context(), r, SchemaInput{WorkbookLUID: "wb", Cursor: cursor}); err == nil {
 		t.Fatal("changed schema accepted old cursor")
 	}
 }

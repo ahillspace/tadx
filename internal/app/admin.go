@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 
 	groupops "github.com/ahillspace/tadx/actions/admin/group"
 	groupmember "github.com/ahillspace/tadx/actions/admin/group/member"
@@ -18,7 +19,10 @@ import (
 )
 
 // remoteAdminCommands composes administration actions without owning CLI behavior.
-type remoteAdminCommands struct{ runtime *runtimeDependencies }
+type remoteAdminCommands struct {
+	runtime    *runtimeDependencies
+	inspectors sync.Map // adminInspectTarget -> *resourceadmin.Inspector
+}
 
 // newRemoteAdminCommands creates the administration composition service used by root wiring.
 func newRemoteAdminCommands(runtime *runtimeDependencies) *remoteAdminCommands {
@@ -36,7 +40,19 @@ func (c *remoteAdminCommands) dependencies() *admincli.Dependencies {
 	}
 }
 
+type adminInspectTarget struct {
+	clientKey
+	alias string
+}
+
+func (c *remoteAdminCommands) inspector(connection adminConnection) adminInspector {
+	key := adminInspectTarget{connection.clientKey, connection.environment.Alias}
+	inspector, _ := c.inspectors.LoadOrStore(key, resourceadmin.NewInspector(connection.adapter))
+	return adminInspector{inspector.(*resourceadmin.Inspector)}
+}
+
 type adminConnection struct {
+	clientKey   clientKey
 	environment config.Environment
 	adapter     *resourceadmin.Adapter
 	inventory   tableaucache.Executor
@@ -49,7 +65,7 @@ func (c *remoteAdminCommands) connect(ctx context.Context, alias string, explici
 		return adminConnection{environment: connection.environment}, err
 	}
 	client := tableauadmin.NewClient(connection.transport, connection.session, connection.environment.URL)
-	return adminConnection{environment: connection.environment, adapter: resourceadmin.NewAdapter(client, c.runtime.checkManagedCapability), inventory: cacheTableauExecutor{checkCapability: c.runtime.checkManagedCapability, transport: connection.transport, session: connection.session, serverURL: connection.environment.URL, siteLUID: connection.session.SiteLUID()}, callerLUID: connection.session.UserLUID()}, nil
+	return adminConnection{clientKey: clientKey{connection.session, connection.transport}, environment: connection.environment, adapter: resourceadmin.NewAdapter(client, c.runtime.checkManagedCapability), inventory: cacheTableauExecutor{checkCapability: c.runtime.checkManagedCapability, transport: connection.transport, session: connection.session, serverURL: connection.environment.URL, siteLUID: connection.session.SiteLUID()}, callerLUID: connection.session.UserLUID()}, nil
 }
 
 func (c *remoteAdminCommands) ListAdminUsers(ctx context.Context, input userops.ListInput) (result userops.ListOutput, resultErr error) {
@@ -86,7 +102,7 @@ func (c *remoteAdminCommands) ListAdminUsers(ctx context.Context, input userops.
 	}
 	filter, err := tableauadmin.UserListFilter(tableauadmin.ListUsersRequest{Name: input.Name, SiteRole: input.SiteRole})
 	if err != nil {
-		return userops.ListOutput{}, err
+		return userops.ListOutput{}, &errs.Error{Kind: errs.KindUsage, Operation: "admin.user.list", Summary: err.Error(), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -158,9 +174,6 @@ func (c *remoteAdminCommands) InspectAdminUser(ctx context.Context, input userop
 }
 
 func (c *remoteAdminCommands) CreateAdminUser(ctx context.Context, input userops.CreateInput, preview bool) (userops.CreateOutput, error) {
-	if err := userops.ValidateCreateInput(input); err != nil {
-		return userops.CreateOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return userops.CreateOutput{}, remoteSetupError("admin.user.create", input.Environment, input.Site, connection.environment, err)
@@ -172,42 +185,22 @@ func (c *remoteAdminCommands) CreateAdminUser(ctx context.Context, input userops
 }
 
 func (c *remoteAdminCommands) UpdateAdminUser(ctx context.Context, input userops.UpdateInput, preview bool) (userops.UpdateOutput, error) {
-	if err := userops.ValidateUpdateInput(input); err != nil {
-		return userops.UpdateOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return userops.UpdateOutput{}, remoteSetupError("admin.user.update", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	if input.Username != "" {
-		user, resolveErr := connection.adapter.ResolveUser(ctx, resourceadmin.UserSelector{Username: input.Username})
-		if resolveErr != nil {
-			return userops.UpdateOutput{}, adminActionError("admin.user.update", input.Environment, input.Site, resolveErr)
-		}
-		input.UserLUID, input.Username = user.LUID, ""
-	}
 	adapter := adminUserAdapter{Adapter: connection.adapter, serverURL: connection.environment.URL, callerLUID: connection.callerLUID}
 	output, err := userops.Update(ctx, adapter, adapter, input, preview)
 	return output, adminActionError("admin.user.update", input.Environment, input.Site, err)
 }
 
 func (c *remoteAdminCommands) DeleteAdminUser(ctx context.Context, input userops.DeleteInput, preview bool) (userops.DeleteOutput, error) {
-	if err := userops.ValidateDeleteInput(input); err != nil {
-		return userops.DeleteOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return userops.DeleteOutput{}, remoteSetupError("admin.user.delete", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	if input.Username != "" {
-		user, resolveErr := connection.adapter.ResolveUser(ctx, resourceadmin.UserSelector{Username: input.Username})
-		if resolveErr != nil {
-			return userops.DeleteOutput{}, adminActionError("admin.user.delete", input.Environment, input.Site, resolveErr)
-		}
-		input.UserLUID, input.Username = user.LUID, ""
-	}
 	adapter := adminUserAdapter{Adapter: connection.adapter}
 	output, err := userops.Delete(ctx, adapter, adapter, input, preview)
 	return output, adminActionError("admin.user.delete", input.Environment, input.Site, err)
@@ -247,7 +240,7 @@ func (c *remoteAdminCommands) ListAdminGroups(ctx context.Context, input groupop
 	}
 	filter, err := tableauadmin.GroupListFilter(tableauadmin.ListGroupsRequest{Name: input.Name, Domain: input.Domain})
 	if err != nil {
-		return groupops.ListOutput{}, err
+		return groupops.ListOutput{}, &errs.Error{Kind: errs.KindUsage, Operation: "admin.group.list", Summary: err.Error(), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -305,7 +298,7 @@ func (c *remoteAdminCommands) InspectAdminGroup(ctx context.Context, input group
 		return groupops.InspectOutput{}, remoteSetupError("admin.group.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := groupops.Inspect(ctx, adminGroupAdapter{connection.adapter}, input)
+	output, err := groupops.Inspect(ctx, c.inspector(connection), input)
 	if err != nil {
 		return output, adminActionError("admin.group.inspect", input.Environment, input.Site, err)
 	}
@@ -322,9 +315,6 @@ func (c *remoteAdminCommands) InspectAdminGroup(ctx context.Context, input group
 }
 
 func (c *remoteAdminCommands) CreateAdminGroup(ctx context.Context, input groupops.CreateInput, preview bool) (groupops.CreateOutput, error) {
-	if err := groupops.ValidateCreateInput(input); err != nil {
-		return groupops.CreateOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return groupops.CreateOutput{}, remoteSetupError("admin.group.create", input.Environment, input.Site, connection.environment, err)
@@ -336,9 +326,6 @@ func (c *remoteAdminCommands) CreateAdminGroup(ctx context.Context, input groupo
 }
 
 func (c *remoteAdminCommands) UpdateAdminGroup(ctx context.Context, input groupops.UpdateInput, preview bool) (groupops.UpdateOutput, error) {
-	if err := groupops.ValidateUpdateInput(&input); err != nil {
-		return groupops.UpdateOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return groupops.UpdateOutput{}, remoteSetupError("admin.group.update", input.Environment, input.Site, connection.environment, err)
@@ -350,9 +337,6 @@ func (c *remoteAdminCommands) UpdateAdminGroup(ctx context.Context, input groupo
 }
 
 func (c *remoteAdminCommands) DeleteAdminGroup(ctx context.Context, input groupops.DeleteInput, preview bool) (groupops.DeleteOutput, error) {
-	if err := groupops.ValidateDeleteInput(input); err != nil {
-		return groupops.DeleteOutput{}, err
-	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return groupops.DeleteOutput{}, remoteSetupError("admin.group.delete", input.Environment, input.Site, connection.environment, err)
@@ -407,7 +391,7 @@ func (c *remoteAdminCommands) InspectAdminPermission(ctx context.Context, input 
 		}
 		input.PrincipalLUID, input.PrincipalUsername = user.LUID, ""
 	}
-	output, err := permissioninspect.Inspect(ctx, adminPermissionReader{connection.adapter}, input)
+	output, err := permissioninspect.Inspect(ctx, c.inspector(connection), input)
 	return output, adminActionError("admin.permission.inspect", input.Environment, input.Site, err)
 }
 
@@ -431,12 +415,22 @@ func (a adminGroupMemberAdapter) ResolveUsername(ctx context.Context, username s
 
 func (a adminGroupMemberAdapter) ResolveGroup(ctx context.Context, luid string) (groupmember.Group, error) {
 	detail, err := a.adapter.ResolveGroup(ctx, resourceadmin.GroupSelector{LUID: luid}, true)
-	members := make([]groupmember.Member, len(detail.Members))
-	for i, v := range detail.Members {
+	return groupmember.Group{LUID: detail.Group.LUID, Name: detail.Group.Name, Members: groupMembers(detail.Members)}, err
+}
+
+func (a adminGroupMemberAdapter) GroupMembers(ctx context.Context, luid string) ([]groupmember.Member, error) {
+	users, err := a.adapter.GroupMembers(ctx, luid)
+	return groupMembers(users), err
+}
+
+func groupMembers(users []tableauadmin.User) []groupmember.Member {
+	members := make([]groupmember.Member, len(users))
+	for i, v := range users {
 		members[i] = groupmember.Member{LUID: v.LUID, Name: v.Name}
 	}
-	return groupmember.Group{LUID: detail.Group.LUID, Name: detail.Group.Name, Members: members}, err
+	return members
 }
+
 func (a adminGroupMemberAdapter) AddGroupUser(ctx context.Context, group, user string) (groupmember.Result, error) {
 	item, err := a.adapter.AddGroupUser(ctx, group, user)
 	return groupmember.Result{Status: item.Status, GroupLUID: group, UserLUID: item.ResourceLUID, TableauRequestID: item.RequestID}, err
@@ -447,9 +441,9 @@ func (a adminGroupMemberAdapter) RemoveGroupUser(ctx context.Context, group, use
 	return groupmember.Result{Status: item.Status, GroupLUID: group, UserLUID: item.ResourceLUID, TableauRequestID: item.RequestID}, err
 }
 
-type adminPermissionReader struct{ adapter *resourceadmin.Adapter }
+type adminInspector struct{ adapter *resourceadmin.Inspector }
 
-func (a adminPermissionReader) GetPermissions(ctx context.Context, input permissioninspect.Input) (permissioninspect.PermissionSet, error) {
+func (a adminInspector) GetPermissions(ctx context.Context, input permissioninspect.Input) (permissioninspect.PermissionSet, error) {
 	item, err := a.adapter.GetPermissions(ctx, tableauadmin.PermissionRequest{ResourceKind: input.ResourceKind, ResourceLUID: input.ResourceLUID, DefaultFor: input.DefaultFor})
 	rules := make([]permissioninspect.Rule, len(item.Rules))
 	for i, v := range item.Rules {

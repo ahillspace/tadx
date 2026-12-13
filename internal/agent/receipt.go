@@ -23,11 +23,11 @@ type installationReceipt struct {
 func receiptPath(base string) string { return path.Join(path.Dir(base), ".tadx-skill-receipt.json") }
 
 func readReceipt(root *os.Root, base string) (installationReceipt, error) {
-	r := installationReceipt{Version: 1, Packages: map[string]string{}}
+	var r installationReceipt
 	location := receiptPath(base)
 	info, err := root.Lstat(location)
 	if errors.Is(err, fs.ErrNotExist) {
-		return r, nil
+		return installationReceipt{Version: 1, Packages: map[string]string{}}, nil
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
 		return r, errors.New("skill ownership receipt must be a bounded regular file")
@@ -38,7 +38,7 @@ func readReceipt(root *os.Root, base string) (installationReceipt, error) {
 	}
 	data, readErr := io.ReadAll(io.LimitReader(file, 4097))
 	closeErr := file.Close()
-	if readErr != nil || closeErr != nil || len(data) > 4096 || json.Unmarshal(data, &r) != nil || r.Version != 1 || len(r.Packages) > 2 {
+	if readErr != nil || closeErr != nil || len(data) > 4096 || json.Unmarshal(data, &r) != nil || r.Version != 1 || r.Packages == nil || len(r.Packages) > 2 {
 		return r, errors.New("skill ownership receipt is invalid; inspect the target installation metadata")
 	}
 	for name, value := range r.Packages {

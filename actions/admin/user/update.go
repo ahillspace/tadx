@@ -2,8 +2,7 @@ package user
 
 import (
 	"context"
-	"errors"
-	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -32,7 +31,7 @@ type UpdateRequest struct{ FullName, Email, SiteRole, AuthSetting, IdentityPoolN
 type UpdateChange struct {
 	Field  string `json:"field"`
 	Before string `json:"before,omitempty"`
-	After  string `json:"after,omitempty"`
+	After  string `json:"after"`
 }
 type UpdatePlan struct {
 	Mode        string         `json:"mode"`
@@ -94,17 +93,32 @@ type UpdateValidator interface {
 	ValidateUpdate(context.Context, UpdateRequest) error
 }
 
+func (in UpdateInput) request() UpdateRequest {
+	return UpdateRequest{in.FullName, in.Email, in.SiteRole, in.AuthSetting, in.IdentityPoolName, in.IdPConfigurationID, in.Language, in.Locale}
+}
+
 func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in UpdateInput, preview bool) (UpdateOutput, error) {
-	req := UpdateRequest{in.FullName, in.Email, in.SiteRole, in.AuthSetting, in.IdentityPoolName, in.IdPConfigurationID, in.Language, in.Locale}
+	req := in.request()
+	if in.UserLUID == "" {
+		selected, err := resolver.ResolveUser(ctx, Selector{Username: in.Username})
+		if err != nil {
+			return UpdateOutput{}, err
+		}
+		in.UserLUID = selected.LUID
+	}
 	record, err := resolver.ResolveUser(ctx, Selector{LUID: in.UserLUID})
 	if err != nil {
 		return UpdateOutput{}, err
 	}
+	if in.Username != "" && record.Name != in.Username {
+		return UpdateOutput{}, updateTargetChanged(in)
+	}
 	user := updateUser(record)
-	changes := userChanges(user, record.PresentFields, req)
+	changes := userChanges(record, req)
 	plan := UpdatePlan{Mode: "preview", Operation: "admin.user.update", Environment: in.Environment, Site: in.Site, Target: user, Changes: changes, NoOp: len(changes) == 0}
-	out := UpdateOutput{Plan: plan, Help: []string{"Run without --preview to update this exact user."}}
+	out := UpdateOutput{Plan: plan}
 	if preview {
+		out.Help = []string{"Run without --preview to update this exact user."}
 		return out, nil
 	}
 	out.Plan.Mode = "execute"
@@ -112,42 +126,50 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 	if err != nil {
 		return UpdateOutput{}, err
 	}
-	if !reflect.DeepEqual(updateUser(current), user) || !reflect.DeepEqual(userChanges(updateUser(current), current.PresentFields, req), changes) {
-		return UpdateOutput{}, errors.New("the user update target changed during revalidation")
+	if updateUser(current) != user || !slices.Equal(userChanges(current, req), changes) {
+		return UpdateOutput{}, updateTargetChanged(in)
 	}
 	if plan.NoOp {
+		out.Help = []string{commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", user.LUID)}
 		out.Result = &UpdateResult{Status: "unchanged", UserLUID: user.LUID, User: new(user)}
 		return out, nil
 	}
+	// A full-name write requires separate authorization even when the value is unchanged.
+	submission := req
+	if !slices.ContainsFunc(changes, func(change UpdateChange) bool { return change.Field == "full_name" }) {
+		submission.FullName = nil
+	}
 	if validator, ok := updater.(UpdateValidator); ok {
-		validationRequest := req
-		validationRequest.FullName = nil
-		for _, change := range changes {
-			if change.Field == "full_name" {
-				validationRequest.FullName = req.FullName
-				break
-			}
-		}
-		if err := validator.ValidateUpdate(ctx, validationRequest); err != nil {
+		if err := validator.ValidateUpdate(ctx, submission); err != nil {
 			return out, err
 		}
 	}
-	updatedRecord, err := updater.UpdateUser(ctx, user.LUID, req)
+	updatedRecord, err := updater.UpdateUser(ctx, user.LUID, submission)
 	updated := updateUser(updatedRecord)
 	updated.RequestID, updated.MutationStatus = updatedRecord.RequestID, updatedRecord.MutationStatus
 	if err != nil {
-		if updated.MutationStatus == "unknown" {
-			luid := updated.LUID
-			if luid == "" {
-				luid = user.LUID
-			}
-			out.Result = &UpdateResult{Status: "unknown", UserLUID: luid, TableauRequestID: updated.RequestID}
-			out.Help = []string{commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", luid)}
-			return out, updateOutcomeUnknown(in, luid, updated.RequestID, err)
+		if updated.MutationStatus == "" {
+			return UpdateOutput{}, err
 		}
-		return UpdateOutput{}, err
+		luid := updated.LUID
+		if luid == "" {
+			luid = user.LUID
+		}
+		out.Help = []string{commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", luid)}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "admin.user.update.failed", Kind: errs.KindOperation, Operation: plan.Operation,
+			Resource: luid, Environment: in.Environment, Site: in.Site,
+			Summary: "User update failed.", Cause: err, TableauRequestID: updated.RequestID,
+			CorrectiveAction: "Inspect the exact user and Tableau request before retrying: " + out.Help[0],
+		}, updated.MutationStatus)
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.ID = "admin.user.update.outcome_unknown"
+			failure.Summary = "The user update outcome could not be determined safely."
+		}
+		out.Result = &UpdateResult{Status: string(failure.Outcome), UserLUID: luid, TableauRequestID: failure.TableauRequestID}
+		return out, failure
 	}
-	fieldResults, confirmed, failed, unknown := verifyUserUpdate(updatedRecord, req, changes)
+	fieldResults, confirmed, failed, unknown := verifyUserUpdate(current, updatedRecord, req, changes)
 	status := "updated"
 	if len(failed)+len(unknown) > 0 {
 		status = "unverified"
@@ -167,7 +189,9 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 			firstFailed = unknown[0]
 		}
 		outcome := errs.OutcomeUnknown
-		if len(confirmed) > 0 && len(unknown) == 0 {
+		if status == "not_applied" {
+			outcome = errs.OutcomeNotApplied
+		} else if len(confirmed) > 0 && len(unknown) == 0 {
 			outcome = errs.OutcomeConfirmed
 		}
 		return out, &errs.Error{
@@ -182,14 +206,20 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, in Upd
 	return out, nil
 }
 
-func verifyUserUpdate(updated Record, req UpdateRequest, changes []UpdateChange) ([]UpdateFieldResult, []string, []string, []string) {
-	requested := []struct {
-		field string
-		value *string
-	}{
+type requestedField struct {
+	field string
+	value *string
+}
+
+func (req UpdateRequest) fields() []requestedField {
+	return []requestedField{
 		{"full_name", req.FullName}, {"email", req.Email}, {"site_role", req.SiteRole}, {"auth_setting", req.AuthSetting},
 		{"identity_pool_name", req.IdentityPoolName}, {"idp_configuration_id", req.IdPConfigurationID}, {"language", req.Language}, {"locale", req.Locale},
 	}
+}
+
+func verifyUserUpdate(before, updated Record, req UpdateRequest, changes []UpdateChange) ([]UpdateFieldResult, []string, []string, []string) {
+	requested := req.fields()
 	results := make([]UpdateFieldResult, 0, len(requested))
 	var confirmed, failed, unknown []string
 	for _, item := range requested {
@@ -211,7 +241,12 @@ func verifyUserUpdate(updated Record, req UpdateRequest, changes []UpdateChange)
 				}
 			} else {
 				result.Status = "mismatch"
-				failed = append(failed, item.field)
+				_, prior := userField(before, item.field)
+				if before.PresentFields[attribute] && userFieldMatches(item.field, actual, prior) {
+					failed = append(failed, item.field)
+				} else {
+					unknown = append(unknown, item.field)
+				}
 			}
 		} else {
 			unknown = append(unknown, item.field)
@@ -257,35 +292,32 @@ func userFieldMatches(field, actual, requested string) bool {
 	return actual == requested
 }
 
+func updateTargetChanged(in UpdateInput) error {
+	return &errs.Error{
+		ID: "admin.user.update.target_changed", Kind: errs.KindOperation, Operation: "admin.user.update",
+		Resource: in.UserLUID, Environment: in.Environment, Site: in.Site,
+		Summary:   "The user update target changed during revalidation.",
+		Retryable: errs.Bool(false), CorrectiveAction: "Review a new preview before updating this user.",
+		Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
+	}
+}
+
 func updateUsage(field, message string) error {
 	return &errs.Error{ID: "admin.user.update.usage", Kind: errs.KindUsage, Operation: "admin.user.update", Summary: message, Retryable: errs.Bool(false), CorrectiveAction: "Correct the user update input and review a new preview.", Validation: []errs.ValidationDetail{{Field: field, Code: "invalid", Message: message}}}
 }
-func updateOutcomeUnknown(in UpdateInput, luid, requestID string, cause error) error {
-	return &errs.Error{
-		ID: "admin.user.update.outcome_unknown", Kind: errs.KindOperation, Operation: "admin.user.update",
-		Resource: luid, Environment: in.Environment, Site: in.Site,
-		Summary: "The user update outcome could not be determined safely.", Cause: cause,
-		Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact user and Tableau request before retrying: " + commandhint.Environment(in.Environment, "admin", "user", "inspect", "--id", luid),
-		TableauRequestID: requestID, Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown,
-	}
-}
-func userChanges(u UpdateUser, present map[string]bool, r UpdateRequest) []UpdateChange {
-	v := []UpdateChange{}
-	add := func(field, before string, after *string) {
-		attribute, _ := userField(Record{}, field)
-		if after != nil && (!userFieldMatches(field, before, *after) || (*after == "" && !present[attribute])) {
-			v = append(v, UpdateChange{field, before, *after})
+func userChanges(u Record, req UpdateRequest) []UpdateChange {
+	changes := []UpdateChange{}
+	for _, item := range req.fields() {
+		if item.value == nil {
+			continue
+		}
+		attribute, before := userField(u, item.field)
+		after := *item.value
+		if !userFieldMatches(item.field, before, after) || (after == "" && !u.PresentFields[attribute]) {
+			changes = append(changes, UpdateChange{item.field, before, after})
 		}
 	}
-	add("full_name", u.FullName, r.FullName)
-	add("email", u.Email, r.Email)
-	add("site_role", u.SiteRole, r.SiteRole)
-	add("auth_setting", u.AuthSetting, r.AuthSetting)
-	add("identity_pool_name", u.IdentityPoolName, r.IdentityPoolName)
-	add("idp_configuration_id", u.IdPConfigurationID, r.IdPConfigurationID)
-	add("language", u.Language, r.Language)
-	add("locale", u.Locale, r.Locale)
-	return v
+	return changes
 }
 
 // ValidateInput checks local options without requiring a resolved site or remote session.
@@ -299,8 +331,7 @@ func ValidateUpdateInput(in UpdateInput) error {
 	if in.AuthSetting != nil && !validAuthSetting(*in.AuthSetting) {
 		return updateUsage("auth_setting", authSettingGuidance)
 	}
-	req := UpdateRequest{in.FullName, in.Email, in.SiteRole, in.AuthSetting, in.IdentityPoolName, in.IdPConfigurationID, in.Language, in.Locale}
-	if reflect.DeepEqual(req, UpdateRequest{}) {
+	if in.request() == (UpdateRequest{}) {
 		return updateUsage("fields", "admin user update requires at least one explicit field")
 	}
 	return nil

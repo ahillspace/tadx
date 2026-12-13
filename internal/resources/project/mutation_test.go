@@ -14,17 +14,21 @@ func TestAdapterFindsCaseInsensitiveSiblingCollisionOnly(t *testing.T) {
 		Items: []tableauproject.Project{
 			{LUID: "root-a", Name: "A"},
 			{LUID: "root-b", Name: "B"},
-			{LUID: "child-a", Name: "Operations", ParentLUID: "root-a"},
-			{LUID: "child-b", Name: "operations", ParentLUID: "root-b"},
+			{LUID: "child-a", Name: " Operations ", ParentLUID: "root-a"},
+			{LUID: "child-b", Name: " operations ", ParentLUID: "root-b"},
 		},
 	}}}
 	adapter := resourceproject.NewAdapter(client)
-	matches, err := adapter.FindProjectCollisions(context.Background(), "OPERATIONS", "root-a")
+	matches, err := adapter.FindProjectCollisions(context.Background(), " OPERATIONS ", "root-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(matches) != 1 || matches[0].LUID != "child-a" || matches[0].Path != "A/Operations" {
+	if len(matches) != 1 || matches[0].LUID != "child-a" || matches[0].Path != "A/ Operations " {
 		t.Fatalf("matches = %#v", matches)
+	}
+	distinct, err := adapter.FindProjectCollisions(t.Context(), "Operations", "root-a")
+	if err != nil || len(distinct) != 0 {
+		t.Fatalf("distinct matches = %#v, err = %v", distinct, err)
 	}
 	rootMatches, err := adapter.FindProjectCollisions(context.Background(), "a", "")
 	if err != nil {
@@ -37,14 +41,14 @@ func TestAdapterFindsCaseInsensitiveSiblingCollisionOnly(t *testing.T) {
 
 func TestAdapterNormalizesMutationProjectWithoutRequeryingNewIdentity(t *testing.T) {
 	client := &projectClient{pages: map[int]tableauproject.Page{1: {
-		Number: 1, Size: 1, Total: 1, Items: []tableauproject.Project{{LUID: "parent-1", Name: "Department"}},
+		Number: 1, Size: 1, Total: 1, Items: []tableauproject.Project{{LUID: "parent-1", Name: " Department "}},
 	}}}
 	adapter := resourceproject.NewAdapter(client)
-	project, err := adapter.NormalizeMutationProject(context.Background(), tableauproject.Project{LUID: "project-1", Name: "Operations", ParentLUID: "parent-1", Description: "Direct operations"})
+	project, err := adapter.NormalizeMutationProject(context.Background(), tableauproject.Project{LUID: "project-1", Name: " Operations ", ParentLUID: "parent-1", Description: "Direct operations"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if project.LUID != "project-1" || project.Path != "Department/Operations" || project.Description != "Direct operations" {
+	if project.LUID != "project-1" || project.Path != " Department / Operations " || project.Description != "Direct operations" {
 		t.Fatalf("project = %#v", project)
 	}
 	root, err := adapter.NormalizeMutationProject(context.Background(), tableauproject.Project{LUID: "root-new", Name: "Root"})

@@ -91,6 +91,7 @@ func newLabelInspector(deps LabelDependencies) *cobra.Command {
 }
 func newLabelUpdater(deps LabelDependencies) *cobra.Command {
 	var in contentlabel.UpdateInput
+	var prepared *contentlabel.UpdateOutput
 	var value string
 	var message string
 	var active bool
@@ -115,10 +116,17 @@ func newLabelUpdater(deps LabelDependencies) *cobra.Command {
 		if err := contentlabel.ValidateUpdateInput(in); err != nil {
 			return err
 		}
-		return prepareLabelUpdate(cmd.Context(), deps, &in)
+		out, err := prepareLabelUpdate(cmd.Context(), deps, &in)
+		if preview {
+			prepared = out
+		}
+		return err
 	}, RunE: func(cmd *cobra.Command, _ []string) error {
 		if deps.Updater == nil || deps.Renderer == nil {
 			return clierr.Usage("content.label.update", errors.New("label command dependencies are not configured"))
+		}
+		if prepared != nil {
+			return deps.Renderer.Render(*prepared)
 		}
 		out, err := deps.Updater.Execute(cmd.Context(), in, preview)
 		if err != nil {

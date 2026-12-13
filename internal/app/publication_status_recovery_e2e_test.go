@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,7 +14,107 @@ import (
 	"testing"
 
 	"github.com/ahillspace/tadx/internal/jobmonitor"
+	"github.com/ahillspace/tadx/internal/operationrun"
 )
+
+func TestPublicationStatusKeepsNewerOperationThroughCLI(t *testing.T) {
+	for _, stale := range []string{"pending job", "unconfirmed destination", "destination appears later"} {
+		t.Run(stale, func(t *testing.T) {
+			fixture := newPublicationStatusFixture(t, publicationStatusFixtureOptions{jobDestination: stale == "pending job"})
+			id, options := loadLegacyPublication(t, fixture, "single")
+			if stale == "unconfirmed destination" {
+				assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "destination_pending", "")
+				fixture.indexVisible.Store(true)
+			}
+			store := operationrun.Store{Directory: options.OperationDirectory}
+			record, err := store.Read(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := record.ReceiptPaths[0]
+			previous, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stale == "destination appears later" {
+				assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "destination_pending", "")
+				if err := os.WriteFile(path, previous, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fixture.indexVisible.Store(true)
+			}
+			assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "confirmed", "wb-new")
+			settled, err := store.Read(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Simulate a failed receipt write with a successful operation update.
+			if err := os.WriteFile(path, previous, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fixture.indexVisible.Store(false)
+			for _, flags := range [][]string{nil, {"--full"}} {
+				assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options, flags...), "succeeded", "confirmed", "wb-new")
+			}
+			if current, err := store.Read(id); err != nil || current.Version != settled.Version {
+				t.Fatalf("revision=%d, want %d, err=%v", current.Version, settled.Version, err)
+			}
+			if fixture.jobGets.Load() != 1 || fixture.publishes.Load() != 0 {
+				t.Fatalf("job reads=%d, publishes=%d", fixture.jobGets.Load(), fixture.publishes.Load())
+			}
+		})
+	}
+}
+
+func TestPublicationStatusRechecksConflictingReceiptThroughCLI(t *testing.T) {
+	fixture := newPublicationStatusFixture(t, publicationStatusFixtureOptions{jobDestination: true, mismatchedDestination: true})
+	id, options := loadLegacyPublication(t, fixture, "single")
+	assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "destination_mismatch", "wb-new")
+	store := operationrun.Store{Directory: options.OperationDirectory}
+	record, err := store.Read(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := record.ReceiptPaths[0]
+	mismatch, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fixture.mismatchedDestination.Store(false)
+	assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "confirmed", "wb-new")
+	confirmed, err := store.Read(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the operation update survived the successful readback.
+	if err := os.WriteFile(path, mismatch, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.destinationUnavailable.Store(true)
+	for _, flags := range [][]string{nil, {"--full"}} {
+		result := inspectPublicationOperationThroughCLI(t, id, options, flags...)
+		assertPublicationItem(t, result, "succeeded", "confirmed", "wb-new")
+		if !strings.Contains(fmt.Sprint(result["warnings"]), "could not be rechecked") {
+			t.Fatalf("missing destination recheck warning: %v", result["warnings"])
+		}
+	}
+	if current, err := store.Read(id); err != nil || current.Version != confirmed.Version {
+		t.Fatalf("revision=%d, want %d, err=%v", current.Version, confirmed.Version, err)
+	}
+	if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, mismatch) {
+		t.Fatalf("inconclusive recheck changed the conflicting receipt, err=%v", err)
+	}
+
+	fixture.destinationUnavailable.Store(false)
+	fixture.mismatchedDestination.Store(true)
+	assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "destination_mismatch", "wb-new")
+	fixture.mismatchedDestination.Store(false)
+	assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, id, options), "succeeded", "confirmed", "wb-new")
+	if fixture.jobGets.Load() != 1 || fixture.destinationGets.Load() != 6 || fixture.publishes.Load() != 0 {
+		t.Fatalf("job reads=%d, destination reads=%d, publishes=%d", fixture.jobGets.Load(), fixture.destinationGets.Load(), fixture.publishes.Load())
+	}
+}
 
 // TestPublicationStatusRecoveryThroughCLI starts from operation records and
 // job receipts written by a v1.0.0 --no-wait publish that Tableau accepted as
@@ -30,8 +131,29 @@ func TestPublicationStatusRecoveryThroughCLI(t *testing.T) {
 			t.Fatalf("first recovery requests: jobs=%d destinations=%d publishes=%d, want 1, 1, 0", fixture.jobGets.Load(), fixture.destinationGets.Load(), fixture.publishes.Load())
 		}
 
+		store := operationrun.Store{Directory: options.OperationDirectory}
+		settled, err := store.Read(operationID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		second := inspectPublicationOperationThroughCLI(t, operationID, options)
 		assertPublicationItem(t, second, "succeeded", "confirmed", "wb-new")
+		if current, err := store.Read(operationID); err != nil || current.Version != settled.Version {
+			t.Errorf("unchanged inspection revision = %d, want %d, err = %v", current.Version, settled.Version, err)
+		}
+		if err := os.Remove(settled.ReceiptPaths[0]); err != nil {
+			t.Fatal(err)
+		}
+		for _, flags := range [][]string{nil, {"--full"}} {
+			result := inspectPublicationOperationThroughCLI(t, operationID, options, flags...)
+			assertPublicationItem(t, result, "succeeded", "confirmed", "wb-new")
+			if result["check_status"] != nil || !strings.Contains(fmt.Sprint(result["warnings"]), "could not be read") {
+				t.Fatalf("missing receipt should warn without requesting more checks: %#v", result)
+			}
+		}
+		if current, err := store.Read(operationID); err != nil || current.Version != settled.Version {
+			t.Fatalf("missing receipt revision = %d, want %d, err = %v", current.Version, settled.Version, err)
+		}
 		if fixture.jobGets.Load() != 1 || fixture.destinationGets.Load() != 1 || fixture.publishes.Load() != 0 {
 			t.Fatalf("repeated recovery requests: jobs=%d destinations=%d publishes=%d, want no duplicate reads or write", fixture.jobGets.Load(), fixture.destinationGets.Load(), fixture.publishes.Load())
 		}
@@ -53,9 +175,28 @@ func TestPublicationStatusRecoveryThroughCLI(t *testing.T) {
 			t.Fatalf("repeated pending recovery republished or polled job: jobs=%d publishes=%d", fixture.jobGets.Load(), fixture.publishes.Load())
 		}
 
+		store := operationrun.Store{Directory: options.OperationDirectory}
+		before, err := store.Read(operationID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		fixture.indexVisible.Store(true)
 		resolved := inspectPublicationOperationThroughCLI(t, operationID, options)
 		assertPublicationItem(t, resolved, "succeeded", "confirmed", "wb-new")
+
+		// Recreate a successful receipt save followed by a lost operation update.
+		stale, err := store.Update(operationID, func(current *operationrun.Record) error {
+			current.FullResult, current.CompactResult = before.FullResult, before.CompactResult
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPublicationItem(t, inspectPublicationOperationThroughCLI(t, operationID, options, "--full"), "succeeded", "confirmed", "wb-new")
+		repaired, err := store.Read(operationID)
+		if err != nil || repaired.Version != stale.Version+1 || publicationNeedsDestination(repaired.FullResult) || publicationNeedsDestination(repaired.CompactResult) {
+			t.Fatalf("receipt progress was not retained: revision=%d full=%s compact=%s err=%v", repaired.Version, repaired.FullResult, repaired.CompactResult, err)
+		}
 		if fixture.jobGets.Load() != 1 || fixture.publishes.Load() != 0 {
 			t.Fatalf("later index recovery changed accepted identity: jobs=%d publishes=%d", fixture.jobGets.Load(), fixture.publishes.Load())
 		}
@@ -69,6 +210,41 @@ func TestPublicationStatusRecoveryThroughCLI(t *testing.T) {
 		assertPublicationItem(t, result, "succeeded", "destination_mismatch", "wb-new")
 		if fixture.jobGets.Load() != 1 || fixture.destinationGets.Load() != 1 || fixture.publishes.Load() != 0 {
 			t.Fatalf("mismatch recovery requests: jobs=%d destinations=%d publishes=%d, want 1, 1, 0", fixture.jobGets.Load(), fixture.destinationGets.Load(), fixture.publishes.Load())
+		}
+	})
+
+	t.Run("submission failure and cancelled job stay failed after receipt loss", func(t *testing.T) {
+		fixture := newPublicationStatusFixture(t, publicationStatusFixtureOptions{batch: true, cancelled: true})
+		operationID, options := loadLegacyPublication(t, fixture, "batch")
+		check := func(result map[string]any) {
+			t.Helper()
+			items := publicationStatusItems(t, result)
+			if len(items) != 2 || items[0]["status"] != "failed" || items[1]["status"] != "cancelled" {
+				t.Fatalf("want original failure and cancellation, got %#v", items)
+			}
+			if result["status"] != "failed" || result["failed"] != float64(2) || result["pending"] != nil {
+				t.Errorf("status=%v failed=%v pending=%v, want failed with two failures and no pending work", result["status"], result["failed"], result["pending"])
+			}
+		}
+		check(inspectPublicationOperationThroughCLI(t, operationID, options))
+		store := operationrun.Store{Directory: options.OperationDirectory}
+		settled, err := store.Read(operationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(settled.ReceiptPaths[0]); err != nil {
+			t.Fatal(err)
+		}
+		full := inspectPublicationOperationThroughCLI(t, operationID, options, "--full")
+		check(full)
+		if !strings.Contains(fmt.Sprint(full["warnings"]), "could not be read") {
+			t.Fatalf("missing receipt warning: %v", full["warnings"])
+		}
+		if current, err := store.Read(operationID); err != nil || current.Version != settled.Version || current.Phase != operationrun.PhaseFailed {
+			t.Fatalf("after receipt loss: phase=%s revision=%d, want failed at revision %d, err=%v", current.Phase, current.Version, settled.Version, err)
+		}
+		if fixture.jobGets.Load() != 1 || fixture.destinationGets.Load() != 0 || fixture.publishes.Load() != 0 {
+			t.Fatalf("recovery requests: jobs=%d destinations=%d publishes=%d", fixture.jobGets.Load(), fixture.destinationGets.Load(), fixture.publishes.Load())
 		}
 	})
 
@@ -99,28 +275,33 @@ func TestPublicationStatusRecoveryThroughCLI(t *testing.T) {
 
 type publicationStatusFixtureOptions struct {
 	batch                 bool
+	cancelled             bool
 	jobDestination        bool
 	mismatchedDestination bool
 }
 
 type publicationStatusFixture struct {
-	server                *httptest.Server
-	batch                 bool
-	jobDestination        bool
-	mismatchedDestination bool
-	indexVisible          atomic.Bool
-	jobGets               atomic.Int32
-	destinationGets       atomic.Int32
-	publishes             atomic.Int32
+	server                 *httptest.Server
+	batch                  bool
+	cancelled              bool
+	jobDestination         bool
+	mismatchedDestination  atomic.Bool
+	destinationUnavailable atomic.Bool
+	destinationXML         atomic.Value
+	indexVisible           atomic.Bool
+	jobGets                atomic.Int32
+	destinationGets        atomic.Int32
+	publishes              atomic.Int32
 }
 
 func newPublicationStatusFixture(t *testing.T, options publicationStatusFixtureOptions) *publicationStatusFixture {
 	t.Helper()
 	fixture := &publicationStatusFixture{
-		batch:                 options.batch,
-		jobDestination:        options.jobDestination,
-		mismatchedDestination: options.mismatchedDestination,
+		batch:          options.batch,
+		cancelled:      options.cancelled,
+		jobDestination: options.jobDestination,
 	}
+	fixture.mismatchedDestination.Store(options.mismatchedDestination)
 	fixture.server = tableauFixtureServer(t, http.HandlerFunc(fixture.handle))
 	t.Cleanup(fixture.server.Close)
 	return fixture
@@ -134,7 +315,7 @@ func (f *publicationStatusFixture) handle(w http.ResponseWriter, r *http.Request
 	if f.batch {
 		jobID, workbookID, workbookName = "job-batch", "wb-batch", "Second"
 	}
-	if f.mismatchedDestination {
+	if f.mismatchedDestination.Load() {
 		workbookName, projectID = "Actual Sales", "project-other"
 	}
 
@@ -154,13 +335,23 @@ func (f *publicationStatusFixture) handle(w http.ResponseWriter, r *http.Request
 		http.Error(w, "recovery must not publish", http.StatusBadRequest)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs/"+jobID):
 		f.jobGets.Add(1)
-		if f.jobDestination {
+		if f.cancelled {
+			_, _ = fmt.Fprintf(w, `<tsResponse><job id="%s" type="PublishWorkbook" progress="100" finishCode="2"/></tsResponse>`, jobID)
+		} else if f.jobDestination {
 			_, _ = fmt.Fprintf(w, `<tsResponse><job id="%s" type="PublishWorkbook" progress="100" finishCode="0"><workbook id="%s"/></job></tsResponse>`, jobID, workbookID)
 		} else {
 			_, _ = fmt.Fprintf(w, `<tsResponse><job id="%s" type="PublishWorkbook" progress="100" finishCode="0"/></tsResponse>`, jobID)
 		}
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/workbooks/"+workbookID):
 		f.destinationGets.Add(1)
+		if f.destinationUnavailable.Load() {
+			http.Error(w, "unavailable", http.StatusForbidden)
+			return
+		}
+		if body, ok := f.destinationXML.Load().(string); ok {
+			_, _ = io.WriteString(w, body)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `<tsResponse><workbook id="%s" name="%s"><project id="%s" name="Analytics"/></workbook></tsResponse>`, workbookID, workbookName, projectID)
 	default:
 		http.Error(w, "unexpected Tableau request", http.StatusBadRequest)
@@ -236,10 +427,10 @@ func jsonStringContent(t *testing.T, value string) string {
 	return string(data[1 : len(data)-1])
 }
 
-func inspectPublicationOperationThroughCLI(t *testing.T, operationID string, options Options) map[string]any {
+func inspectPublicationOperationThroughCLI(t *testing.T, operationID string, options Options, flags ...string) map[string]any {
 	t.Helper()
 	var output strings.Builder
-	args := []string{"job", "inspect", "--operation-id", operationID, "--json"}
+	args := append([]string{"job", "inspect", "--operation-id", operationID, "--json"}, flags...)
 	if exit := Run(t.Context(), args, &output, options); exit != 0 {
 		t.Fatalf("operation inspect exit=%d output=%s", exit, output.String())
 	}

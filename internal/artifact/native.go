@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -84,14 +85,15 @@ func ReadNative(ctx context.Context, path, kind string) (Native, error) {
 		if err != nil {
 			return Native{}, err
 		}
-		if kind == "flow" {
+		switch kind {
+		case "workbook":
+			result.Datasources, err = walkWorkbookDefinition(ctx, definition, nil, nil)
+		case "flow":
 			err = validateNativeFlow(ctx, definition)
-		} else {
+		case "datasource":
 			var parsed datasourceDefinition
-			parsed, err = validateNativeXML(ctx, definition, kind)
-			if kind == "datasource" {
-				result.CompositionStatus, result.ParentDataSourceURLs, result.ContentURL = parsed.CompositionStatus, parsed.ParentDataSourceURLs, parsed.ContentURL
-			}
+			parsed, err = validateNativeDatasource(ctx, definition)
+			result.CompositionStatus, result.ParentDataSourceURLs, result.ContentURL = parsed.CompositionStatus, parsed.ParentDataSourceURLs, parsed.ContentURL
 		}
 		closeErr := definition.Close()
 		if err != nil {
@@ -99,16 +101,6 @@ func ReadNative(ctx context.Context, path, kind string) (Native, error) {
 		}
 		if closeErr != nil {
 			return Native{}, errors.New("native definition could not be read")
-		}
-		if kind == "workbook" {
-			definition, err = openNativeDefinition(ctx, file, info.Size(), kind)
-			if err != nil {
-				return Native{}, err
-			}
-			result.Datasources, err = readNativeWorkbookDatasources(ctx, definition)
-			if err != nil {
-				return Native{}, err
-			}
 		}
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -128,21 +120,6 @@ func ReadNative(ctx context.Context, path, kind string) (Native, error) {
 	}
 	result.Fingerprint = "sha256:" + hex.EncodeToString(hash.Sum(nil))
 	return result, nil
-}
-
-func readNativeWorkbookDatasources(ctx context.Context, definition io.ReadCloser) ([]WorkbookDatasource, error) {
-	datasources, err := walkWorkbookDefinition(ctx, &contextReader{ctx: ctx, reader: definition}, nil, nil)
-	closeErr := definition.Close()
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, err
-	}
-	if closeErr != nil {
-		return nil, errors.New("native definition could not be read")
-	}
-	return datasources, nil
 }
 
 // openNativeDefinition opens the one primary definition without materializing
@@ -190,8 +167,21 @@ func (r contextReaderAt) ReadAt(data []byte, offset int64) (int, error) {
 	return r.source.ReadAt(data, offset)
 }
 
-func validateNativeXML(ctx context.Context, source io.Reader, kind string) (datasourceDefinition, error) {
-	decoder := xml.NewDecoder(&contextReader{ctx: ctx, reader: source})
+func validateNativeDatasource(ctx context.Context, source io.Reader) (datasourceDefinition, error) {
+	// Skip only a literal UTF-8 BOM before XML decoding turns character references into text.
+	const bom = "\ufeff"
+	reader := bufio.NewReader(&contextReader{ctx: ctx, reader: source})
+	prefix, err := reader.Peek(len(bom))
+	if err != nil && !errors.Is(err, io.EOF) {
+		if ctx.Err() != nil {
+			return datasourceDefinition{}, ctx.Err()
+		}
+		return datasourceDefinition{}, errors.New("native definition contains invalid XML")
+	}
+	if string(prefix) == bom {
+		_, _ = reader.Discard(len(bom)) // Peek already buffered these bytes.
+	}
+	decoder := xml.NewDecoder(reader)
 	var metadata datasourceDefinitionCollector
 	depth, roots := 0, 0
 	for {
@@ -209,14 +199,12 @@ func validateNativeXML(ctx context.Context, source io.Reader, kind string) (data
 		case xml.StartElement:
 			if depth == 0 {
 				roots++
-				if token.Name.Local != kind {
-					return datasourceDefinition{}, fmt.Errorf("native definition requires a %s root", kind)
+				if token.Name.Local != "datasource" {
+					return datasourceDefinition{}, errors.New("native definition requires a datasource root")
 				}
 			}
 			depth++
-			if kind == "datasource" {
-				metadata.observe(token, depth)
-			}
+			metadata.observe(token, depth)
 		case xml.EndElement:
 			depth--
 		case xml.CharData:

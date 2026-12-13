@@ -43,17 +43,22 @@ func (downloadsInUseError) CorrectiveAction() string {
 var errDownloadsInUse error = downloadsInUseError{}
 
 // Clean removes only admitted children of the workspace control directory.
-func Clean(ctx context.Context, root, class string) (CleanResult, error) {
-	return clean(ctx, root, class, false)
+func Clean(ctx context.Context, selected Record, class string) (CleanResult, error) {
+	return clean(ctx, selected, class, false)
 }
 
 // PreviewClean measures the exact selected disposable state without removing it.
-func PreviewClean(ctx context.Context, root, class string) (CleanResult, error) {
-	return clean(ctx, root, class, true)
+func PreviewClean(ctx context.Context, selected Record, class string) (CleanResult, error) {
+	return clean(ctx, selected, class, true)
 }
 
-func clean(ctx context.Context, root, class string, preview bool) (_ CleanResult, err error) {
+func clean(ctx context.Context, selected Record, class string, preview bool) (result CleanResult, err error) {
+	root := selected.Root
 	defer func() {
+		if preview && err != nil {
+			result = CleanResult{}
+		}
+		sort.Strings(result.Removed)
 		absolute, _ := filepath.Abs(root)
 		err = errs.WithWorkspaceRelativePaths(err, root, absolute)
 	}()
@@ -61,8 +66,13 @@ func clean(ctx context.Context, root, class string, preview bool) (_ CleanResult
 	if !ok {
 		return CleanResult{}, fmt.Errorf("unsupported workspace cleanup class %q", class)
 	}
-	if !preview {
-		use, err := beginWorkspaceUse(ctx, root, false)
+	var use *workspaceUse
+	if preview {
+		if _, _, err := workspaceManifestIdentity(root, selected.ID); err != nil {
+			return CleanResult{}, err
+		}
+	} else {
+		use, err = beginWorkspaceUse(ctx, selected, false)
 		if err != nil {
 			return CleanResult{}, err
 		}
@@ -87,37 +97,40 @@ func clean(ctx context.Context, root, class string, preview bool) (_ CleanResult
 		defer held.Release()
 	}
 
-	result := CleanResult{}
 	for _, child := range children {
 		if err := ctx.Err(); err != nil {
-			return CleanResult{}, err
+			return result, err
 		}
 		target := filepath.Join(control, child)
-		entries, bytes, exists, err := measureDisposable(ctx, target)
+		entries, bytes, disposable, err := measureDisposable(ctx, target)
 		if err != nil {
-			return CleanResult{}, err
+			return result, err
 		}
-		if !exists {
+		if !disposable {
 			continue
 		}
 		if !preview {
+			if err := use.validate(); err != nil {
+				return result, err
+			}
 			if err := os.RemoveAll(target); err != nil {
-				return CleanResult{}, fmt.Errorf("remove disposable workspace state %q: %w", child, err)
+				return result, fmt.Errorf("remove disposable workspace state %q: %w", child, err)
 			}
 		}
 		result.EntriesRemoved += entries
 		result.BytesRemoved += bytes
 		result.Removed = append(result.Removed, filepath.ToSlash(filepath.Join(".tadx", child)))
 	}
-	sort.Strings(result.Removed)
 	return result, nil
 }
 
-func measureDisposable(ctx context.Context, target string) (entries int, bytes int64, exists bool, err error) {
-	if _, err := os.Lstat(target); os.IsNotExist(err) {
+func measureDisposable(ctx context.Context, target string) (entries int, bytes int64, disposable bool, err error) {
+	if info, err := os.Lstat(target); os.IsNotExist(err) {
 		return 0, 0, false, nil
 	} else if err != nil {
 		return 0, 0, false, fmt.Errorf("inspect disposable workspace state: %w", err)
+	} else if !info.IsDir() {
+		return 0, 0, false, nil
 	}
 	err = filepath.WalkDir(target, func(_ string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

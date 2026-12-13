@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -28,17 +29,11 @@ import (
 	"github.com/ahillspace/tadx/internal/readsource"
 	resourceadmin "github.com/ahillspace/tadx/internal/resources/admin"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
-	resourceflow "github.com/ahillspace/tadx/internal/resources/flow"
-	resourceproject "github.com/ahillspace/tadx/internal/resources/project"
 	resourcesearch "github.com/ahillspace/tadx/internal/resources/search"
-	resourceworkbook "github.com/ahillspace/tadx/internal/resources/workbook"
 	tableauadmin "github.com/ahillspace/tadx/internal/tableau/admin"
 	tableaudatasource "github.com/ahillspace/tadx/internal/tableau/datasource"
-	tableauflow "github.com/ahillspace/tadx/internal/tableau/flow"
-	tableauproject "github.com/ahillspace/tadx/internal/tableau/project"
 	tableaupulse "github.com/ahillspace/tadx/internal/tableau/pulse"
 	tableausearch "github.com/ahillspace/tadx/internal/tableau/search"
-	tableauworkbook "github.com/ahillspace/tadx/internal/tableau/workbook"
 )
 
 // searchCommands composes the live-first global search action.
@@ -90,7 +85,7 @@ func (c *searchCommands) Execute(ctx context.Context, input searchaction.Input) 
 			return searchaction.Output{}, capabilitySetupError("search.cache.setup", "search", input.Environment, input.Site, "Cache search setup failed.", "Review the selected environment and cache configuration.", err)
 		}
 		defer reader.Close()
-		return searchaction.Execute(ctx, cacheGlobalSearchSource{reader: reader}, input, types)
+		return searchaction.Execute(ctx, &cacheGlobalSearchSource{reader: reader}, input, types)
 	}
 	if strings.TrimSpace(input.Terms) == "" && completeListSearchSelector(input.Type) {
 		_, environment, err := c.runtime.environment(input.Environment, false)
@@ -145,7 +140,7 @@ type appBoundedSearchAdapter interface {
 
 type globalSearchSource struct {
 	native    appSearchAdapter
-	lists     appSearchAdapter
+	lists     *completeLiveSearchAdapter
 	dedicated appSearchAdapter
 }
 
@@ -160,7 +155,11 @@ func (s globalSearchSource) Search(ctx context.Context, input searchaction.Input
 	}
 	if strings.TrimSpace(input.Terms) == "" {
 		if completeListSearchSelector(input.Type) {
-			return executeAppSearch(ctx, s.lists, resourceInput, input.Limit)
+			page, err := s.lists.search(ctx, resourceInput, input.Budget)
+			if err != nil {
+				return searchaction.Result{}, err
+			}
+			return searchResult(page, nil), nil
 		}
 		return executeAppSearch(ctx, s.dedicated, resourceInput, budget)
 	}
@@ -249,64 +248,54 @@ func (s globalSearchSource) searchAll(ctx context.Context, input searchaction.In
 			nativeTypes = append(nativeTypes, kind)
 		}
 	}
-	if state.Phase == combinedSearchContent {
-		page, err := executeBoundedAppSearch(ctx, s.native, resourcesearch.Input{
+	var page resourcesearch.Page
+	includeContent := state.Phase == combinedSearchContent
+	if includeContent {
+		page, err = executeBoundedAppSearch(ctx, s.native, resourcesearch.Input{
 			Types: nativeTypes, Terms: input.Terms,
 			ProjectPath: input.ProjectPath, Owner: input.Owner, Cursor: state.Source, Limit: input.Limit,
 		}, budget)
 		if err != nil {
 			return searchaction.Result{}, err
 		}
+		page.Total = 0
 		if page.NextCursor != "" {
 			if len(page.NextCursor) > maxCombinedSourceBytes {
 				return searchaction.Result{}, errors.New("native search continuation exceeded the combined cursor bound")
 			}
-			page.Total = 0
-			page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchContent, Source: page.NextCursor})
+			state.Source = page.NextCursor
+			page.NextCursor = encodeCombinedSearchCursor(state)
 			return searchResult(page, nil), nil
 		}
+		// A dedicated cursor cannot recover hits beyond the native search window.
+		page.UnresolvedMoreAvailable = page.UnresolvedMoreAvailable || page.MoreAvailable
+		state.Phase, state.Source = combinedSearchDedicated, ""
 		if len(page.Items) == budget {
-			page.Total = 0
-			page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchDedicated})
+			page.NextCursor = encodeCombinedSearchCursor(state)
 			return searchResult(page, nil), nil
 		}
-		state.Phase = combinedSearchDedicated
-		state.Source = ""
-		remaining := budget - len(page.Items)
-		dedicatedPage, err := executeBoundedAppSearch(ctx, s.dedicated, resourcesearch.Input{
-			Types: dedicatedTypes, Terms: input.Terms,
-			ProjectPath: input.ProjectPath, Owner: input.Owner, Limit: input.Limit,
-		}, remaining)
-		if err != nil {
-			return searchaction.Result{}, err
-		}
-		page.Items = append(page.Items, dedicatedPage.Items...)
-		page.Total = 0
-		page.Warnings = append(page.Warnings, dedicatedPage.Warnings...)
-		if dedicatedPage.TableauRequestID != "" {
-			page.TableauRequestID = dedicatedPage.TableauRequestID
-		}
-		if dedicatedPage.NextCursor != "" {
-			if len(dedicatedPage.NextCursor) > maxCombinedSourceBytes {
-				return searchaction.Result{}, errors.New("dedicated search continuation exceeded the combined cursor bound")
-			}
-			page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchDedicated, Source: dedicatedPage.NextCursor})
-		}
-		return searchResult(page, nil), nil
 	}
-	page, err := executeBoundedAppSearch(ctx, s.dedicated, resourcesearch.Input{
+	dedicated, err := executeBoundedAppSearch(ctx, s.dedicated, resourcesearch.Input{
 		Types: dedicatedTypes, Terms: input.Terms,
 		ProjectPath: input.ProjectPath, Owner: input.Owner, Cursor: state.Source, Limit: input.Limit,
-	}, budget)
+	}, budget-len(page.Items))
 	if err != nil {
 		return searchaction.Result{}, err
 	}
-	page.Total = 0
-	if page.NextCursor != "" {
-		if len(page.NextCursor) > maxCombinedSourceBytes {
+	if includeContent {
+		page.Items = append(page.Items, dedicated.Items...)
+		page.Warnings = append(page.Warnings, dedicated.Warnings...)
+		page.TableauRequestID = cmp.Or(dedicated.TableauRequestID, page.TableauRequestID)
+	} else {
+		page = dedicated
+		page.Total = 0
+	}
+	if dedicated.NextCursor != "" {
+		if len(dedicated.NextCursor) > maxCombinedSourceBytes {
 			return searchaction.Result{}, errors.New("dedicated search continuation exceeded the combined cursor bound")
 		}
-		page.NextCursor = encodeCombinedSearchCursor(combinedSearchCursor{Version: combinedSearchVersion, Fingerprint: combinedSearchFingerprint(input), Phase: combinedSearchDedicated, Source: page.NextCursor})
+		state.Source = dedicated.NextCursor
+		page.NextCursor = encodeCombinedSearchCursor(state)
 	}
 	return searchResult(page, nil), nil
 }
@@ -358,21 +347,22 @@ func combinedSearchChecksum(state combinedSearchCursor) string {
 }
 
 type cacheGlobalSearchSource struct {
-	reader *cache.ResourceReadSession
+	reader        *cache.ResourceReadSession
+	scopesChecked bool
 }
 
-func (s cacheGlobalSearchSource) Search(ctx context.Context, input searchaction.Input, types []string) (searchaction.Result, error) {
+func (s *cacheGlobalSearchSource) Search(ctx context.Context, input searchaction.Input, types []string) (searchaction.Result, error) {
 	lister := &cacheSearchLister{reader: s.reader, environment: input.Environment, site: input.Site, skipUnavailable: input.Type == "", observations: make(map[string]cache.ResourceResult)}
 	adapter := resourcesearch.NewAdapter(lister)
-	page, err := adapter.Search(ctx, resourcesearch.Input{Types: types, Terms: input.Terms, ProjectPath: input.ProjectPath, Owner: input.Owner, Cursor: input.Cursor, Limit: input.Limit})
+	resourceInput := resourcesearch.Input{Types: types, Terms: input.Terms, ProjectPath: input.ProjectPath, Owner: input.Owner, Cursor: input.Cursor, Limit: input.Limit}
+	page, err := adapter.SearchBounded(ctx, resourceInput, cmp.Or(input.Budget, input.Limit))
+	// A result limit can stop the scan before every requested scope is visited.
+	// All internal batches share this command's read snapshot.
+	if input.Type != "" && !s.scopesChecked {
+		err = lister.requireScopes(ctx, types, err)
+		s.scopesChecked = true
+	}
 	if err != nil {
-		if unavailable, ok := errors.AsType[cacheSearchScopeUnavailable](err); ok {
-			recovery, observeErr := lister.observeCacheRecovery(ctx, input, types)
-			if observeErr == nil {
-				unavailable.recovery = recovery
-				return searchaction.Result{}, unavailable
-			}
-		}
 		return searchaction.Result{}, err
 	}
 	var generation *searchaction.Generation
@@ -395,23 +385,46 @@ func (s cacheGlobalSearchSource) Search(ctx context.Context, input searchaction.
 	return searchResult(page, nil), nil
 }
 
-func (s *cacheSearchLister) observeCacheRecovery(ctx context.Context, input searchaction.Input, required []string) (searchaction.CacheRecovery, error) {
-	recovery := searchaction.CacheRecovery{Required: append([]string(nil), required...)}
-	for _, resourceType := range required {
-		result, err := s.reader.ReadResources(ctx, cache.ResourceQuery{Environment: input.Environment, Site: input.Site, Kind: resourceType, Limit: 1})
-		if err == nil {
-			recovery.Available = append(recovery.Available, searchaction.CacheTypeObservation{Type: resourceType, Coverage: result.Coverage, Stale: result.Stale, Count: result.Total})
-			continue
-		}
-		var unavailable interface{ CacheScopeUnavailable() bool }
-		var uninitialized interface{ CacheUninitialized() bool }
-		if errors.As(err, &unavailable) && unavailable.CacheScopeUnavailable() || errors.As(err, &uninitialized) && uninitialized.CacheUninitialized() {
-			recovery.Missing = append(recovery.Missing, resourceType)
-			continue
-		}
-		return searchaction.CacheRecovery{}, err
+func (s *cacheSearchLister) requireScopes(ctx context.Context, required []string, scanErr error) error {
+	unavailable, missing := errors.AsType[cacheSearchScopeUnavailable](scanErr)
+	if scanErr != nil && !missing {
+		return scanErr
 	}
-	return recovery, nil
+	if len(s.observations) == len(required) {
+		return nil
+	}
+	recovery := searchaction.CacheRecovery{Required: required}
+	var cause error
+	for _, kind := range required {
+		result, observed := s.observations[kind]
+		var err error
+		if kind == unavailable.resourceType {
+			err = unavailable.cause
+		} else if !observed {
+			result, err = s.reader.ReadResources(ctx, cache.ResourceQuery{Environment: s.environment, Site: s.site, Kind: kind, Limit: 1})
+		}
+		if err == nil {
+			recovery.Available = append(recovery.Available, searchaction.CacheTypeObservation{Type: kind, Coverage: result.Coverage, Stale: result.Stale, Count: result.Total})
+			continue
+		}
+		if !cacheScopeMissing(err) {
+			return err
+		}
+		if cause == nil {
+			cause = err
+		}
+		recovery.Missing = append(recovery.Missing, kind)
+	}
+	if cause != nil {
+		return cacheSearchScopeUnavailable{resourceType: recovery.Missing[0], cause: cause, recovery: recovery}
+	}
+	return nil
+}
+
+func cacheScopeMissing(err error) bool {
+	var unavailable interface{ CacheScopeUnavailable() bool }
+	var uninitialized interface{ CacheUninitialized() bool }
+	return errors.As(err, &unavailable) && unavailable.CacheScopeUnavailable() || errors.As(err, &uninitialized) && uninitialized.CacheUninitialized()
 }
 
 type cacheSearchLister struct {
@@ -431,10 +444,7 @@ func (s *cacheSearchLister) List(ctx context.Context, resourceType, cursor strin
 	query := cache.ResourceQuery{Environment: s.environment, Site: s.site, Kind: resourceType, Offset: state.Offset, Limit: limit}
 	result, err := s.reader.ReadResources(ctx, query)
 	if err != nil {
-		var unavailable interface{ CacheScopeUnavailable() bool }
-		var uninitialized interface{ CacheUninitialized() bool }
-		missing := (errors.As(err, &unavailable) && unavailable.CacheScopeUnavailable()) || (errors.As(err, &uninitialized) && uninitialized.CacheUninitialized())
-		if missing {
+		if cacheScopeMissing(err) {
 			if s.skipUnavailable {
 				return resourcesearch.Page{Warnings: []string{"Cache does not contain " + resourceType + " resources; that type was omitted."}}, nil
 			}
@@ -535,10 +545,9 @@ func searchResult(page resourcesearch.Page, generation *searchaction.Generation)
 // completeLiveSearchLister routes blank typed searches through the same
 // complete-inventory services as the public list commands.
 type completeLiveSearchLister struct {
-	environment         string
-	content             *remoteContentCommands
-	admin               *remoteAdminCommands
-	datasourceDiscovery datasourceDiscovery
+	environment string
+	content     *remoteContentCommands
+	admin       *remoteAdminCommands
 }
 
 type completeListSearchPager interface {
@@ -562,7 +571,7 @@ func (invalidCompleteListSearchCursor) Error() string {
 }
 func (invalidCompleteListSearchCursor) InvalidSearchCursor() bool { return true }
 
-func (a *completeLiveSearchAdapter) Search(ctx context.Context, input resourcesearch.Input) (resourcesearch.Page, error) {
+func (a *completeLiveSearchAdapter) search(ctx context.Context, input resourcesearch.Input, batchBudget int) (resourcesearch.Page, error) {
 	if a == nil || a.lister == nil || len(input.Types) == 0 || input.Limit < 1 || input.Limit > 100 {
 		return resourcesearch.Page{}, errors.New("complete live search requires configured list services, types, and a bounded limit")
 	}
@@ -580,24 +589,23 @@ func (a *completeLiveSearchAdapter) Search(ctx context.Context, input resourcese
 	}
 	result := resourcesearch.Page{Items: []resourcesearch.Item{}}
 	for state.TypeIndex < len(types) && len(result.Items) < input.Limit {
-		remaining := input.Limit - len(result.Items)
-		sourceLimit := remaining
+		sourceLimit := input.Limit - len(result.Items)
 		if state.SourceCursor != "" {
+			// An active child cursor keeps its page size. The action trims the final batch.
 			sourceLimit = state.SourceLimit
+		} else if batchBudget != 0 {
+			sourceLimit = batchBudget
 		}
 		page, err := a.lister.searchPage(ctx, types[state.TypeIndex], state.SourceCursor, sourceLimit, input)
 		if err != nil {
 			return resourcesearch.Page{}, err
 		}
-		if len(page.Items) > remaining {
+		if len(page.Items) > sourceLimit {
 			return resourcesearch.Page{}, errors.New("complete live search list service exceeded the requested result bound")
 		}
 		result.UnresolvedMoreAvailable = result.UnresolvedMoreAvailable || page.UnresolvedMoreAvailable || (page.MoreAvailable && page.NextCursor == "")
 		result.MoreAvailable = result.UnresolvedMoreAvailable
 		result.Items = append(result.Items, page.Items...)
-		if len(types) == 1 {
-			result.Total = page.Total
-		}
 		result.Warnings = append(result.Warnings, page.Warnings...)
 		if result.Source == "" {
 			result.Source = page.Source
@@ -616,6 +624,11 @@ func (a *completeLiveSearchAdapter) Search(ctx context.Context, input resourcese
 		state.TypeIndex++
 		state.SourceCursor = ""
 		state.SourceLimit = 0
+		// Internal batches may end at a type boundary so the next type starts
+		// with a fresh budget. Standalone pages still fill across types.
+		if batchBudget != 0 {
+			break
+		}
 	}
 	if state.TypeIndex < len(types) {
 		result.NextCursor = encodeCompleteListSearchCursor(state)
@@ -648,7 +661,7 @@ func (s *completeLiveSearchLister) searchPage(ctx context.Context, resourceType,
 		}
 		return completeListSearchPage(items, out.Page.Total, out.Page.NextCursor, out.Page.MoreAvailable, out.RequestID, out.Source), err
 	case "datasource":
-		out, err := s.content.listDatasources(ctx, datasourceops.ListInput{Environment: s.environment, Cursor: cursor, Limit: limit, ProjectName: searchInput.ProjectPath, OwnerName: searchInput.Owner}, &s.datasourceDiscovery)
+		out, err := s.content.ListDatasources(ctx, datasourceops.ListInput{Environment: s.environment, Cursor: cursor, Limit: limit, ProjectName: searchInput.ProjectPath, OwnerName: searchInput.Owner})
 		items := make([]resourcesearch.Item, len(out.Datasources))
 		for i, item := range out.Datasources {
 			items[i] = resourcesearch.Item{LUID: item.LUID, Type: resourceType, Name: item.Name, ProjectPath: item.ProjectPath, Owner: item.OwnerLUID, ModifiedAt: item.UpdatedAt}
@@ -706,10 +719,6 @@ func completeListSearchPage(items []resourcesearch.Item, total int, nextCursor s
 type liveSearchLister struct {
 	environment, site    string
 	terms                string
-	workbooks            workbookops.ListReader
-	datasources          datasourceops.ListReader
-	flows                flowops.ListReader
-	projects             projectops.Reader
 	users                userops.ListReader
 	groups               groupops.ListReader
 	pulse                *tableaupulse.Client
@@ -726,10 +735,6 @@ type definitionSearchPage struct {
 }
 
 func newLiveSearchLister(connection authenticatedTableau, checks ...func(string) error) (*liveSearchLister, error) {
-	projectClient := tableauproject.NewClient(connection.transport, connection.session, connection.environment.URL)
-	projects := resourceproject.NewAdapter(projectClient)
-	datasourceClient := tableaudatasource.NewClient(connection.transport, connection.session, connection.environment.URL)
-	flowClient := tableauflow.NewClient(connection.transport, connection.session, connection.environment.URL)
 	adminClient := tableauadmin.NewClient(connection.transport, connection.session, connection.environment.URL)
 	pulseClient, err := tableaupulse.NewClient(connection.transport, connection.session, connection.environment.URL)
 	if err != nil {
@@ -738,10 +743,6 @@ func newLiveSearchLister(connection authenticatedTableau, checks ...func(string)
 	return &liveSearchLister{
 		environment:     connection.environment.Alias,
 		site:            connection.environment.SiteContentURL,
-		workbooks:       workbookListReader{adapter: resourceworkbook.NewAdapterWithProjectResolver(tableauworkbook.NewClient(connection.transport, connection.session, connection.environment.URL), projects)},
-		datasources:     datasourceListReader{adapter: resourcedatasource.NewAdapterWithProjectResolver(datasourceClient, projects), projects: resourceproject.NewDiscoveryPaths(projects)},
-		flows:           flowListReader{adapter: resourceflow.NewAdapter(flowClient, projects)},
-		projects:        projectListReader{adapter: projects},
 		users:           adminUserAdapter{Adapter: resourceadmin.NewAdapter(adminClient, checks...)},
 		groups:          adminGroupAdapter{Adapter: resourceadmin.NewAdapter(adminClient, checks...)},
 		pulse:           pulseClient,
@@ -758,34 +759,6 @@ func (s *liveSearchLister) List(ctx context.Context, resourceType, cursor string
 		s.definitionSearchPage = nil
 	}
 	switch resourceType {
-	case "workbook":
-		out, err := workbookops.List(ctx, s.workbooks, workbookops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit})
-		items := make([]resourcesearch.Item, len(out.Workbooks))
-		for i, item := range out.Workbooks {
-			items[i] = resourcesearch.Item{LUID: item.LUID, Type: resourceType, Name: item.Name, ProjectPath: item.ProjectPath, Owner: item.OwnerLUID, ModifiedAt: item.UpdatedAt}
-		}
-		return resourcesearch.Page{Items: items, NextCursor: out.Page.NextCursor, MoreAvailable: out.Page.MoreAvailable, Total: out.Page.Total}, err
-	case "datasource":
-		out, err := datasourceops.List(ctx, s.datasources, datasourceops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit})
-		items := make([]resourcesearch.Item, len(out.Datasources))
-		for i, item := range out.Datasources {
-			items[i] = resourcesearch.Item{LUID: item.LUID, Type: resourceType, Name: item.Name, Owner: item.OwnerLUID, ModifiedAt: item.UpdatedAt}
-		}
-		return resourcesearch.Page{Items: items, NextCursor: out.Page.NextCursor, MoreAvailable: out.Page.MoreAvailable, Total: out.Page.Total}, err
-	case "flow":
-		out, err := flowops.List(ctx, s.flows, flowops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit})
-		items := make([]resourcesearch.Item, len(out.Flows))
-		for i, item := range out.Flows {
-			items[i] = resourcesearch.Item{LUID: item.LUID, Type: resourceType, Name: item.Name, Owner: item.OwnerLUID, ModifiedAt: item.UpdatedAt}
-		}
-		return resourcesearch.Page{Items: items, NextCursor: out.Page.NextCursor, MoreAvailable: out.Page.MoreAvailable, Total: out.Page.Total}, err
-	case "project":
-		out, err := projectops.NewList(s.projects).Execute(ctx, projectops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit})
-		items := make([]resourcesearch.Item, len(out.Projects))
-		for i, item := range out.Projects {
-			items[i] = resourcesearch.Item{LUID: item.LUID, Type: resourceType, Name: item.Name, Owner: item.OwnerLUID, ModifiedAt: item.UpdatedAt}
-		}
-		return resourcesearch.Page{Items: items, NextCursor: out.Page.NextCursor, MoreAvailable: out.Page.MoreAvailable, Total: out.Page.Total}, err
 	case "user":
 		input := userops.ListInput{Environment: s.environment, Site: s.site, Cursor: cursor, Limit: limit}
 		if err := userops.ValidateListInput(&input); err != nil {

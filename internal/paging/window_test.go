@@ -12,7 +12,7 @@ func TestWindowBoundsAndGuards(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			calls := 0
-			result, err := Window(ctx, State{Number: 1, Size: 2501}, 1000, func(ctx context.Context, state State) (Page[string], error) {
+			result, err := Window(ctx, State{Number: 1, Size: 2501}, 1000, false, func(ctx context.Context, state State) (Page[string], error) {
 				calls++
 				page := Page[string]{Number: state.Number, Size: state.Size, Total: 4000}
 				for i := 0; i < state.Size; i++ {
@@ -43,5 +43,15 @@ func TestWindowBoundsAndGuards(t *testing.T) {
 				t.Fatal("expected pagination error")
 			}
 		})
+	}
+}
+
+func TestWindowRejectsOversizedProviderPage(t *testing.T) {
+	_, err := Window(t.Context(), State{Number: 1, Size: 10000}, 1001, false, func(context.Context, State) (Page[string], error) {
+		t.Fatal("read an oversized provider page")
+		return Page[string]{}, nil
+	}, func(s string) string { return s })
+	if err == nil {
+		t.Fatal("accepted an oversized provider page")
 	}
 }

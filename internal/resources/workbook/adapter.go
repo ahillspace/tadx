@@ -19,6 +19,7 @@ import (
 const adapterPageSize = 1000
 
 var errWorkbookAmbiguityProven = errors.New("workbook ambiguity proven")
+var errWorkbookPageOverlap = errors.New("workbook pagination repeated a LUID across pages")
 
 // Client is the narrow Tableau client family consumed by this adapter.
 type Client interface {
@@ -124,6 +125,12 @@ func (a *Adapter) listWorkbooksPage(ctx context.Context, input tableauworkbook.L
 	if err := validateWorkbookPage(page, input.PageNumber, input.PageSize); err != nil {
 		return Page{}, err
 	}
+	seen := make(map[string]tableauworkbook.Workbook, len(page.Items))
+	for _, item := range page.Items {
+		if err := recordListedWorkbook(seen, item); err != nil {
+			return Page{}, err
+		}
+	}
 	items, err := a.normalizeWorkbookItems(ctx, page.Items)
 	if err != nil {
 		return Page{}, err
@@ -131,19 +138,26 @@ func (a *Adapter) listWorkbooksPage(ctx context.Context, input tableauworkbook.L
 	return Page{Number: page.Page.Number, Size: page.Page.Size, Total: page.Page.Total, Items: items, RequestID: page.TableauRequestID}, nil
 }
 
-// CollectProjectWorkbooks obtains one validated project-filtered inventory for
-// a command's --all result. It retains no state between calls or commands.
+// CollectProjectWorkbooks reads one project inventory. A positive PageSize
+// retains a bounded prefix with the full match count. Zero requests --all.
 func (a *Adapter) CollectProjectWorkbooks(ctx context.Context, input tableauworkbook.ListRequest) (Page, error) {
 	if a == nil || a.client == nil || input.ProjectLUID == "" {
 		return Page{}, errors.New("project LUID and configured workbook adapter are required")
 	}
 	const maximumRows = 10000
-	input.PageNumber, input.PageSize = 1, maximumRows
+	if input.PageSize < 0 || input.PageSize > maximumRows {
+		return Page{}, errors.New("invalid workbook project inventory bound")
+	}
+	all := input.PageSize == 0
+	if all {
+		input.PageSize = maximumRows
+	}
+	input.PageNumber = 1
 	page, err := a.listWorkbooksByProjectLUID(ctx, input)
 	if err != nil {
 		return Page{}, err
 	}
-	if page.Total > maximumRows {
+	if all && page.Total > maximumRows {
 		return Page{}, errors.New("--all exceeds the 10000-record bound; use narrower filters")
 	}
 	return page, nil
@@ -154,6 +168,8 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 	if !ok {
 		return Page{}, errors.New("workbook inventory client is not configured")
 	}
+	start := (input.PageNumber - 1) * input.PageSize
+	total := 0
 	request := input
 	request.PageSize = adapterPageSize
 	seen := make(map[string]tableauworkbook.Workbook)
@@ -178,20 +194,20 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 		}
 		requestID = page.TableauRequestID
 		for _, item := range page.Items {
-			if item.LUID == "" {
-				return Page{}, fmt.Errorf("workbook %q omitted its authoritative LUID", item.Name)
-			}
-			if item.ProjectLUID == "" {
-				return Page{}, fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", item.Name, item.LUID)
-			}
 			_, alreadySeen := seen[item.LUID]
-			if err := recordWorkbookIdentity(seen, item); err != nil {
+			if err := recordListedWorkbook(seen, item); err != nil {
 				return Page{}, err
 			}
-			if !alreadySeen && item.ProjectLUID == input.ProjectLUID &&
+			if alreadySeen {
+				return Page{}, fmt.Errorf("Tableau workbook list returned repeated LUID %q", item.LUID)
+			}
+			if item.ProjectLUID == input.ProjectLUID &&
 				(input.Name == "" || item.Name == input.Name) &&
 				(input.ProjectName == "" || item.ProjectName == input.ProjectName) {
-				matches = append(matches, item)
+				if total >= start && len(matches) < input.PageSize {
+					matches = append(matches, item)
+				}
+				total++
 			}
 		}
 		offset := (page.Page.Number-1)*page.Page.Size + len(page.Items)
@@ -205,49 +221,53 @@ func (a *Adapter) listWorkbooksByProjectLUID(ctx context.Context, input tableauw
 			return Page{}, errors.New("workbook project filter exceeded the bounded page limit")
 		}
 	}
-	start := (input.PageNumber - 1) * input.PageSize
-	if start > len(matches) {
-		return Page{}, fmt.Errorf("workbook project filter page %d exceeds the filtered total %d", input.PageNumber, len(matches))
+	if start > total {
+		return Page{}, fmt.Errorf("workbook project filter page %d exceeds the filtered total %d", input.PageNumber, total)
 	}
-	end := min(start+input.PageSize, len(matches))
-	items, err := a.normalizeWorkbookItems(ctx, matches[start:end])
+	items, err := a.normalizeWorkbookItems(ctx, matches)
 	if err != nil {
 		return Page{}, err
 	}
-	return Page{Number: input.PageNumber, Size: input.PageSize, Total: len(matches), Items: items, RequestID: requestID}, nil
+	return Page{Number: input.PageNumber, Size: input.PageSize, Total: total, Items: items, RequestID: requestID}, nil
+}
+
+func recordListedWorkbook(seen map[string]tableauworkbook.Workbook, item tableauworkbook.Workbook) error {
+	if item.LUID == "" {
+		return fmt.Errorf("workbook %q omitted its authoritative LUID", item.Name)
+	}
+	if item.ProjectLUID == "" && !item.PersonalSpace {
+		return fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", item.Name, item.LUID)
+	}
+	return recordWorkbookIdentity(seen, item)
 }
 
 func (a *Adapter) normalizeWorkbookItems(ctx context.Context, rawItems []tableauworkbook.Workbook) ([]Workbook, error) {
 	items := make([]Workbook, len(rawItems))
-	seen := make(map[string]tableauworkbook.Workbook, len(rawItems))
+	projectLUIDs := make([]string, 0, len(rawItems))
+	for _, item := range rawItems {
+		if !item.PersonalSpace {
+			projectLUIDs = append(projectLUIDs, item.ProjectLUID)
+		}
+	}
 	var legacyPaths *projectPathIndex
 	var resolvedPaths map[string]string
 	var err error
-	if a.projects == nil && len(rawItems) > 0 {
+	if a.projects == nil && len(projectLUIDs) > 0 {
 		projects, err := a.allProjects(ctx)
 		if err != nil {
 			return nil, err
 		}
 		legacyPaths = newProjectPathIndex(projects)
-	} else if resolver, ok := a.projects.(projectPathBatchResolver); ok && len(rawItems) > 0 {
-		projectLUIDs := make([]string, 0, len(rawItems))
-		for _, item := range rawItems {
-			projectLUIDs = append(projectLUIDs, item.ProjectLUID)
-		}
+	} else if resolver, ok := a.projects.(projectPathBatchResolver); ok && len(projectLUIDs) > 0 {
 		resolvedPaths, err = resolver.ResolveProjectPaths(ctx, projectLUIDs)
 		if err != nil {
 			return nil, err
 		}
 	}
 	for index, item := range rawItems {
-		if item.LUID == "" {
-			return nil, fmt.Errorf("workbook %q omitted its authoritative LUID", item.Name)
-		}
-		if item.ProjectLUID == "" {
-			return nil, fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", item.Name, item.LUID)
-		}
-		if err := recordWorkbookIdentity(seen, item); err != nil {
-			return nil, err
+		if item.PersonalSpace {
+			items[index] = normalizeWorkbook(item, "")
+			continue
 		}
 		path := resolvedPaths[item.ProjectLUID]
 		if resolvedPaths == nil {
@@ -265,22 +285,88 @@ func (a *Adapter) normalizeWorkbookItems(ctx context.Context, rawItems []tableau
 
 // ResolveWorkbook applies LUID-authoritative exact selection across all pages.
 func (a *Adapter) ResolveWorkbook(ctx context.Context, selector identity.Selector) (Workbook, error) {
+	return a.resolveWorkbook(ctx, selector, nil)
+}
+
+// ResolveWorkbookMoveSource returns a destination check for this resolution phase.
+// Named moves already scan every candidate. LUID moves defer the scan until
+// after the caller checks the destination and any changes to the source.
+func (a *Adapter) ResolveWorkbookMoveSource(ctx context.Context, selector identity.Selector) (Workbook, func(projectLUID string) (bool, error), error) {
+	if selector.LUID != "" {
+		source, err := a.ResolveWorkbook(ctx, selector)
+		if err != nil {
+			return Workbook{}, nil, err
+		}
+		return source, func(projectLUID string) (bool, error) {
+			matches, err := a.FindWorkbooks(ctx, source.Name, projectLUID)
+			if err != nil {
+				return false, err
+			}
+			for _, match := range matches {
+				if match.LUID != source.LUID {
+					return true, nil
+				}
+			}
+			return false, nil
+		}, nil
+	}
+
+	// Collision evidence is only relevant after exact source and destination
+	// resolution, and only for a cross-project move.
+	occupied := make(map[string]bool)
+	var collisionErr error
+	matches := workbookCollisionMatcher(selector.Name)
+	source, err := a.resolveWorkbook(ctx, selector, func(item tableauworkbook.Workbook) {
+		if collisionErr != nil {
+			return
+		}
+		match, err := matches(item)
+		if err != nil {
+			collisionErr = err
+		} else if match {
+			occupied[item.ProjectLUID] = true
+		}
+	})
+	if err != nil {
+		if errors.Is(err, errWorkbookPageOverlap) && collisionErr != nil {
+			err = errors.Join(err, collisionErr)
+		}
+		return Workbook{}, nil, err
+	}
+	return source, func(projectLUID string) (bool, error) {
+		return occupied[projectLUID], collisionErr
+	}, nil
+}
+
+// ReadWorkbookDestination preserves partial destination evidence for an exact
+// LUID. Callers selecting a workbook must use ResolveWorkbook instead.
+func (a *Adapter) ReadWorkbookDestination(ctx context.Context, luid string) (Workbook, error) {
 	if a == nil || a.client == nil {
 		return Workbook{}, errors.New("workbook resource adapter is not configured")
 	}
+	item, err := a.client.Get(ctx, luid)
+	if err != nil {
+		return Workbook{}, err
+	}
+	if item.LUID == "" || item.LUID != luid {
+		return Workbook{}, fmt.Errorf("workbook response returned authoritative LUID %q, expected %q", item.LUID, luid)
+	}
+	return normalizeWorkbook(item, ""), nil
+}
+
+func (a *Adapter) resolveWorkbook(ctx context.Context, selector identity.Selector, observe func(tableauworkbook.Workbook)) (Workbook, error) {
 	if selector.LUID != "" {
-		item, err := a.client.Get(ctx, string(selector.LUID))
+		item, err := a.ReadWorkbookDestination(ctx, string(selector.LUID))
 		if err != nil {
 			return Workbook{}, err
-		}
-		if item.LUID == "" || item.LUID != string(selector.LUID) {
-			return Workbook{}, fmt.Errorf("workbook response returned authoritative LUID %q, expected %q", item.LUID, selector.LUID)
 		}
 		if item.ProjectLUID == "" {
 			return Workbook{}, fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", item.Name, item.LUID)
 		}
-		workbook := normalizeWorkbook(item, item.ProjectName)
-		return a.resolveSelectedProjectPath(ctx, workbook)
+		return a.resolveSelectedProjectPath(ctx, item)
+	}
+	if a == nil || a.client == nil {
+		return Workbook{}, errors.New("workbook resource adapter is not configured")
 	}
 
 	var paths *projectPathIndex
@@ -311,7 +397,14 @@ func (a *Adapter) ResolveWorkbook(ctx context.Context, selector identity.Selecto
 	}
 	seenByLUID := make(map[string]tableauworkbook.Workbook)
 	itemsByLUID := make(map[string]tableauworkbook.Workbook, 2)
-	err := a.scanWorkbooks(ctx, tableauworkbook.ListRequest{Name: selector.Name, ProjectLUID: string(selector.ProjectLUID)}, func(item tableauworkbook.Workbook) error {
+	request := tableauworkbook.ListRequest{Name: selector.Name}
+	if observe == nil {
+		request.ProjectLUID = string(selector.ProjectLUID)
+	}
+	err := a.scanWorkbooks(ctx, request, func(item tableauworkbook.Workbook) error {
+		if observe != nil {
+			observe(item)
+		}
 		if selector.Name != "" && item.Name != selector.Name {
 			return nil
 		}
@@ -382,23 +475,14 @@ func (a *Adapter) resolveSelectedProjectPath(ctx context.Context, workbook Workb
 
 // FindWorkbooks returns exact name and project matches for collision checks.
 func (a *Adapter) FindWorkbooks(ctx context.Context, name, projectLUID string) ([]Workbook, error) {
-	nameKey := identity.CollisionNameKey(name)
-	seenByLUID := make(map[string]tableauworkbook.Workbook)
+	matchesName := workbookCollisionMatcher(name)
 	byLUID := make(map[string]Workbook)
 	err := a.scanWorkbooks(ctx, tableauworkbook.ListRequest{Name: name}, func(item tableauworkbook.Workbook) error {
-		if identity.CollisionNameKey(item.Name) != nameKey {
-			return nil
-		}
-		if item.LUID == "" {
-			return fmt.Errorf("workbook %q omitted its authoritative LUID", name)
-		}
-		if item.ProjectLUID == "" {
-			return fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", name, item.LUID)
-		}
-		if err := recordWorkbookIdentity(seenByLUID, item); err != nil {
+		match, err := matchesName(item)
+		if err != nil {
 			return err
 		}
-		if item.ProjectLUID != projectLUID {
+		if !match || item.ProjectLUID != projectLUID {
 			return nil
 		}
 		if _, exists := byLUID[item.LUID]; !exists {
@@ -418,6 +502,23 @@ func (a *Adapter) FindWorkbooks(ctx context.Context, name, projectLUID string) (
 	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i].LUID < matches[j].LUID })
 	return matches, nil
+}
+
+func workbookCollisionMatcher(name string) func(tableauworkbook.Workbook) (bool, error) {
+	key := identity.CollisionNameKey(name)
+	seen := make(map[string]tableauworkbook.Workbook)
+	return func(item tableauworkbook.Workbook) (bool, error) {
+		if identity.CollisionNameKey(item.Name) != key {
+			return false, nil
+		}
+		if item.LUID == "" {
+			return false, fmt.Errorf("workbook %q omitted its authoritative LUID", name)
+		}
+		if item.ProjectLUID == "" {
+			return false, fmt.Errorf("workbook %q with LUID %q omitted its authoritative project LUID", name, item.LUID)
+		}
+		return true, recordWorkbookIdentity(seen, item)
+	}
 }
 
 func recordWorkbookIdentity(byLUID map[string]tableauworkbook.Workbook, item tableauworkbook.Workbook) error {
@@ -556,6 +657,11 @@ func (a *Adapter) scanWorkbooks(ctx context.Context, request tableauworkbook.Lis
 	if a == nil || a.client == nil {
 		return errors.New("workbook resource adapter is not configured")
 	}
+	// Tableau cannot filter these names. Both callers compare names locally.
+	if strings.ContainsAny(request.Name, "&,") {
+		request.Name = ""
+	}
+	pageByLUID := make(map[string]int)
 	seen := 0
 	expectedTotal, expectedSize := -1, -1
 	for number := 1; number <= 1000; number++ {
@@ -583,6 +689,13 @@ func (a *Adapter) scanWorkbooks(ctx context.Context, request tableauworkbook.Lis
 		for _, item := range page.Items {
 			if err := visit(item); err != nil {
 				return err
+			}
+			// Even locally filtered rows must advance a multi-page scan.
+			if expectedTotal > expectedSize && item.LUID != "" {
+				if previous := pageByLUID[item.LUID]; previous != 0 && previous != number {
+					return fmt.Errorf("%w: %q on pages %d and %d", errWorkbookPageOverlap, item.LUID, previous, number)
+				}
+				pageByLUID[item.LUID] = number
 			}
 		}
 		seen += len(page.Items)

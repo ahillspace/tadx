@@ -8,7 +8,8 @@ import (
 )
 
 type PullInput struct {
-	Preview bool
+	ExpectedWorkspaceID, ExpectedWorkspaceRoot string
+	Preview                                    bool
 	// WorkspaceName is the resolved logical workspace alias used in follow-up commands.
 	WorkspaceName                                        string
 	Environment, Site, ServerOrigin, SiteLUID, Workspace string

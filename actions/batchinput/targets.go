@@ -41,9 +41,10 @@ type Target struct {
 type collectorKey struct{}
 
 type Collector struct {
-	operation  string
-	targets    []Target
-	authorized bool
+	operation       string
+	targets         []Target
+	authorized      bool
+	afterValidation []func() error
 }
 
 // Collect scopes target preparation to one row. Ordinary command validation has
@@ -61,6 +62,27 @@ func Operation(ctx context.Context) string {
 		return c.operation
 	}
 	return ""
+}
+
+// AfterValidation schedules read-only target preparation for a batch row.
+// All rows must pass argument validation before any of these callbacks run.
+func AfterValidation(ctx context.Context, prepare func() error) {
+	if Active(ctx) {
+		c := ctx.Value(collectorKey{}).(*Collector)
+		c.afterValidation = append(c.afterValidation, prepare)
+	}
+}
+
+func (c *Collector) Pending() bool { return len(c.afterValidation) > 0 }
+
+func (c *Collector) Prepare() error {
+	for _, prepare := range c.afterValidation {
+		if err := prepare(); err != nil {
+			return err
+		}
+	}
+	c.afterValidation = nil
+	return nil
 }
 
 func (c *Collector) Keys() []string {

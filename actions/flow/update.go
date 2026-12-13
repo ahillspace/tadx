@@ -22,7 +22,8 @@ func Update(ctx context.Context, resolver Resolver, updater Updater, in UpdateIn
 	if err := updateValidate(in); err != nil {
 		return UpdateOutput{}, err
 	}
-	target, err := resolver.ResolveFlow(ctx, in.Selector)
+	in.OwnerLUID = new(strings.TrimSpace(*in.OwnerLUID))
+	target, err := resolver.ResolveFlow(beginProjectResolution(ctx, resolver), in.Selector)
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("flow.update.resolve", in, "", "Flow resolution failed.", "Review the exact flow selector, then retry.", err)
 	}
@@ -33,7 +34,7 @@ func Update(ctx context.Context, resolver Resolver, updater Updater, in UpdateIn
 	}
 	out.Plan.Mode = "execute"
 	out.Help = nil
-	current, err := resolver.ResolveFlow(ctx, identity.Selector{LUID: identity.LUID(target.LUID)})
+	current, err := resolver.ResolveFlow(beginProjectResolution(ctx, resolver), identity.Selector{LUID: identity.LUID(target.LUID)})
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("flow.update.resolve", in, target.LUID, "Flow revalidation failed.", "Review a new preview before updating.", err)
 	}
@@ -47,20 +48,22 @@ func Update(ctx context.Context, resolver Resolver, updater Updater, in UpdateIn
 		return out, nil
 	}
 	result, err := updater.UpdateFlow(ctx, request)
-	if result != (UpdateResult{}) {
-		out.Result = &result
-	}
-	if err != nil {
-		return out, errs.MutationFailure(errs.Error{ID: "flow.update.failed", Kind: errs.KindOperation, Operation: "flow.update", Resource: current.LUID, Environment: in.Environment, Site: in.Site, Summary: "Flow update failed.", Cause: err, CorrectiveAction: "Inspect the exact flow before attempting another update: " + commandhint.Environment(in.Environment, "content", "flow", "inspect", "--id", current.LUID)}, result.Status)
-	}
-	if result.FlowLUID == "" {
+	if err == nil && result.FlowLUID == "" {
 		result.FlowLUID = current.LUID
 	}
-	if result.FlowName == "" {
-		result.FlowName = current.Name
+	if result.FlowLUID != "" && result.FlowLUID == current.LUID {
+		if result.FlowName == "" {
+			result.FlowName = current.Name
+		}
+		if result.ProjectLUID == "" {
+			result.ProjectLUID = current.ProjectLUID
+		}
 	}
-	if result.ProjectLUID == "" {
-		result.ProjectLUID = current.ProjectLUID
+	if err != nil {
+		if result != (UpdateResult{}) {
+			out.Result = &result
+		}
+		return out, errs.MutationFailure(errs.Error{ID: "flow.update.failed", Kind: errs.KindOperation, Operation: "flow.update", Resource: current.LUID, Environment: in.Environment, Site: in.Site, Summary: "Flow update failed.", Cause: err, CorrectiveAction: "Inspect the exact flow before attempting another update: " + commandhint.Environment(in.Environment, "content", "flow", "inspect", "--id", current.LUID)}, result.Status)
 	}
 	if result.OwnerLUID == "" {
 		result.OwnerLUID = *request.OwnerLUID

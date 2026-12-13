@@ -6,10 +6,12 @@ import (
 	"testing"
 
 	permissioninspect "github.com/ahillspace/tadx/actions/admin/permission/inspect"
+	"github.com/ahillspace/tadx/actions/batchinput"
 	workbookops "github.com/ahillspace/tadx/actions/workbook"
 	"github.com/ahillspace/tadx/internal/capability"
 	admincli "github.com/ahillspace/tadx/internal/cli/admin"
 	contentcli "github.com/ahillspace/tadx/internal/cli/content"
+	"github.com/ahillspace/tadx/internal/identity"
 	"github.com/spf13/cobra"
 )
 
@@ -55,11 +57,18 @@ func TestBatchReadRequestsCanInspectDifferentRulesOnOneResource(t *testing.T) {
 	}
 }
 
+func (*batchReadRequests) ResolveBatchResource(context.Context, string, string, identity.Selector) (identity.LUID, error) {
+	panic("unexpected resource resolution")
+}
+func (*batchReadRequests) PrepareBatchPull(_ context.Context, _, workspace, luid, _, _ string) (batchinput.Target, error) {
+	return batchinput.Target{WorkspaceID: workspace, WorkspaceRoot: workspace, ResourceKind: "workbook", ResourceID: luid}, nil
+}
+
 func TestBatchPullDestinationsRemainIndependent(t *testing.T) {
 	requests := &batchReadRequests{}
 	factory := func(renderer Renderer) *cobra.Command {
 		root := &cobra.Command{Use: "tadx", SilenceErrors: true, SilenceUsage: true}
-		root.AddCommand(contentcli.New(contentcli.Dependencies{Renderer: renderer, Puller: requests}, "workbook.pull"))
+		root.AddCommand(contentcli.New(contentcli.Dependencies{Renderer: renderer, Puller: requests, BatchTargets: requests}, "workbook.pull"))
 		return root
 	}
 	renderer := &batchCollector{}

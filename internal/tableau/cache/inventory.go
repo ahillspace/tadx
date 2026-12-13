@@ -25,6 +25,8 @@ type InventorySnapshot struct {
 	TableauRequestIDs []string
 	FinalConcurrency  int
 	SkippedRows       int
+	// PersonalSpaceWorkbooks identifies explicitly projectless workbooks by LUID.
+	PersonalSpaceWorkbooks map[string]struct{}
 }
 
 // InventoryTable contains the valid rows from one implicit dependency scope.
@@ -62,24 +64,18 @@ func (e *Engine) CollectInventory(ctx context.Context, scope Scope, options ...I
 	if selected.MaxRows < 0 || selected.MaxRows > maximumRowsPerScope {
 		return InventorySnapshot{}, fmt.Errorf("cache inventory maximum rows must be between 1 and %d, or zero for the engine bound", maximumRowsPerScope)
 	}
-	var hierarchy *inventoryWriter
-	var hierarchyResult Result
 	var limiter *adaptiveLimiter
-	// A project excluded by the provider filter can still be the parent of a
-	// retained project. Preserve an unfiltered hierarchy for exact path mapping.
 	if scope == ScopeProjects && selected.Filter != "" {
 		if e == nil || e.executor == nil {
 			return InventorySnapshot{}, errors.New("cache engine is not configured")
 		}
 		limiter = newAdaptiveLimiter(e.config.InitialConcurrency, e.config.MaxConcurrency)
-		hierarchy = &inventoryWriter{rows: make(map[Scope][][]any)}
-		var err error
-		hierarchyResult, err = e.run(ctx, RunRequest{RequestedScopes: []Scope{ScopeProjects}}, hierarchy, runOptions{limiter: limiter})
-		if err != nil {
-			return InventorySnapshot{}, err
-		}
 	}
-	result, err := e.run(ctx, RunRequest{RequestedScopes: []Scope{scope}}, writer, runOptions{tolerateMalformed: selected.SkipMalformedRecords, rootScope: scope, filter: selected.Filter, limiter: limiter, maxRows: selected.MaxRows})
+	optionsForRun := runOptions{tolerateMalformed: selected.SkipMalformedRecords, rootScope: scope, filter: selected.Filter, limiter: limiter, maxRows: selected.MaxRows}
+	if scope == ScopeWorkbooks {
+		optionsForRun.personalSpaceWorkbooks = make(map[string]struct{})
+	}
+	result, err := e.run(ctx, RunRequest{RequestedScopes: []Scope{scope}}, writer, optionsForRun)
 	if err != nil {
 		return InventorySnapshot{}, err
 	}
@@ -93,7 +89,13 @@ func (e *Engine) CollectInventory(ctx context.Context, scope Scope, options ...I
 		return InventorySnapshot{}, errors.New("cache inventory row count changed while collecting")
 	}
 	dependencies := make([]InventoryTable, 0, len(result.ImplicitScopes))
-	if hierarchy != nil {
+	if scope == ScopeProjects && selected.Filter != "" && missingProjectParent(rows) {
+		hierarchy := &inventoryWriter{rows: make(map[Scope][][]any)}
+		hierarchyResult, err := e.run(ctx, RunRequest{RequestedScopes: []Scope{ScopeProjects}}, hierarchy, runOptions{limiter: limiter})
+		if err != nil {
+			return InventorySnapshot{}, err
+		}
+		result.FinalConcurrency = hierarchyResult.FinalConcurrency
 		hierarchyRows := hierarchy.snapshot(ScopeProjects)
 		sortInventoryRows(hierarchyRows)
 		dependencies = append(dependencies, InventoryTable{Scope: ScopeProjects, Columns: columns, Rows: hierarchyRows})
@@ -121,17 +123,31 @@ func (e *Engine) CollectInventory(ctx context.Context, scope Scope, options ...I
 		dependencies = append(dependencies, InventoryTable{Scope: dependencyScope, Columns: dependencyColumns, Rows: dependencyRows})
 	}
 	return InventorySnapshot{
-		Scope:             scope,
-		Filter:            selected.Filter,
-		Columns:           columns,
-		Rows:              rows,
-		Dependencies:      dependencies,
-		Total:             len(rows),
-		Requests:          result.Requests,
-		TableauRequestIDs: append([]string(nil), result.TableauRequestIDs...),
-		FinalConcurrency:  result.FinalConcurrency,
-		SkippedRows:       result.SkippedRows[scope],
+		Scope:                  scope,
+		Filter:                 selected.Filter,
+		Columns:                columns,
+		Rows:                   rows,
+		Dependencies:           dependencies,
+		Total:                  len(rows),
+		Requests:               result.Requests,
+		TableauRequestIDs:      append([]string(nil), result.TableauRequestIDs...),
+		FinalConcurrency:       result.FinalConcurrency,
+		SkippedRows:            result.SkippedRows[scope],
+		PersonalSpaceWorkbooks: optionsForRun.personalSpaceWorkbooks,
 	}, nil
+}
+
+func missingProjectParent(rows [][]any) bool {
+	ids := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		ids[row[0].(string)] = true
+	}
+	for _, row := range rows {
+		if parent := row[2].(string); parent != "" && !ids[parent] {
+			return true
+		}
+	}
+	return false
 }
 
 func isInventoryScope(scope Scope) bool {

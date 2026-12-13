@@ -71,12 +71,31 @@ func TestDatasourceLifecycleCompositionPreservesCompositionIdentityAndRelativePa
 		t.Fatalf("stored artifact = %#v", stored)
 	}
 
-	preview, err := commands.PublishDatasource(context.Background(), datasourceops.PublishInput{Workspace: "analytics", ArtifactPath: pulled.Artifact.Path, Environment: "production", ProjectSelector: identity.Selector{LUID: "project-1"}, Mode: datasourceops.ModeOverwrite}, true)
+	publish := datasourceops.PublishInput{Workspace: "analytics", ArtifactPath: pulled.Artifact.Path, Environment: "production", ProjectSelector: identity.Selector{LUID: "project-1"}, Mode: datasourceops.ModeOverwrite}
+	preview, err := commands.PublishDatasource(context.Background(), publish, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if preview.Result != nil || preview.Plan.Target.ExistingLUID != "ds-1" || preview.Plan.Target.ProjectLUID != "project-1" || preview.Plan.ArtifactPath != pulled.Artifact.Path || preview.Plan.CompositionStatus != artifact.CompositionStatusComposed || strings.Join(preview.Plan.ParentDataSourceURLs, ",") != "parent-sales" {
 		t.Fatalf("publish preview = %#v", preview)
+	}
+
+	for _, edit := range []struct {
+		payload, status, parents string
+	}{
+		{`<datasource/>`, artifact.CompositionStatusOrdinary, ""},
+		{`<datasource><relation datasource-url="new-parent"/></datasource>`, artifact.CompositionStatusComposed, "new-parent"},
+	} {
+		if err := os.WriteFile(stored.PayloadPath, []byte(edit.payload), 0600); err != nil {
+			t.Fatal(err)
+		}
+		edited, err := commands.PublishDatasource(t.Context(), publish, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if edited.Plan.CompositionStatus != edit.status || strings.Join(edited.Plan.ParentDataSourceURLs, ",") != edit.parents {
+			t.Errorf("preview after edit %q = %s, parents %v", edit.payload, edited.Plan.CompositionStatus, edited.Plan.ParentDataSourceURLs)
+		}
 	}
 
 	deleted, err := commands.DeleteDatasource(context.Background(), datasourceops.DeleteInput{Environment: "production", Selector: identity.Selector{LUID: "ds-1"}}, false)

@@ -6,7 +6,10 @@ import (
 	flowops "github.com/ahillspace/tadx/actions/flow"
 	"github.com/ahillspace/tadx/actions/structure"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
 	lineagepull "github.com/ahillspace/tadx/actions/lineage/pull"
@@ -17,6 +20,7 @@ import (
 	contentcli "github.com/ahillspace/tadx/internal/cli/content"
 	"github.com/ahillspace/tadx/internal/cli/progress"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/identity"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
 	resourceflow "github.com/ahillspace/tadx/internal/resources/flow"
@@ -30,7 +34,10 @@ import (
 	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
 
-type remoteContentCommands struct{ runtime *runtimeDependencies }
+type remoteContentCommands struct {
+	runtime           *runtimeDependencies
+	warnProjectDelete func() error
+}
 
 type projectMutationClient interface {
 	Create(context.Context, tableauproject.CreateRequest) (tableauproject.MutationResult, error)
@@ -39,7 +46,18 @@ type projectMutationClient interface {
 }
 
 func newRemoteContentCommands(runtime *runtimeDependencies) *remoteContentCommands {
-	return &remoteContentCommands{runtime: runtime}
+	return &remoteContentCommands{
+		runtime: runtime,
+		// Parallel delete items must all wait for the same warning before dispatch.
+		warnProjectDelete: sync.OnceValue(func() error {
+			writer := runtime.progressWriter
+			if writer == nil {
+				writer = os.Stderr
+			}
+			_, err := io.WriteString(writer, projectops.CascadeWarning+"\n")
+			return err
+		}),
+	}
 }
 
 func (c *remoteContentCommands) dependencies() *contentcli.Dependencies {
@@ -75,10 +93,11 @@ func (c *remoteContentCommands) connect(ctx context.Context, alias string, expli
 	}
 	clients := c.runtime.clients(connection)
 	projectClient := clients.projects
-	projects := resourceproject.NewAdapter(projectClient)
-	var paths resourceworkbook.ProjectPathResolver = workbookProjectResolver{projects}
-	if !explicit {
-		paths = c.runtime.discoveryPaths(connection)
+	projects := clients.projectDiscovery.Adapter
+	var paths resourceworkbook.ProjectPathResolver = clients.projectDiscovery
+	if explicit {
+		projects = resourceproject.NewAdapter(projectClient)
+		paths = workbookProjectResolver{projects}
 	}
 	flowClient, datasourceClient := clients.flows, clients.datasources
 	return remoteConnection{
@@ -105,7 +124,8 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 		}
 		input.Environment, input.Site = environment.Alias, environment.SiteContentURL
 	}
-	if err := projectops.ValidateListInput(input); err != nil {
+	useCache, err := projectops.ListUsesCache(input)
+	if err != nil {
 		return projectops.ListOutput{}, err
 	}
 	defer func() {
@@ -113,7 +133,7 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 			resultErr = validateInventoryAll(input.All, result.Source)
 		}
 	}()
-	if input.Cache || legacyInventorySnapshot(input.Cursor) {
+	if useCache {
 		environment, site, err := c.resolveCacheTarget(input.Environment)
 		if err != nil {
 			return projectops.ListOutput{}, err
@@ -126,9 +146,10 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 		}
 		return output, err
 	}
-	filter, err := tableauproject.ListFilter(tableauproject.ListRequest{Name: input.Name, ParentLUID: input.ParentLUID, OwnerName: input.OwnerName, TopLevel: input.TopLevel})
+	request := tableauproject.ListRequest{Name: input.Name, ParentLUID: input.ParentLUID, OwnerName: input.OwnerName, TopLevel: input.TopLevel}
+	filter, err := tableauproject.ListFilter(request)
 	if err != nil {
-		return projectops.ListOutput{}, err
+		return projectops.ListOutput{}, errs.New(errs.KindUsage, err.Error())
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -136,16 +157,27 @@ func (c *remoteContentCommands) ListProjects(ctx context.Context, input projecto
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 
-	if input.All && !projectops.MayBeOwnerLUID(input.OwnerName) {
+	if input.All {
 		observedAt := c.runtime.now().UTC()
-		inventory, err := collectResourceInventory(ctx, connection.inventory, c.cacheStore(input.Environment), tableaucache.ScopeProjects, input.Environment, input.Site, observedAt, inventoryCollectionOptions{MaxConcurrency: connection.environment.CacheMaxConcurrency, Filter: filter})
-		if err != nil {
-			return projectops.ListOutput{}, inventoryRefreshError("project.list", input.Environment, input.Site, err)
+		reader := &projectInventoryReader{
+			executor: connection.inventory, environment: input.Environment, site: input.Site, observedAt: observedAt,
+			options: inventoryCollectionOptions{MaxConcurrency: connection.environment.CacheMaxConcurrency, Filter: filter}, request: request,
 		}
-		output, err := projectops.NewList(inventory.memoryReader()).Execute(ctx, input)
+		output, err := projectops.NewList(reader).Execute(ctx, input)
 		if err != nil {
 			return output, err
 		}
+		inventory := reader.inventory
+		// A fallback owner lookup reads a broader inventory than the action returns.
+		if len(output.Projects) != len(inventory.entries) {
+			selected := make(map[string]bool, len(output.Projects))
+			for _, project := range output.Projects {
+				selected[project.LUID] = true
+			}
+			inventory.entries = slices.DeleteFunc(inventory.entries, func(entry cache.ResourceEntry) bool { return !selected[entry.LUID] })
+		}
+		inventory.filtered = filter != ""
+		inventory.publish(ctx, c.cacheStore(input.Environment), input.Environment, input.Site, observedAt)
 		if inventory.cacheErr != nil {
 			output.Source = inventory.warningSource(observedAt)
 			output.Help = append(output.Help, inventory.warningHelp())
@@ -181,12 +213,13 @@ func (c *remoteContentCommands) InspectProject(ctx context.Context, input projec
 		}
 		return output, err
 	}
-	connection, err := c.connect(ctx, input.Environment, false)
+	connection, err := c.runtime.tableauConnection(ctx, input.Environment, false)
 	if err != nil {
 		return projectops.InspectOutput{}, remoteSetupError("project.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := projectops.NewInspect(projectGetResolver{connection.projects}).Execute(ctx, input)
+	clients := c.runtime.clients(connection)
+	output, err := projectops.NewInspect(projectGetResolver{clients.projectDiscovery}).Execute(ctx, input)
 	if err != nil {
 		return output, err
 	}
@@ -239,6 +272,16 @@ func (c *remoteContentCommands) DeleteProject(ctx context.Context, input project
 	if err := projectops.ValidateDeleteInput(input); err != nil {
 		return projectops.DeleteOutput{}, err
 	}
+	if !preview {
+		if err := c.warnProjectDelete(); err != nil {
+			return projectops.DeleteOutput{}, errs.MutationFailure(errs.Error{
+				ID: "project.delete.warning", Kind: errs.KindRuntime, Operation: "project.delete",
+				Environment: input.Environment, Resource: input.ProjectLUID,
+				Summary: "Could not write the project deletion warning.", Cause: err,
+				CorrectiveAction: "Restore stderr and review the deletion with --preview.",
+			}, "not_attempted")
+		}
+	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
 		return projectops.DeleteOutput{}, remoteSetupError("project.delete", input.Environment, input.Site, connection.environment, err)
@@ -280,7 +323,7 @@ func (c *remoteContentCommands) ListFlows(ctx context.Context, input flowops.Lis
 	}
 	filter, err := tableauflow.ListFilter(tableauflow.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName})
 	if err != nil {
-		return flowops.ListOutput{}, err
+		return flowops.ListOutput{}, errs.New(errs.KindUsage, err.Error())
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -337,12 +380,14 @@ func (c *remoteContentCommands) InspectFlow(ctx context.Context, input flowops.I
 		}
 		return output, err
 	}
-	connection, err := c.connect(ctx, input.Environment, false)
+	connection, err := c.runtime.tableauConnection(ctx, input.Environment, false)
 	if err != nil {
 		return flowops.InspectOutput{}, remoteSetupError("flow.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := flowops.Inspect(ctx, connection.flows, input)
+	clients := c.runtime.clients(connection)
+	adapter := resourceflow.NewAdapter(clients.flows, clients.projectDiscovery)
+	output, err := flowops.Inspect(ctx, resourceflow.InspectResolver{Adapter: adapter}, input)
 	if err != nil {
 		return output, err
 	}
@@ -359,7 +404,7 @@ func (c *remoteContentCommands) PullFlow(ctx context.Context, input flowops.Pull
 	if err := flowops.ValidatePullInput(input); err != nil {
 		return flowops.PullOutput{}, err
 	}
-	workspace, err := resolvePullWorkspace(ctx, c.runtime, "flow.pull", input.Environment, input.Workspace, "", "")
+	workspace, err := resolvePullWorkspace(ctx, c.runtime, "flow.pull", input.Environment, input.Workspace, input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot)
 	if err != nil {
 		return flowops.PullOutput{}, err
 	}
@@ -376,9 +421,11 @@ func (c *remoteContentCommands) PullFlow(ctx context.Context, input flowops.Pull
 		return flowops.PullOutput{}, remoteSetupError("flow.pull", input.Environment, input.Site, connection.environment, err)
 	}
 
+	ctx = workspacecore.WithPullDestination(ctx, workspace)
 	downloads := workspacecore.NewDownloads(input.Workspace)
 	defer downloads.Close()
 	reader := flowPullReader{Adapter: connection.flows, lineage: connection.lineage, downloads: downloads}
+	ctx = pullProjectResolution(ctx, connection.projects, input.Selector)
 	return flowops.Pull(ctx, reader, flowArtifactWriter{artifact.NewFlowManager(c.runtime.now)}, input)
 }
 
@@ -399,7 +446,8 @@ func (c *remoteContentCommands) PublishFlow(ctx context.Context, input flowops.P
 		if err != nil {
 			return flowops.PublishOutput{}, capabilitySetupError("flow.publish.workspace", "flow.publish", input.Environment, input.Site, "Flow workspace resolution failed.", "Select or configure an exact workspace, then retry.", err)
 		}
-		managed, err := artifact.Select(ctx, workspace.Root, artifact.Selector{Kind: "flow", Path: input.ArtifactPath, LUID: input.ArtifactID, Name: input.ArtifactName})
+		selector := artifact.Selector{Kind: "flow", Path: input.ArtifactPath, LUID: input.ArtifactID, Name: input.ArtifactName}
+		managed, err := artifact.Select(ctx, workspace.Root, selector)
 		if err != nil {
 			if _, ambiguous := errors.AsType[*artifact.AmbiguousSelectorError](err); ambiguous {
 				return flowops.PublishOutput{}, mapArtifactResolutionError("flow.publish", workspace.Name, input.ArtifactID, err)
@@ -409,7 +457,7 @@ func (c *remoteContentCommands) PublishFlow(ctx context.Context, input flowops.P
 		absolutePath := filepath.Join(workspace.Root, filepath.FromSlash(managed.Path))
 		input.WorkspaceName = workspace.Name
 		input.ArtifactPath = absolutePath
-		reader = flowArtifactReader{manager: manager, displayPath: managed.Path}
+		reader = flowArtifactReader{manager: manager, source: managedPublicationSource(workspace.ID, selector, managed)}
 	}
 	connection, err := c.connect(ctx, input.Environment, true)
 	if err != nil {
@@ -423,12 +471,14 @@ func (c *remoteContentCommands) PublishFlow(ctx context.Context, input flowops.P
 	var lifecycle *publication
 	adapter := flowPublishAdapter{Adapter: connection.flows, projects: connection.projects, changes: connection.flowChanges, runtime: c.runtime, environment: input.Environment, sourcePath: input.ArtifactPath, lifecycle: &lifecycle}
 	if managed, ok := reader.(flowArtifactReader); ok {
-		adapter.sourcePath = managed.displayPath
+		adapter.sourcePath = managed.source.Path
 	}
 	out, err := flowops.NewPublish(reader, adapter, adapter).Execute(ctx, input, preview)
-	if out.Result != nil && out.Result.Status != "" && lifecycle != nil {
+	if result := out.Result; result != nil && result.Status != "" && lifecycle != nil {
 		var saveErr error
-		out.Result.ReceiptPath, saveErr = lifecycle.record(ctx, out.Result.Status, out.Result.FlowLUID, out.Result.TableauRequestID, "")
+		result.ReceiptPath, saveErr = lifecycle.record(ctx, publicationResult{
+			status: result.Status, resourceID: result.FlowLUID, requestID: result.TableauRequestID,
+		})
 		err = errors.Join(err, saveErr)
 	}
 	return out, err
@@ -444,7 +494,7 @@ func (c *remoteContentCommands) MoveFlow(ctx context.Context, input flowops.Move
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	adapter := flowMoveAdapter{Adapter: connection.flows, projects: connection.projects, changes: connection.flowChanges}
+	adapter := flowMutationAdapter{Adapter: connection.flows, projects: connection.projects, changes: connection.flowChanges}
 	return flowops.Move(ctx, adapter, adapter, input, preview)
 }
 
@@ -458,7 +508,7 @@ func (c *remoteContentCommands) DeleteFlow(ctx context.Context, input flowops.De
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	adapter := flowDeleteAdapter{Adapter: connection.flows, changes: connection.flowChanges}
+	adapter := flowMutationAdapter{Adapter: connection.flows, projects: connection.projects, changes: connection.flowChanges}
 	return flowops.Delete(ctx, adapter, adapter, input, preview)
 }
 
@@ -500,7 +550,6 @@ func (c *remoteContentCommands) PrepareLineagePull(ctx context.Context, input li
 	}
 	resolved.Preview = input.Preview
 	resolved.Workspace = workspace.Name
-	resolved.ExpectedWorkspaceID, resolved.ExpectedWorkspaceRoot = workspace.ID, workspace.Root
 	resolved.ExpectedArtifactPath = out.Preview.Target.Path
 	resolved.SetSelector(out.Resource.LUID, "", "")
 	return resolved, batchinput.Target{WorkspaceID: workspace.ID, WorkspaceRoot: workspace.Root, ResourceKind: "lineage", ResourceID: out.Preview.Target.Path}, nil
@@ -516,6 +565,7 @@ func (c *remoteContentCommands) resolveLineagePull(ctx context.Context, input li
 		return input, workspace, remoteConnection{}, err
 	}
 	input.Workspace = workspace.Root
+	input.ExpectedWorkspaceID, input.ExpectedWorkspaceRoot = workspace.ID, workspace.Root
 	input.WorkspaceName = workspace.Name
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -550,7 +600,9 @@ func projectListItem(item resourceproject.Project) projectops.ListProject {
 	return projectops.ListProject{LUID: item.LUID, Name: item.Name, ParentLUID: item.ParentLUID, Description: item.Description, OwnerLUID: item.OwnerLUID, TopLevel: item.TopLevel, ContentPermissions: item.ContentPermissions, ControllingPermissionsProjectID: item.ControllingPermissionsProjectID, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, ProjectCount: item.ProjectCount, WorkbookCount: item.WorkbookCount, ViewCount: item.ViewCount, DatasourceCount: item.DatasourceCount}
 }
 
-type projectGetResolver struct{ adapter *resourceproject.Adapter }
+type projectGetResolver struct {
+	adapter *resourceproject.DiscoveryPaths
+}
 
 func (r projectGetResolver) ResolveProject(ctx context.Context, selector identity.Selector) (projectops.InspectProject, error) {
 	item, err := r.adapter.ResolveProject(ctx, selector)
@@ -663,15 +715,10 @@ func (r flowPullReader) CaptureLineage(ctx context.Context, input flowops.PullLi
 }
 
 func flowPullLineage(graph resourcelineage.Graph) flowops.PullLineage {
-	nodes := make([]flowops.PullLineageNode, len(graph.Nodes))
-	for index, node := range graph.Nodes {
-		nodes[index] = flowops.PullLineageNode{MetadataID: node.MetadataID, Kind: node.Kind, RESTLUID: node.RESTLUID, Name: node.Name}
+	return flowops.PullLineage{
+		Complete: graph.Complete, Direction: graph.Direction, Depth: graph.Depth, Failure: graph.Failure,
+		Nodes: graph.Nodes, Edges: graph.Edges, Warnings: append([]string(nil), graph.Warnings...),
 	}
-	edges := make([]flowops.PullLineageEdge, len(graph.Edges))
-	for index, edge := range graph.Edges {
-		edges[index] = flowops.PullLineageEdge{FromMetadataID: edge.FromMetadataID, ToMetadataID: edge.ToMetadataID, Relationship: edge.Relationship}
-	}
-	return flowops.PullLineage{Complete: graph.Complete, Direction: graph.Direction, Depth: graph.Depth, Failure: graph.Failure, Nodes: nodes, Edges: edges, Warnings: append([]string(nil), graph.Warnings...)}
 }
 
 type flowArtifactWriter struct{ manager *artifact.FlowManager }
@@ -709,13 +756,16 @@ func (w flowArtifactWriter) WriteFlow(ctx context.Context, input flowops.PullArt
 }
 
 type flowArtifactReader struct {
-	manager     *artifact.FlowManager
-	displayPath string
+	source  publicationSource
+	manager *artifact.FlowManager
 }
 
 func (r flowArtifactReader) ReadFlow(ctx context.Context, path string) (flowops.PublishArtifact, error) {
 	item, err := r.manager.Read(ctx, path)
-	return flowops.PublishArtifact{TableauID: item.Metadata.TableauID, Path: r.displayPath, PayloadPath: item.PayloadPath, Filename: item.Filename, Name: item.Name, Fingerprint: item.Fingerprint, SourceEnvironment: item.Metadata.SourceEnvironment, SourceSite: item.Metadata.SourceSite, SourceProjectName: item.Metadata.SourceProjectName, SourceProjectID: item.Metadata.SourceProjectID, Size: item.Size}, err
+	if err == nil {
+		err = r.source.check(ctx, item.TableauID, item.Fingerprint)
+	}
+	return flowops.PublishArtifact{TableauID: item.Metadata.TableauID, Path: r.source.Path, PayloadPath: item.PayloadPath, Filename: item.Filename, Name: item.Name, Fingerprint: item.Fingerprint, SourceEnvironment: item.Metadata.SourceEnvironment, SourceSite: item.Metadata.SourceSite, SourceProjectName: item.Metadata.SourceProjectName, SourceProjectID: item.Metadata.SourceProjectID, Size: item.Size}, err
 }
 
 type flowPublishAdapter struct {
@@ -759,25 +809,20 @@ func (p preparedFlowPublish) Commit(ctx context.Context) (flowops.PublishResult,
 	return flowops.PublishResult{Status: result.Status, FlowLUID: result.FlowLUID, FlowName: result.FlowName, ProjectLUID: result.ProjectLUID, TableauRequestID: result.TableauRequestID}, err
 }
 
-type flowMoveAdapter struct {
+type flowMutationAdapter struct {
 	*resourceflow.Adapter
 	projects *resourceproject.Adapter
 	changes  *resourceflow.MutationAdapter
 }
 
-func (a flowMoveAdapter) ResolveProject(ctx context.Context, selector identity.Selector) (flowops.Project, error) {
+func (a flowMutationAdapter) ResolveProject(ctx context.Context, selector identity.Selector) (flowops.Project, error) {
 	item, err := a.projects.ResolveProject(ctx, selector)
 	return flowops.Project{LUID: item.LUID, Name: item.Name, Path: item.Path}, err
 }
 
-func (a flowMoveAdapter) MoveFlow(ctx context.Context, flowLUID, projectLUID string) (flowops.MoveResult, error) {
+func (a flowMutationAdapter) MoveFlow(ctx context.Context, flowLUID, projectLUID string) (flowops.MoveResult, error) {
 	result, err := a.changes.MoveFlow(ctx, flowLUID, projectLUID)
 	return flowops.MoveResult{Status: result.Status, FlowLUID: result.FlowLUID, ProjectLUID: result.ProjectLUID, TableauRequestID: result.TableauRequestID}, err
-}
-
-type flowDeleteAdapter struct {
-	*resourceflow.Adapter
-	changes *resourceflow.MutationAdapter
 }
 
 func (a workbookMutationAdapter) DeleteWorkbook(ctx context.Context, luid string) (workbookops.DeleteResult, error) {
@@ -785,7 +830,7 @@ func (a workbookMutationAdapter) DeleteWorkbook(ctx context.Context, luid string
 	return workbookops.DeleteResult{Status: result.Status, WorkbookLUID: result.WorkbookLUID, TableauRequestID: result.TableauRequestID}, err
 }
 
-func (a flowDeleteAdapter) DeleteFlow(ctx context.Context, luid string) (flowops.DeleteResult, error) {
+func (a flowMutationAdapter) DeleteFlow(ctx context.Context, luid string) (flowops.DeleteResult, error) {
 	result, err := a.changes.DeleteFlow(ctx, luid)
 	return flowops.DeleteResult{Status: result.Status, FlowLUID: result.FlowLUID, TableauRequestID: result.TableauRequestID}, err
 }
@@ -798,6 +843,7 @@ type lineageResolver struct {
 }
 
 func (r lineageResolver) ResolveLineageResource(ctx context.Context, kind string, selector identity.Selector) (lineagepull.Resource, error) {
+	ctx = pullProjectResolution(ctx, r.projects, selector)
 	switch kind {
 	case "workbook":
 		item, err := r.workbooks.ResolveWorkbook(ctx, selector)
@@ -820,7 +866,7 @@ type lineageReader struct{ adapter *resourcelineage.Adapter }
 
 func (r lineageReader) CaptureLineage(ctx context.Context, input lineagepull.CaptureRequest) (lineagepull.Graph, error) {
 	graph, err := r.adapter.Capture(ctx, resourcelineage.Request{Kind: input.Kind, RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth, Fields: input.Fields})
-	return lineagepull.Graph{RootMetadataID: graph.RootMetadataID, Direction: graph.Direction, Depth: graph.Depth, Fields: graph.Fields, Complete: graph.Complete, Failure: graph.Failure, Nodes: graph.Nodes, Edges: graph.Edges, Warnings: graph.Warnings, RequestIDs: graph.RequestIDs}, err
+	return lineagepull.Graph{RootMetadataID: graph.RootMetadataID, Direction: graph.Direction, Depth: graph.Depth, Fields: graph.Fields, Complete: graph.Complete, Failure: graph.Failure, Nodes: graph.Nodes, Edges: graph.Edges, Warnings: graph.Warnings, RequestIDs: graph.RequestIDs, RequestIDsOmitted: graph.RequestIDsOmitted}, err
 }
 
 type lineageArtifactWriter struct{ manager *artifact.LineageManager }
@@ -835,5 +881,5 @@ func (w lineageArtifactWriter) WriteLineage(ctx context.Context, input lineagepu
 		edges[index] = artifact.LineageEdge{FromMetadataID: edge.FromMetadataID, ToMetadataID: edge.ToMetadataID, Relationship: edge.Relationship}
 	}
 	result, err := w.manager.Pull(ctx, artifact.LineagePull{Workspace: input.Workspace, ExpectedWorkspaceID: input.ExpectedWorkspaceID, ExpectedPath: input.ExpectedPath, CountsKnown: input.CountsKnown, Overwrite: input.Overwrite, Metadata: artifact.LineageMetadata{ResourceKind: input.Resource.Kind, Name: input.Resource.Name, TableauID: input.Resource.LUID, MetadataID: input.Resource.MetadataID, ProjectPath: input.Resource.ProjectPath, SourceServerOrigin: input.ServerOrigin, SourceSiteLUID: input.SiteLUID, SourceEnvironment: input.Environment, SourceSite: input.Site}, Lineage: artifact.LineageDocument{Complete: input.Complete, Direction: input.Direction, Depth: input.Depth, Fields: input.Fields, Failure: artifactLineageFailure(input.Failure), Nodes: nodes, Edges: edges, Warnings: append([]string(nil), input.Warnings...)}})
-	return lineagepull.ArtifactResult{Path: result.Path, LineagePath: result.LineagePath, Fingerprint: result.Fingerprint}, err
+	return lineagepull.ArtifactResult{Path: result.Path, LineagePath: result.LineagePath, Fingerprint: result.Fingerprint, Warnings: result.Warnings}, err
 }

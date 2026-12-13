@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 
 	datasourceops "github.com/ahillspace/tadx/actions/datasource"
 	flowops "github.com/ahillspace/tadx/actions/flow"
@@ -17,9 +16,13 @@ import (
 func acquisitionTarget(ctx context.Context, operation string, input artifact.PullPreview) (value.AcquisitionTarget, error) {
 	result, err := artifact.PreviewPull(ctx, input)
 	if err != nil {
-		return value.AcquisitionTarget{}, &errs.Error{ID: operation + ".preview", Kind: errs.KindOperation, Operation: operation, Resource: input.LUID, Summary: "Local acquisition preflight failed.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: "Resolve the local artifact conflict or workspace prerequisite, then retry."}
+		return value.AcquisitionTarget{}, acquisitionPreviewError(operation, input.LUID, err)
 	}
 	return value.AcquisitionTarget{Kind: input.Kind, ResourceKind: input.ResourceKind, LUID: input.LUID, Name: input.Name, Path: result.Path, Exists: result.Exists, Overwrite: input.Overwrite}, nil
+}
+
+func acquisitionPreviewError(operation, luid string, err error) error {
+	return &errs.Error{ID: operation + ".preview", Kind: errs.KindOperation, Operation: operation, Resource: luid, Summary: "Local acquisition preflight failed.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: "Resolve the local artifact conflict or workspace prerequisite, then retry."}
 }
 
 func acquisitionPlan(operation, workspace, environment, site string, target value.AcquisitionTarget) value.AcquisitionPlan {
@@ -34,12 +37,16 @@ func (w artifactWriter) PreviewWorkbook(ctx context.Context, input workbookops.P
 	plan := acquisitionPlan("workbook.pull", input.WorkspaceName, input.Environment, input.Site, target)
 	plan.IncludeExtract, plan.IncludePDS = input.IncludeExtract, input.IncludePDS
 	plan.Direction, plan.Depth = "both", 1
-	for _, reference := range references {
-		dependency, err := acquisitionTarget(ctx, "workbook.pull", artifact.PullPreview{Workspace: input.Workspace, Kind: "datasource", Name: reference.Name, LUID: reference.LUID, ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID})
-		if err != nil {
-			return value.AcquisitionPlan{}, err
-		}
-		plan.Dependencies = append(plan.Dependencies, dependency)
+	refs := make([]artifact.PublishedDatasourceRef, len(references))
+	for i, reference := range references {
+		refs[i] = artifact.PublishedDatasourceRef{LUID: reference.LUID, Name: reference.Name}
+	}
+	dependencies, luid, err := artifact.PreviewDatasourceDependencies(ctx, input.Workspace, input.ServerOrigin, input.SiteLUID, refs)
+	if err != nil {
+		return value.AcquisitionPlan{}, acquisitionPreviewError("workbook.pull", luid, err)
+	}
+	for i, dependency := range dependencies {
+		plan.Dependencies = append(plan.Dependencies, value.AcquisitionTarget{Kind: "datasource", LUID: refs[i].LUID, Name: refs[i].Name, Path: dependency.Path, Exists: dependency.Exists})
 	}
 	return plan, nil
 }
@@ -82,8 +89,7 @@ func (w pulseDefinitionArtifactWriter) PreviewDefinition(ctx context.Context, in
 	if input.Environment == "" || input.Site == "" {
 		return value.AcquisitionPlan{}, capabilitySetupError("pulse.definition.pull.preview", "pulse.definition.pull", input.Environment, input.Site, "Pulse definition artifact requires source environment and site identity.", "Configure a complete Pulse source target before pulling.", nil)
 	}
-	bundle := pulseDefinitionBundle(pulsedefinition.PullArtifact{ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID, DefinitionLUID: item.LUID, DatasourceLUID: item.DatasourceLUID, Configuration: item.Configuration, Metrics: item.Metrics})
-	encoded, err := json.Marshal(bundle)
+	encoded, err := encodePulseDefinitionBundle(pulsedefinition.PullArtifact{ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID, DefinitionLUID: item.LUID, DatasourceLUID: item.DatasourceLUID, Configuration: item.Configuration, Metrics: item.Metrics})
 	if err == nil {
 		_, err = artifact.DecodePulseBundle(encoded)
 	}

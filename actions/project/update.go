@@ -66,6 +66,13 @@ func (a *UpdateAction) Execute(ctx context.Context, input UpdateInput, preview b
 		return output, nil
 	}
 	result, err := a.updater.UpdateProject(ctx, request)
+	if err == nil {
+		// The PUT omits explicit settings that already matched before the write.
+		if _, matches := changedRequest(result.Project, input); !matches {
+			result.Status = "partial"
+			err = errors.New("project update response did not match all requested settings")
+		}
+	}
 	output.Help = []string{commandhint.Environment(input.Environment, "content", "project", "inspect", "--project-id", current.LUID)}
 	if err != nil {
 		if result.Project.LUID != "" || result.TableauRequestID != "" {

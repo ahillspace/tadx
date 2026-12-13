@@ -4,6 +4,7 @@ package pulse
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/ahillspace/tadx/internal/cli/clierr"
 	"github.com/ahillspace/tadx/internal/cli/commandset"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // Renderer writes one structured result.
@@ -41,7 +43,8 @@ type definitionPullBatchPreparer interface {
 }
 
 type DefinitionPublisher interface {
-	PublishPulseDefinition(context.Context, pulsedefinition.PublishInput) (pulsedefinition.PublishOutput, error)
+	PreparePulseDefinitionPublish(context.Context, *pulsedefinition.PublishInput) (pulsedefinition.PublishPlan, error)
+	PublishPulseDefinition(context.Context, pulsedefinition.PublishInput, pulsedefinition.PublishPlan) (pulsedefinition.PublishOutput, error)
 }
 
 // DefinitionCreator creates one Pulse definition or returns a preview.
@@ -96,6 +99,7 @@ type SubscriptionLister interface {
 
 // Dependencies contains Pulse command wiring.
 type Dependencies struct {
+	BatchTargets        batchinput.Resolver
 	DefinitionLister    DefinitionLister
 	DefinitionInspector DefinitionInspector
 	DefinitionPuller    DefinitionPuller
@@ -186,14 +190,17 @@ func newDefinitionDelete(deps Dependencies) *cobra.Command {
 func newMetricDelete(deps Dependencies) *cobra.Command {
 	var input pulsemetric.DeleteInput
 	command := exactIDCommand("delete", "Delete one exact Pulse metric.", "pulse.metric.delete", &input.LUID, func(command *cobra.Command) error {
-		if input.Environment == "" {
-			return usage("pulse.metric.delete", "--environment is required")
-		}
 		result, err := deps.MetricDeleter.DeletePulseMetric(command.Context(), input)
 		if err != nil {
 			return clierr.WithOutput(result, err)
 		}
 		return deps.Renderer.Render(result)
+	})
+	command.Args = cobra.MatchAll(command.Args, func(*cobra.Command, []string) error {
+		if input.Environment == "" {
+			return usage("pulse.metric.delete", "--environment is required")
+		}
+		return pulsemetric.DeleteValidateInput(input)
 	})
 	command.Flags().StringVar(&input.Environment, "environment", "", "explicit write environment alias")
 	command.Flags().BoolVar(&input.Preview, "preview", false, "preview the remote mutation without performing it")
@@ -271,18 +278,46 @@ func newDefinitionPull(deps Dependencies) *cobra.Command {
 
 func newDefinitionPublish(deps Dependencies) *cobra.Command {
 	var input pulsedefinition.PublishInput
-	command := actionCommand("publish", "Recreate a portable Pulse bundle as new definitions and metrics.", "pulse.definition.publish", func(command *cobra.Command) error {
-		if err := pulsedefinition.PublishValidateInput(&input); err != nil {
-			return err
-		}
+	var plan *pulsedefinition.PublishPlan
+	prepare := func(ctx context.Context) error {
 		if deps.DefinitionPublisher == nil {
 			return errors.New("Pulse bundle publisher is not configured")
 		}
-		result, err := deps.DefinitionPublisher.PublishPulseDefinition(command.Context(), input)
+		prepared, err := deps.DefinitionPublisher.PreparePulseDefinitionPublish(ctx, &input)
+		plan = &prepared
+		return err
+	}
+	command := actionCommand("publish", "Recreate a portable Pulse bundle as new definitions and metrics.", "pulse.definition.publish", func(command *cobra.Command) error {
+		if plan == nil {
+			if err := prepare(command.Context()); err != nil {
+				return err
+			}
+		}
+		result, err := deps.DefinitionPublisher.PublishPulseDefinition(command.Context(), input, *plan)
 		if err != nil {
 			return clierr.WithOutput(result, err)
 		}
 		return deps.Renderer.Render(result)
+	})
+	command.Args = cobra.MatchAll(command.Args, func(command *cobra.Command, _ []string) error {
+		ctx := command.Context()
+		if err := pulsedefinition.PublishValidateInput(&input); err != nil || !batchinput.Active(ctx) {
+			return err
+		}
+		batchinput.AfterValidation(ctx, func() error {
+			if err := prepare(ctx); err != nil {
+				return err
+			}
+			key, err := plan.SpecificationKey()
+			if err != nil {
+				return fmt.Errorf("compare mapped Pulse definition specifications: %w", err)
+			}
+			batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-definition-specification", ResourceID: key})
+			batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-definition", Collection: plan.DestinationDatasourceLUID, ResourceID: plan.SourceDefinitionLUID})
+			batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-definition", Collection: plan.DestinationDatasourceLUID, Name: plan.Name})
+			return nil
+		})
+		return nil
 	})
 	command.Flags().StringVar(&input.Environment, "environment", "", "destination environment alias")
 	command.Flags().StringVar(&input.Workspace, "workspace", "", "logical workspace containing the bundle")
@@ -292,6 +327,21 @@ func newDefinitionPublish(deps Dependencies) *cobra.Command {
 	command.Flags().StringArrayVar(&input.DatasourceMap, "datasource-map", nil, "explicit source=destination datasource LUID mapping; repeat for each source, including same-site publishing")
 	command.Flags().BoolVar(&input.Preview, "preview", false, "validate and preview every recreated object without remote writes")
 	return command
+}
+
+// A different name alone cannot distinguish Pulse specifications. Reject
+// repetition while parsing, before a batch file can override the flag.
+type definitionNameFlag struct {
+	pflag.Value
+	seen bool
+}
+
+func (f *definitionNameFlag) Set(value string) error {
+	if f.seen {
+		return errors.New("specify --name once or use --batch-file with distinct definition specifications")
+	}
+	f.seen = true
+	return f.Value.Set(value)
 }
 
 func newDefinitionCreate(deps Dependencies) *cobra.Command {
@@ -314,6 +364,18 @@ func newDefinitionCreate(deps Dependencies) *cobra.Command {
 				return clierr.Usage("pulse.definition.create", err)
 			}
 			input.Intent.FixedFilters = filters
+			if err := pulsedefinition.CreateValidateInput(&input); err != nil {
+				return err
+			}
+			if batchinput.Active(command.Context()) {
+				name, spec := input.CollisionIdentity()
+				encoded, err := json.Marshal(spec)
+				if err != nil {
+					return fmt.Errorf("encode Pulse definition specification: %w", err)
+				}
+				batchinput.Record(command.Context(), batchinput.Target{ResourceKind: "pulse-definition", Collection: spec.Datasource.ID, Name: name})
+				batchinput.Record(command.Context(), batchinput.Target{ResourceKind: "pulse-definition", ResourceID: string(encoded)})
+			}
 			return nil
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
@@ -326,6 +388,8 @@ func newDefinitionCreate(deps Dependencies) *cobra.Command {
 	}
 	command.Flags().StringVar(&input.Environment, "environment", "", "explicit write environment alias")
 	command.Flags().StringVar(&input.Intent.Name, "name", "", "definition name")
+	name := command.Flags().Lookup("name")
+	name.Value = &definitionNameFlag{Value: name.Value}
 	command.Flags().StringVar(&input.Intent.Description, "description", "", "definition description")
 	command.Flags().StringVar(&input.Intent.DatasourceLUID, "datasource-id", "", "authoritative published datasource LUID")
 	command.Flags().StringVar(&input.Intent.MeasureField, "measure-field", "", "exact Tableau measure field ID or unique display name; resolved to the raw ID")
@@ -417,17 +481,7 @@ func newMetricFork(deps Dependencies) *cobra.Command {
 			if input.Timeframe == "" && len(input.Filters) == 0 {
 				return usage("pulse.metric.fork", "at least one of --period, --filter, or --exclude-filter is required")
 			}
-			period := strings.ToUpper(strings.TrimSpace(input.Timeframe))
-			if input.CustomDaysSet && period != "CUSTOM_N_DAYS" {
-				return usage("pulse.metric.fork", "--days requires --period CUSTOM_N_DAYS")
-			}
-			if period == "CUSTOM_N_DAYS" && !input.CustomDaysSet {
-				return usage("pulse.metric.fork", "--period CUSTOM_N_DAYS requires --days")
-			}
-			if input.CustomDaysSet && !pulsemetric.ForkIsSupportedCustomDays(input.CustomDays) {
-				return usage("pulse.metric.fork", "--days must be one of 7, 14, 30, 60, or 90")
-			}
-			return nil
+			return pulsemetric.ForkValidateInput(&input)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
 			result, err := deps.MetricForker.ForkPulseMetric(command.Context(), input, preview)
@@ -474,7 +528,7 @@ func newMetricFollow(deps Dependencies) *cobra.Command {
 			if input.Environment == "" || input.MetricLUID == "" || (input.UserLUID == "") == (input.GroupLUID == "") {
 				return usage("pulse.metric.follow", "--environment, --id, and exactly one of --user-id or --group-id are required")
 			}
-			return nil
+			return pulsemetric.FollowValidateInput(input)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
 			result, err := deps.MetricFollower.FollowPulseMetric(command.Context(), input, preview)
@@ -494,6 +548,7 @@ func newMetricFollow(deps Dependencies) *cobra.Command {
 
 func newMetricUnfollow(deps Dependencies) *cobra.Command {
 	var input pulsemetric.UnfollowInput
+	var prepared *pulsemetric.UnfollowOutput
 	var preview bool
 	command := &cobra.Command{
 		Use:   "unfollow",
@@ -514,9 +569,37 @@ func newMetricUnfollow(deps Dependencies) *cobra.Command {
 			if !direct && !relation {
 				return usage("pulse.metric.unfollow", "use either --subscription-id or --id with exactly one of --user-id or --group-id")
 			}
+			if err := pulsemetric.UnfollowValidateInput(input); err != nil {
+				return err
+			}
+			ctx := command.Context()
+			batchinput.AfterValidation(ctx, func() error {
+				if direct {
+					batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-subscription", ResourceID: strings.TrimSpace(input.SubscriptionLUID)})
+					return nil
+				}
+				if err := batchinput.Authorize(ctx, deps.BatchTargets, input.Environment); err != nil {
+					return err
+				}
+				out, err := deps.MetricUnfollower.UnfollowPulseMetric(ctx, input, true)
+				if err != nil {
+					return err
+				}
+				if preview {
+					prepared = &out
+				} else {
+					input.ExpectedSubscriptionLUID = out.Plan.SubscriptionLUID
+				}
+				batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-subscription", ResourceID: out.Plan.SubscriptionLUID})
+				batchinput.Record(ctx, batchinput.Target{ResourceKind: "pulse-metric", ResourceID: out.Plan.MetricLUID, PrincipalType: out.Plan.FollowerType, PrincipalID: out.Plan.FollowerLUID})
+				return nil
+			})
 			return nil
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
+			if prepared != nil {
+				return deps.Renderer.Render(*prepared)
+			}
 			result, err := deps.MetricUnfollower.UnfollowPulseMetric(command.Context(), input, preview)
 			if err != nil {
 				return clierr.WithOutput(result, err)

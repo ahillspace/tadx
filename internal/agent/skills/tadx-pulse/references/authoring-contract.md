@@ -36,7 +36,8 @@ Enabled insights do not prove that values or insights are available.
 For an underspecified request, confirm the authorized source and business scope, any required period or filter feasibility, inspected existing definitions, and exact field evidence.
 Consider the complete dimension inventory and retain the generous relevant set in intentional order only when design or unresolved meaning requires it.
 For a fully specified configuration, validate the supplied measure, aggregation, date, dimensions, fixed filters, allowed grains, temporality, running total, units, currency, sentiment, and fixed defaults directly.
-Use the default preview when unresolved material choices need a local review; a truncated or failed preview is not a completed review.
+When material choices remain unresolved, run `tadx pulse definition create` with `--preview` to review the settings without creating a definition.
+A truncated or failed preview leaves the review incomplete.
 `review_complete: false` or `requires_full: true` means the returned summary needs more evidence; expanded output cannot repair missing source information.
 
 ## Execute and inspect saved state

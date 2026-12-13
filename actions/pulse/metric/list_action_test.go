@@ -80,8 +80,8 @@ func TestListOutputGolden(t *testing.T) {
 		Status: "listed", Environment: "dev", Site: "sandbox", DefinitionLUID: "definition-1",
 		Page: pulsemetric.ListOutputPage{Returned: 2, Limit: 20, NextCursor: "cursor-2", MoreAvailable: true},
 		Metrics: []pulsemetric.ListMetric{
-			{LUID: "metric-1", Name: "Revenue", DefinitionLUID: "definition-1", IsDefault: true},
-			{LUID: "metric-2", Name: "Revenue West", DefinitionLUID: "definition-1"},
+			{LUID: "metric-1", Name: "Revenue", DefinitionLUID: "definition-1", IsDefault: new(true)},
+			{LUID: "metric-2", Name: "Revenue West", DefinitionLUID: "definition-1", IsDefault: new(false)},
 		},
 		RequestID: "request-1",
 		Source:    &source,

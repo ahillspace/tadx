@@ -36,9 +36,12 @@ func (structureService) DescribeStructure(_ context.Context, document string, qu
 	var notFound *twbschema.NotFoundError
 	switch {
 	case errors.As(err, &notFound):
+		if notFound.Attribute {
+			return structure.Report{}, usage("not_found", "attribute", "not_found", err.Error(), "Look up the element without --attribute to see its paths and attributes, then retry.")
+		}
 		return structure.Report{}, usage("not_found", "element", "not_found", err.Error(), "Look up the parent element to see the children it takes, then retry.")
 	case err != nil:
-		return structure.Report{}, usage("usage", "element", "invalid", err.Error(), "Pass an element name or a chain such as worksheet > table, and name one attribute with --attribute, then retry.")
+		return structure.Report{}, usage("usage", "element", "invalid", err.Error(), "Pass an element name or a chain of names separated by > or /, then retry.")
 	}
 	report := structure.Report{Schema: version, Elements: make([]structure.Element, len(elements))}
 	for i, element := range elements {

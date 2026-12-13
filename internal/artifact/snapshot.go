@@ -10,17 +10,75 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
+// Managed artifacts are flat. Only a sidecar declared by the existing
+// metadata belongs to the artifact being replaced.
+func managedArtifactFiles(canonical, sidecar string) []string {
+	files := []string{"metadata.json", "view.md", filepath.Base(canonical)}
+	if sidecar != "" {
+		files = append(files, sidecar)
+	}
+	return files
+}
+
+// Capture local additions in the same walk used to verify the replacement.
+func pullSnapshot(ctx context.Context, canonical, sidecar, baseline string) (tree string, dirty bool, err error) {
+	files := managedArtifactFiles(canonical, sidecar)
+	tree, current, err := artifactSnapshotFingerprints(ctx, filepath.Dir(canonical), canonical, 0, func(name string, isDir bool) {
+		if isDir || !slices.Contains(files, name) {
+			dirty = true
+		}
+	})
+	return tree, dirty || current != baseline, err
+}
+
+// Preview and displaced datasource checks need no tree digest. Inspect names
+// without reading the contents of unrelated files or descending into directories.
+func pullDirty(ctx context.Context, canonical, sidecar, baseline string) (bool, error) {
+	current, err := fingerprintFile(ctx, canonical)
+	if err != nil {
+		return false, err
+	}
+	if current != baseline {
+		return true, nil
+	}
+	entries, err := os.ReadDir(filepath.Dir(canonical))
+	if err != nil {
+		return false, err
+	}
+	files := managedArtifactFiles(canonical, sidecar)
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !slices.Contains(files, entry.Name()) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func artifactTreeFingerprint(ctx context.Context, root string) (string, error) {
-	tree, _, err := artifactSnapshotFingerprints(ctx, root, "")
+	tree, _, err := artifactSnapshotFingerprints(ctx, root, "", 0, nil)
 	return tree, err
+}
+
+// verifyPullSnapshot checks the tree captured with a pull's dirty check.
+// The path may be a temporary backup, so callers report the live destination.
+func verifyPullSnapshot(ctx context.Context, path, original string) error {
+	actual, err := artifactTreeFingerprint(ctx, path)
+	if err != nil {
+		return fmt.Errorf("inspect existing artifact: %w", err)
+	}
+	if actual != original {
+		return errors.New("artifact changed during pull; review local changes before retrying")
+	}
+	return nil
 }
 
 // artifactSnapshotFingerprints feeds the canonical file into both digests in
 // the same read. The tree digest retains its existing byte-for-byte format.
-func artifactSnapshotFingerprints(ctx context.Context, root, canonical string) (string, string, error) {
+func artifactSnapshotFingerprints(ctx context.Context, root, canonical string, maxEntries int, observe func(string, bool)) (string, string, error) {
 	digest := sha256.New()
 	canonicalDigest := sha256.New()
 	canonicalFound := false
@@ -32,7 +90,11 @@ func artifactSnapshotFingerprints(ctx context.Context, root, canonical string) (
 			return "", "", canonicalErr
 		}
 	}
-	err := walkArtifactTree(ctx, root, func(path string, entry os.DirEntry, name string) error {
+	copyBuffer := make([]byte, 32*1024)
+	err := walkArtifactTree(ctx, root, maxEntries, func(path string, entry os.DirEntry, name string) error {
+		if observe != nil {
+			observe(name, entry.IsDir())
+		}
 		if err := binary.Write(digest, binary.BigEndian, uint64(len(name))); err != nil {
 			return err
 		}
@@ -64,7 +126,7 @@ func artifactSnapshotFingerprints(ctx context.Context, root, canonical string) (
 			canonicalFound = true
 			writer = io.MultiWriter(digest, canonicalDigest)
 		}
-		copied, copyErr := io.Copy(writer, &contextReader{ctx: ctx, reader: file})
+		copied, copyErr := io.CopyBuffer(writer, &contextReader{ctx: ctx, reader: file}, copyBuffer)
 		closeErr := file.Close()
 		if copyErr != nil {
 			return copyErr
@@ -108,7 +170,7 @@ func canonicalPayloadInfo(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
-func walkArtifactTree(ctx context.Context, root string, visit func(string, os.DirEntry, string) error) error {
+func walkArtifactTree(ctx context.Context, root string, maxEntries int, visit func(string, os.DirEntry, string) error) error {
 	info, err := os.Lstat(root)
 	if err != nil {
 		return err
@@ -118,12 +180,17 @@ func walkArtifactTree(ctx context.Context, root string, visit func(string, os.Di
 	}
 	// WalkDir's lexical depth-first order is deterministic, so each entry can
 	// be hashed immediately without retaining a complete tree index.
+	entries := 0
 	return filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		entries++
+		if maxEntries > 0 && entries > maxEntries {
+			return fmt.Errorf("artifact move preview exceeds %d entries", maxEntries)
 		}
 		if path == root {
 			return nil

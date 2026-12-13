@@ -63,25 +63,36 @@ func datasourceBindingUsage(message string) error {
 	return &errs.Error{ID: "workbook.publish.usage", Kind: errs.KindUsage, Operation: "workbook.publish", Summary: message, Retryable: new(false), CorrectiveAction: "Correct the publish input and review a new preview.", Validation: []errs.ValidationDetail{{Field: "datasource-binding", Code: "invalid", Message: message}}}
 }
 
-// readDatasourceBindings reads each exact target datasource on the destination
-// site, returning the upload rewrite and how every reference will bind.
-func (a *Publisher) readDatasourceBindings(ctx context.Context, input PublishInput, datasources []PublishDatasource, bindings []DatasourceBinding) (map[string]string, []PublishDatasourceBinding, error) {
-	var contentURLs map[string]string
-	targetLUIDs := make(map[string]string, len(bindings))
+// Read each distinct target once per check, even when several sources share it.
+func (a *Publisher) readDatasourceURLs(ctx context.Context, destination PublishTarget, bindings []DatasourceBinding) (map[string]string, error) {
+	if len(bindings) == 0 {
+		return nil, nil
+	}
+	contentURLs := make(map[string]string, len(bindings))
+	targetURLs := make(map[string]string, len(bindings))
 	for _, binding := range bindings {
+		if url, ok := targetURLs[binding.TargetLUID]; ok {
+			contentURLs[binding.Source] = url
+			continue
+		}
 		target, err := a.resolver.ReadDatasource(ctx, binding.TargetLUID)
 		if err == nil && target.ContentURL == "" {
 			err = errors.New("the datasource has no content URL")
 		}
 		if err != nil {
 			retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Verify the exact target datasource LUID on the destination site.")
-			correctiveAction += " Run " + commandhint.Environment(input.Environment, "content", "datasource", "inspect", "--id", binding.TargetLUID) + "."
-			return nil, nil, &errs.Error{ID: "workbook.publish.datasource_binding", Kind: errs.KindOperation, Operation: "workbook.publish", Resource: binding.TargetLUID, Environment: input.Environment, Site: input.Site, Summary: fmt.Sprintf("The --datasource-binding target for %q could not be read.", binding.Source), Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(err)}
+			correctiveAction += " Run " + commandhint.Environment(destination.Environment, "content", "datasource", "inspect", "--id", binding.TargetLUID) + "."
+			return nil, &errs.Error{ID: "workbook.publish.datasource_binding", Kind: errs.KindOperation, Operation: "workbook.publish", Resource: binding.TargetLUID, Environment: destination.Environment, Site: destination.Site, Summary: fmt.Sprintf("The --datasource-binding target for %q could not be read.", binding.Source), Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(err), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 		}
-		if contentURLs == nil {
-			contentURLs = make(map[string]string, len(bindings))
-		}
+		targetURLs[binding.TargetLUID] = target.ContentURL
 		contentURLs[binding.Source] = target.ContentURL
+	}
+	return contentURLs, nil
+}
+
+func describeDatasourceBindings(datasources []PublishDatasource, bindings []DatasourceBinding, contentURLs map[string]string) []PublishDatasourceBinding {
+	targetLUIDs := make(map[string]string, len(bindings))
+	for _, binding := range bindings {
 		targetLUIDs[binding.Source] = binding.TargetLUID
 	}
 	var display []PublishDatasourceBinding
@@ -92,7 +103,7 @@ func (a *Publisher) readDatasourceBindings(ctx context.Context, input PublishInp
 		}
 		display = append(display, row)
 	}
-	return contentURLs, display, nil
+	return display
 }
 
 // unmappedDatasourceReferences returns the first workbook reference to each

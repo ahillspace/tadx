@@ -65,16 +65,17 @@ type Edge = value.LineageEdge
 
 // Graph is one bounded lineage capture.
 type Graph struct {
-	RootMetadataID string
-	Direction      string
-	Depth          int
-	Fields         bool
-	Complete       bool
-	Failure        *value.LineageFailure
-	Nodes          []Node
-	Edges          []Edge
-	Warnings       []string
-	RequestIDs     []string
+	RootMetadataID    string
+	Direction         string
+	Depth             int
+	Fields            bool
+	Complete          bool
+	Failure           *value.LineageFailure
+	Nodes             []Node
+	Edges             []Edge
+	Warnings          []string
+	RequestIDs        []string
+	RequestIDsOmitted int
 }
 
 // Artifact is one metadata-only lineage write request.
@@ -103,9 +104,10 @@ type Artifact struct {
 
 // ArtifactResult identifies one materialized metadata-only artifact.
 type ArtifactResult struct {
-	Path        string `json:"path"`
-	LineagePath string `json:"lineage_path"`
-	Fingerprint string `json:"fingerprint"`
+	Path        string   `json:"path"`
+	LineagePath string   `json:"lineage_path"`
+	Fingerprint string   `json:"fingerprint"`
+	Warnings    []string `json:"-"`
 }
 
 // Provenance identifies the source without conflating REST and Metadata IDs.
@@ -211,25 +213,17 @@ func (o Output) FullOutput() any {
 		return *o.Preview
 	}
 	o.Resource.Kind = publicKind(o.Resource.Kind)
-	nodes := append([]Node(nil), o.Nodes...)
+	nodes := append([]Node(nil), o.Nodes[:min(len(o.Nodes), FullNodeLimit)]...)
 	for i := range nodes {
 		nodes[i].Kind = publicKind(nodes[i].Kind)
 	}
-	o.Nodes = nodes
-	nodeLimit := len(o.Nodes)
-	if nodeLimit > FullNodeLimit {
-		nodeLimit = FullNodeLimit
-	}
-	edgeLimit := len(o.Edges)
-	if edgeLimit > FullEdgeLimit {
-		edgeLimit = FullEdgeLimit
-	}
+	edges := append([]Edge(nil), o.Edges[:min(len(o.Edges), FullEdgeLimit)]...)
 	nodeCount, edgeCount := o.counts()
 	return FullResult{
 		Status: o.Status, Resource: o.Resource,
 		Artifact: FullArtifact{Path: o.Artifact.Path, LineagePath: o.Artifact.LineagePath, Fingerprint: o.Artifact.Fingerprint, Direction: o.Direction, Depth: o.Depth, Fields: o.Fields, Complete: o.Complete, NodeCount: nodeCount, EdgeCount: edgeCount, Failure: o.Failure},
-		Nodes:    append([]Node(nil), o.Nodes[:nodeLimit]...), Edges: append([]Edge(nil), o.Edges[:edgeLimit]...),
-		OmittedNodeCount: len(o.Nodes) - nodeLimit, OmittedEdgeCount: len(o.Edges) - edgeLimit,
+		Nodes:    nodes, Edges: edges,
+		OmittedNodeCount: len(o.Nodes) - len(nodes), OmittedEdgeCount: len(o.Edges) - len(edges),
 		Warnings: o.Warnings, WarningsOmitted: o.WarningsOmitted, Provenance: o.Provenance,
 		RequestIDs: o.RequestIDs, RequestIDsOmitted: o.RequestIDsOmitted, Help: o.Help,
 	}

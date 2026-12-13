@@ -56,9 +56,13 @@ The move fails on a destination collision or any concurrent payload, metadata, o
 
 A move or deletion can select an artifact by its workspace-relative path, or by kind and Tableau LUID.
 Use `--preview` to inspect the exact local change before applying it.
+Before removing a workbook or datasource from its workspace, TADX clears any completed refresh backups for the same server, site and artifact so a later pull cannot restore an older copy.
+An unconfirmed backup or a cleanup failure blocks the move or deletion and leaves the current artifact in place.
 
 `tadx workspace artifact delete` removes one exact local artifact.
-A dirty artifact also requires `--force`, and the artifact is revalidated atomically before removal.
+Deletion requires `--force` for changed payloads or unrecognized files and directories inside the artifact.
+The deletion preview reports `dirty: true` for either case, even when the managed payload is clean or missing.
+TADX revalidates the entire artifact before removal.
 Remote content deletion remains a separate resource action.
 
 ## Unregister, delete, and clean
@@ -84,6 +88,7 @@ Nonempty or linked files with similar names remain protected as unrecognized con
 
 `tadx workspace clean --workspace <name> --class <class>` removes disposable data under `.tadx/` while preserving managed artifacts.
 Classes are `temporary` (`tmp` and `staging`), `cache`, `logs`, and `all`.
+Cleanup leaves files and symbolic links at those directory paths untouched.
 Use `--preview` to inspect the selected cleanup.
 Cleaning temporary data fails while a download is using it.
 

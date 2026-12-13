@@ -22,7 +22,7 @@ type CreateOutput struct {
 	Help      []string         `json:"help"`
 }
 
-type createCompactOutput struct {
+type creationCompactOutput struct {
 	Status    string                   `json:"status"`
 	Workspace compactWorkspaceIdentity `json:"workspace"`
 	Details   string                   `json:"details"`
@@ -34,7 +34,7 @@ func (o CreateOutput) CompactOutput() any {
 	if o.Status == "preview" {
 		return o.previewOutput()
 	}
-	return createCompactOutput{Status: o.Status, Workspace: compactWorkspaceIdentity{Name: o.Workspace.Name, ID: o.Workspace.ID}, Details: "--full", Help: o.Help}
+	return creationCompactOutput{Status: o.Status, Workspace: compactWorkspaceIdentity{Name: o.Workspace.Name, ID: o.Workspace.ID}, Details: "--full", Help: o.Help}
 }
 
 // FullOutput returns bounded workspace identity details.
@@ -47,12 +47,13 @@ func (o CreateOutput) FullOutput() any {
 
 func (o CreateOutput) previewOutput() any {
 	return struct {
-		Status       string   `json:"status"`
-		Name         string   `json:"name"`
-		Root         string   `json:"root"`
-		WillRegister bool     `json:"will_register"`
-		Entries      []string `json:"planned_entries"`
-	}{o.Status, o.Workspace.Name, o.Workspace.Root, true, []string{"tadx.yaml", "artifacts", ".tadx"}}
+		Status         string   `json:"status"`
+		Name           string   `json:"name"`
+		Root           string   `json:"root"`
+		WillRegister   bool     `json:"will_register"`
+		WillSetDefault bool     `json:"will_set_default"`
+		Entries        []string `json:"planned_entries"`
+	}{o.Status, o.Workspace.Name, o.Workspace.Root, true, o.Workspace.Default, o.Workspace.CreatedEntries}
 }
 
 // Creator creates one named workspace.
@@ -90,8 +91,12 @@ func configurationInstalled(err error) bool {
 }
 
 func installedConfigurationError(id, operation, resource, summary string, err error) error {
-	retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Repair access to the configuration directory, then confirm the workspace with tadx workspace list --full.")
-	return &errs.Error{ID: id, Kind: errs.KindOperation, Operation: operation, Resource: resource, Summary: summary, Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed}
+	return &errs.Error{
+		ID: id, Kind: errs.KindOperation, Operation: operation, Resource: resource,
+		Summary: summary, Cause: err, Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed,
+		Retryable:        errs.Bool(false),
+		CorrectiveAction: "Repair access to the configuration directory, then verify the workspace registry with tadx workspace list --full.",
+	}
 }
 
 func createUsage(message string) error {

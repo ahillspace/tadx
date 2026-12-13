@@ -56,3 +56,57 @@ func TestUpdateValidation(t *testing.T) {
 		t.Fatal("invalid input accepted")
 	}
 }
+
+func TestUpdateRenameDescription(t *testing.T) {
+	for _, preview := range []bool{true, false} {
+		for _, tc := range []struct {
+			name, oldDescription, newName string
+			repair                        *string
+			want                          string
+		}{
+			{"unchanged legacy", "", "Legacy", nil, ""},
+			{"preserve valid", "Meaning", "New", nil, "Meaning"},
+			{"repair legacy", "", "New", new("Reviewed"), "Reviewed"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				stub := &updateDefinitionStub{item: value.LabelCategory{Name: "Legacy", Description: tc.oldDescription}}
+				in := UpdateInput{Name: "Legacy", NewName: &tc.newName, Description: tc.repair}
+				out, err := Update(t.Context(), stub, stub, in, preview)
+				want := value.LabelCategory{Name: tc.newName, Description: tc.want}
+				if err != nil || out.Plan.Desired != want || out.Plan.NoOp != (tc.newName == "Legacy") {
+					t.Fatalf("preview=%v out=%+v err=%v", preview, out, err)
+				}
+				if preview {
+					if stub.writes != 0 || out.Result != nil {
+						t.Fatalf("preview wrote: %+v", out)
+					}
+					return
+				}
+				status, writes := "updated", 1
+				if out.Plan.NoOp {
+					status, writes = "unchanged", 0
+				}
+				if stub.writes != writes || out.Result == nil || out.Result.Status != status || out.Result.Item != want {
+					t.Fatalf("writes=%d result=%+v", stub.writes, out.Result)
+				}
+			})
+		}
+	}
+}
+
+func TestUpdateReservedDestinations(t *testing.T) {
+	for _, name := range []string{"Certi-fication", "WARNING", "sen_sitivity", "Warn ing"} {
+		if err := ValidateUpdateInput(UpdateInput{Name: "Legacy", NewName: &name}); err == nil {
+			t.Errorf("accepted reserved rename to %q", name)
+		}
+	}
+	for _, in := range []UpdateInput{
+		{Name: "warning", NewName: new("warning")},
+		{Name: "sensitivity", Description: new("Reviewed")},
+		{Name: "Legacy", NewName: new("Warning Signs")},
+	} {
+		if err := ValidateUpdateInput(in); err != nil {
+			t.Errorf("rejected %+v: %v", in, err)
+		}
+	}
+}

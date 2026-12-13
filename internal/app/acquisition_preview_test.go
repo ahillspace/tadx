@@ -54,8 +54,8 @@ func TestWorkbookAcquisitionPreviewPreservesDependencyOverwriteScope(t *testing.
 	if err := os.WriteFile(dependency.CanonicalPath, []byte("local dependency edit"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workbookops.Pull(context.Background(), actionReader, actionWriter, input); err == nil || !strings.Contains(err.Error(), "dirty") {
-		t.Fatalf("parent overwrite bypassed dependency dirty guard: %v", err)
+	if _, err := workbookops.Pull(context.Background(), actionReader, actionWriter, input); err == nil || !strings.Contains(err.Error(), "dirty") || strings.Contains(err.Error(), "--overwrite") || !strings.Contains(err.Error(), "--include-pds") {
+		t.Fatalf("expected dirty dependency guidance to omit --include-pds instead of suggesting overwrite: %v", err)
 	}
 	input.IncludePDS = false
 	preview, err = workbookops.Pull(context.Background(), actionReader, actionWriter, input)

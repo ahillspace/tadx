@@ -60,7 +60,7 @@ func TestMoveMovePreviewsThenRevalidatesOnApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if preview.Result != nil || m.calls != 0 {
+	if preview.Plan.NoOp || preview.Result != nil || m.calls != 0 || len(preview.Help) != 1 || preview.Help[0] != "Run without --preview to move this exact flow." {
 		t.Fatalf("preview=%#v", preview)
 	}
 	result, err := flowmove.Move(context.Background(), r, m, flowmove.MoveInput{Environment: "dev", Site: "site", FlowSelector: identity.Selector{LUID: "f-1"}, ProjectSelector: identity.Selector{LUID: "p-2"}}, false)
@@ -69,6 +69,28 @@ func TestMoveMovePreviewsThenRevalidatesOnApply(t *testing.T) {
 	}
 	if result.Result == nil || m.calls != 1 || r.flowCalls != 3 || r.projectCalls != 3 {
 		t.Fatalf("result=%#v resolver=%#v", result, r)
+	}
+}
+
+func TestMoveSameProjectSkipsExecutionHintAndWrite(t *testing.T) {
+	r := &moveResolver{flow: flowmove.Record{LUID: "f-1", ProjectLUID: "p-1"}, project: flowmove.Project{LUID: "p-1"}}
+	m := &moveMover{}
+	input := flowmove.MoveInput{Environment: "dev", Site: "site", FlowSelector: identity.Selector{LUID: "f-1"}, ProjectSelector: identity.Selector{LUID: "p-1"}}
+	preview, err := flowmove.Move(t.Context(), r, m, input, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.Plan.NoOp || preview.Result != nil || preview.Help == nil || len(preview.Help) != 0 || m.calls != 0 {
+		t.Fatalf("preview=%#v writes=%d", preview, m.calls)
+	}
+
+	out, err := flowmove.Move(t.Context(), r, m, input, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := flowmove.MoveResult{Status: "unchanged", FlowLUID: "f-1", ProjectLUID: "p-1"}
+	if out.Result == nil || *out.Result != want || m.calls != 0 || r.flowCalls != 3 || r.projectCalls != 3 {
+		t.Fatalf("result=%+v writes=%d resolver=%#v", out.Result, m.calls, r)
 	}
 }
 

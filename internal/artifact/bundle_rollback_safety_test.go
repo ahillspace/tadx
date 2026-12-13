@@ -25,7 +25,7 @@ func TestBundleRollbackValidatesStageInEveryOriginalTargetState(t *testing.T) {
 					t.Fatal(err)
 				}
 				input.PayloadPath = PayloadFile(t, []byte("prepared"))
-				prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, defaultDirectoryOperations())
+				prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, newDatasourceLookup(input.Metadata.TableauID), defaultDirectoryOperations())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -100,7 +100,7 @@ func TestBundleRollbackPreservesUnverifiableSurvivingStage(t *testing.T) {
 				t.Fatal(err)
 			}
 			input := DatasourcePull{Workspace: workspace, Filename: "Sales.tds", Metadata: validDatasourceMetadata("Sales", "datasource-1"), PayloadPath: PayloadFile(t, []byte("prepared"))}
-			prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, defaultDirectoryOperations())
+			prepared, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, newDatasourceLookup(input.Metadata.TableauID), defaultDirectoryOperations())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -152,7 +152,7 @@ func TestBundleRollbackPreflightsAllStagesBeforeAnyMutation(t *testing.T) {
 	var prepared []preparedDirectory
 	for _, input := range inputs {
 		input.PayloadPath = PayloadFile(t, []byte("prepared"))
-		item, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, defaultDirectoryOperations())
+		item, _, err := NewWorkbookBundleManager(time.Now).prepareDatasource(t.Context(), workspace, root, input, newDatasourceLookup(input.Metadata.TableauID), defaultDirectoryOperations())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,5 +199,54 @@ func TestBundleRollbackPreflightsAllStagesBeforeAnyMutation(t *testing.T) {
 	}
 	if _, err := os.Stat(bundleJournalPath(workspace)); err != nil {
 		t.Fatalf("conflicting later stage lost journal: %v", err)
+	}
+}
+
+func TestBundleRollbackPreservesSaveDuringLaterDependencyRestore(t *testing.T) {
+	for _, state := range []string{"existing", "new"} {
+		t.Run(state, func(t *testing.T) {
+			workspace := createDatasourceWorkspace(t)
+			manager := NewWorkbookBundleManager(nil)
+			initial, err := manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := initial.Datasources[0], initial.Datasources[1]
+			if state == "new" {
+				if err := os.RemoveAll(first.ArtifactPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var firstBackup, secondBackup string
+			rename := manager.operations.rename
+			manager.operations.rename = func(from, to string) error {
+				switch from {
+				case first.ArtifactPath:
+					firstBackup = to
+				case second.ArtifactPath:
+					secondBackup = to
+				case initial.Workbook.ArtifactPath:
+					return errors.New("workbook install failed")
+				case secondBackup:
+					if err := os.WriteFile(first.CanonicalPath, []byte("saved"), 0o600); err != nil {
+						return err
+					}
+				}
+				return rename(from, to)
+			}
+			_, err = manager.Pull(t.Context(), validWorkbookBundle(t, workspace, "v2"))
+			if err == nil || !strings.Contains(err.Error(), "workbook install failed") || !strings.Contains(err.Error(), "recovery conflict") {
+				t.Errorf("rollback error = %v", err)
+			}
+			assertFileContent(t, first.CanonicalPath, "saved")
+			assertFileContent(t, second.CanonicalPath, "datasource-2-v1")
+			if state == "existing" {
+				assertFileContent(t, filepath.Join(firstBackup, filepath.Base(first.CanonicalPath)), "datasource-1-v1")
+			}
+			if err := recoverBundleTransaction(workspace, defaultDirectoryOperations()); err == nil || !strings.Contains(err.Error(), "recovery conflict") {
+				t.Fatalf("restart lost conflict: %v", err)
+			}
+			assertFileContent(t, first.CanonicalPath, "saved")
+		})
 	}
 }

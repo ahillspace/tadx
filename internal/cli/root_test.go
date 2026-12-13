@@ -303,16 +303,14 @@ func TestConfigIsAUniversalPersistentPathFlag(t *testing.T) {
 		{"--config", "portable/config.yaml", "capability", "list"},
 		{"capability", "list", "--config", "portable/config.yaml"},
 	} {
-		path := ""
 		deps := dependencies(&lister{}, &getter{}, &renderer{})
-		deps.ConfigPath = &path
 		cmd := cli.NewRoot(deps)
 		cmd.SetArgs(args)
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("Execute(%v) error = %v", args, err)
 		}
-		if path != "portable/config.yaml" {
-			t.Fatalf("Execute(%v) config path = %q", args, path)
+		if path, err := cmd.PersistentFlags().GetString("config"); err != nil || path != "portable/config.yaml" {
+			t.Fatalf("Execute(%v) config path = %q, %v", args, path, err)
 		}
 	}
 }

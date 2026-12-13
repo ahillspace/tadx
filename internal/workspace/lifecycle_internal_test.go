@@ -74,14 +74,14 @@ func TestMutationRejectsManifestReplacedWhileWaitingForArtifactOwner(t *testing.
 
 func TestLifecycleOwnershipIndependentOfUserCacheEnvironment(t *testing.T) {
 	root := t.TempDir()
-	use, err := beginWorkspaceUse(t.Context(), root, false)
+	use, err := beginWorkspaceUse(t.Context(), Record{Root: root}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer use.release()
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	second, err := beginWorkspaceUse(t.Context(), root, true)
+	second, err := beginWorkspaceUse(t.Context(), Record{Root: root}, true)
 	if second != nil {
 		_ = second.release()
 	}
@@ -98,7 +98,7 @@ func TestCloneRetainsSourceLifecycleOwnershipThroughRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	checked := false
-	manager.update = func(path string, create bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
+	manager.updateWithPostSave = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
 		checked = true
 		mutation, downloads, err := acquireDeletion(t.Context(), source.Root)
 		if mutation != nil {
@@ -108,7 +108,7 @@ func TestCloneRetainsSourceLifecycleOwnershipThroughRegistration(t *testing.T) {
 		if !errors.Is(err, ErrWorkspaceInUse) {
 			t.Fatalf("source deletion entered while clone was active: %v", err)
 		}
-		return config.Update(path, create, mutate)
+		return config.UpdateWithPostSave(path, create, mutate)
 	}
 	if _, err := manager.Clone(t.Context(), CloneRequest{Source: "source", Name: "clone", Root: filepath.Join(base, "clone"), Reconcile: fixtureInternalReconcile}); err != nil {
 		t.Fatal(err)

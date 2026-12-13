@@ -39,11 +39,11 @@ func isolatedWindowsInstaller(t *testing.T) *windowsInstaller {
 
 func installFixture(t *testing.T, w *windowsInstaller, dir, template string) InstallResult {
 	t.Helper()
-	out, data, err := prepareInstall(InstallOptions{Directory: dir, Template: template}, testCatalog())
+	out, err := prepareInstall(InstallOptions{Directory: dir, Template: template})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err = installWith(t.Context(), out, data, w)
+	out, err = installWith(t.Context(), out, testCatalog(), w)
 	if err != nil {
 		t.Fatalf("install receipt=%+v error=%v", out, err)
 	}
@@ -107,11 +107,11 @@ func TestPrivilegedWindowsInstallLocationsAndOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	secondDirectory := filepath.Join(base, "second")
-	pending, data, err := prepareInstall(InstallOptions{Directory: secondDirectory, Template: "read-only"}, testCatalog())
+	pending, err := prepareInstall(InstallOptions{Directory: secondDirectory, Template: "read-only"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err = installWith(t.Context(), pending, data, failingPublishInstaller{w})
+	pending, err = installWith(t.Context(), pending, testCatalog(), failingPublishInstaller{w})
 	if err == nil || pending.Phase != "locator" || !pending.PolicyWritten || pending.Active || pending.LocatorPublished || len(InstallationWarnings(pending)) == 0 {
 		t.Fatalf("partial destination warning receipt=%+v error=%v", pending, err)
 	}
@@ -184,11 +184,11 @@ func TestPrivilegedWindowsInstallRejectsUnrelatedContentsAndLinks(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(dir, "unrelated.txt"), []byte("preserve"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, data, err := prepareInstall(InstallOptions{Directory: dir}, testCatalog())
+	out, err := prepareInstall(InstallOptions{Directory: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := installWith(t.Context(), out, data, w)
+	result, err := installWith(t.Context(), out, testCatalog(), w)
 	if err == nil || result.ProtectionChanged || result.PolicyWritten {
 		t.Fatalf("unrelated contents receipt=%+v err=%v", result, err)
 	}
@@ -197,11 +197,11 @@ func TestPrivilegedWindowsInstallRejectsUnrelatedContentsAndLinks(t *testing.T) 
 	if err := os.Link(installed.Path, filepath.Join(base, "other-link")); err != nil {
 		t.Fatal(err)
 	}
-	out, data, err = prepareInstall(InstallOptions{Directory: filepath.Dir(installed.Path)}, testCatalog())
+	out, err = prepareInstall(InstallOptions{Directory: filepath.Dir(installed.Path)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err = installWith(t.Context(), out, data, w)
+	result, err = installWith(t.Context(), out, testCatalog(), w)
 	if err == nil || result.PolicyWritten {
 		t.Fatalf("hardlink receipt=%+v err=%v", result, err)
 	}
@@ -209,11 +209,11 @@ func TestPrivilegedWindowsInstallRejectsUnrelatedContentsAndLinks(t *testing.T) 
 	if err := os.Symlink(filepath.Dir(installed.Path), link); err != nil {
 		t.Fatal(err)
 	}
-	out, data, err = prepareInstall(InstallOptions{Directory: link}, testCatalog())
+	out, err = prepareInstall(InstallOptions{Directory: link})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err = installWith(t.Context(), out, data, w)
+	result, err = installWith(t.Context(), out, testCatalog(), w)
 	if err == nil || result.PolicyWritten {
 		t.Fatalf("reparse receipt=%+v err=%v", result, err)
 	}

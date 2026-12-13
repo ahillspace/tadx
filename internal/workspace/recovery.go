@@ -45,7 +45,15 @@ func emptyDirectory(path string) (bool, error) {
 	return false, err
 }
 
-func replacementGuidance(configuration config.Config, removed, environment string) string {
+func replacementGuidance(configuration config.Config, removed, environment string, executingBatch bool) string {
+	// A sibling may unregister any candidate before the user sees this advice.
+	if executingBatch {
+		scope := "global default"
+		if environment != "" {
+			scope = fmt.Sprintf("default for environment %q", environment)
+		}
+		return "Run tadx workspace list. If a replacement is still needed, select a remaining available workspace as the " + scope + " before retrying."
+	}
 	var names []string
 	for name, registration := range configuration.Workspaces {
 		if strings.EqualFold(name, removed) {
@@ -63,7 +71,11 @@ func replacementGuidance(configuration config.Config, removed, environment strin
 		}
 		return "No available replacement workspace. Restore an existing workspace or run tadx workspace create <name>, then " + command + "."
 	}
-	command := commandhint.Command("workspace", "set-default", names[0])
+	args := []string{"workspace", "set-default"}
+	if strings.HasPrefix(names[0], "-") {
+		args = append(args, "--")
+	}
+	command := commandhint.Command(append(args, names[0])...)
 	if environment != "" {
 		command = commandhint.Command("env", "update", environment, "--default-workspace", names[0])
 	}
@@ -75,19 +87,15 @@ func replacementGuidance(configuration config.Config, removed, environment strin
 	return "Select a replacement before removal, for example: " + command + ". Available workspaces: " + strings.Join(names, ", ") + more + "."
 }
 
-// createRoot initializes only a missing or truly empty real directory. The
-// returned finalizer removes only entries created here on rollback and preserves
-// a pre-existing root, along with any files another process subsequently adds.
-func createRoot(root string, manifest Manifest) (finalize func(bool) error, resultErr error) {
+func inspectCreationRoot(root, requestedName string) (os.FileInfo, error) {
 	if filepath.Dir(root) == root {
 		return nil, errors.New("workspace creation target must not be a filesystem root")
 	}
 	info, err := os.Lstat(root)
-	existed := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if existed {
+	if err == nil {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return nil, recoveryError("workspace root must be a real directory", "Choose a new path or an empty real directory for tadx workspace create.")
 		}
@@ -97,17 +105,32 @@ func createRoot(root string, manifest Manifest) (finalize func(bool) error, resu
 		}
 		if !empty {
 			if existing, err := ReadManifest(root); err == nil {
-				return nil, recoveryError("workspace root already contains a managed workspace", "Inspect registered workspaces with tadx workspace list. If this workspace is not registered, run: "+commandhint.Command("workspace", "register", existing.Workspace.Name, "--path", root))
+				name := existing.Workspace.Name
+				args := []string{"workspace", "register", name, "--path", root}
+				if strings.HasPrefix(name, "-") {
+					args = []string{"workspace", "register", "--path", root, "--", name}
+				}
+				return nil, recoveryError("workspace root already contains a managed workspace", "Check the selected configuration for this workspace. If it is unregistered, run "+commandhint.Command(args...))
 			}
-			return nil, recoveryError("workspace root is a nonempty directory without a valid workspace manifest", "Keep the existing files and choose a new or empty directory: "+commandhint.Command("workspace", "create", manifest.Workspace.Name, "--path", "<new-or-empty-directory>"))
+			return nil, recoveryError("workspace root is a nonempty directory without a valid workspace manifest", "Keep the existing files and choose a new or empty directory: "+commandhint.Command("workspace", "create", requestedName, "--path", "<new-or-empty-directory>"))
 		}
-	} else {
+	}
+	return info, nil
+}
+
+// createRoot initializes only a missing or truly empty real directory. The
+// returned finalizer removes only entries created here on rollback and preserves
+// a pre-existing root, along with any files another process subsequently adds.
+func createRoot(root string, info os.FileInfo, manifest Manifest) (finalize func(bool) error, resultErr error) {
+	existed := info != nil
+	if !existed {
 		if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
 			return nil, err
 		}
 		if err := os.Mkdir(root, 0o700); err != nil {
 			return nil, err
 		}
+		var err error
 		info, err = os.Lstat(root)
 		if err != nil {
 			return nil, err

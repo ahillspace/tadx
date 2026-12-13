@@ -69,6 +69,14 @@ func bindPublicationExecution(root *cobra.Command, runtime *runtimeDependencies,
 			original := command.RunE
 			command.RunE = func(cmd *cobra.Command, args []string) error {
 				preview, _ := cmd.Flags().GetBool("preview")
+				if options.expectedPreparationDigest != "" && workerPreparationDigest(cmd.Context()) != options.expectedPreparationDigest {
+					operation := cmd.Annotations[cli.CapabilityAnnotation]
+					if nativeDownload(operation) {
+						environment, _ := cmd.Flags().GetString("environment")
+						return pullWorkspaceChanged(operation, environment)
+					}
+					return &errs.Error{ID: operation + ".source_changed", Kind: errs.KindOperation, Operation: operation, Summary: "The publication source changed after batch preparation.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: new(false), CorrectiveAction: "Review a new batch plan for the exact source files before publishing."}
+				}
 				if preview || options.publicationExecution != nil {
 					return original(cmd, args)
 				}
@@ -89,6 +97,14 @@ func bindPublicationExecution(root *cobra.Command, runtime *runtimeDependencies,
 	walk(root)
 }
 
+func publicationWorkerArgs(ctx context.Context, directory, id string) []string {
+	args := []string{"__publication-worker", directory, id}
+	if digest := workerPreparationDigest(ctx); digest != "" {
+		args = append(args, digest)
+	}
+	return args
+}
+
 func beginPublicationWorker(command *cobra.Command, runtime *runtimeDependencies, capture *lastCapture, argv []string, noWait bool, options Options) error {
 	store, err := publicationOperationStore(options.OperationDirectory)
 	if err != nil {
@@ -107,20 +123,11 @@ func beginPublicationWorker(command *cobra.Command, runtime *runtimeDependencies
 	if err != nil {
 		return publicationWorkerError("preparation", "Publication preparation is invalid; nothing was started.", err)
 	}
-	if path, _ := command.Flags().GetString("batch-file"); path != "" {
-		file, err := os.Open(path)
-		if err != nil {
-			return err
+	if command.Flags().Changed("batch-file") {
+		request.BatchData = cli.BatchFileData(command.Context())
+		if len(request.BatchData) == 0 {
+			return publicationWorkerError("batch", "The prepared operation batch is missing; nothing was started.", nil)
 		}
-		data, readErr := io.ReadAll(io.LimitReader(file, 1<<20+1))
-		closeErr := file.Close()
-		if readErr != nil || closeErr != nil {
-			return errors.Join(readErr, closeErr)
-		}
-		if len(data) > 1<<20 || !json.Valid(data) {
-			return publicationWorkerError("batch", "The operation batch is not bounded valid JSON; nothing was started.", nil)
-		}
-		request.BatchData = data
 	}
 	// Preparation has finished all foreground Tableau requests. Release its
 	// PAT-use ownership before the independently authenticated worker starts.
@@ -144,12 +151,12 @@ func beginPublicationWorker(command *cobra.Command, runtime *runtimeDependencies
 	}
 	launch := options.WorkerLauncher
 	if launch == nil {
-		launch = func(_ context.Context, directory, id string) error {
+		launch = func(ctx context.Context, directory, id string) error {
 			executable, err := os.Executable()
 			if err != nil {
 				return err
 			}
-			return operationrun.Launch(executable, []string{"__publication-worker", directory, id}, cwd)
+			return operationrun.Launch(executable, publicationWorkerArgs(ctx, directory, id), cwd)
 		}
 	}
 	if err := launch(command.Context(), store.Directory, record.ID); err != nil {
@@ -363,6 +370,7 @@ func runPublicationWorker(ctx context.Context, directory, id string, options Opt
 			// Preserve the independently saved receipts and latest bounded batch
 			// snapshot even when the final expanded result exceeds storage bounds.
 			_, saveErr := lease.Update(func(r *operationrun.Record) error {
+				setPublicationResults(r, compact, nil)
 				r.ExitCode = new(1)
 				r.FinishedAt = time.Now().UTC()
 				r.Phase = operationrun.PhaseFailed
@@ -377,7 +385,7 @@ func runPublicationWorker(ctx context.Context, directory, id string, options Opt
 			return errors.Join(err, saveErr)
 		}
 		_, err = lease.Update(func(r *operationrun.Record) error {
-			r.CompactResult, r.FullResult = compact, full
+			setPublicationResults(r, compact, full)
 			r.ExitCode = new(exit)
 			r.FinishedAt = time.Now().UTC()
 			r.Phase = operationrun.PhaseCompleted
@@ -391,7 +399,7 @@ func runPublicationWorker(ctx context.Context, directory, id string, options Opt
 		return err
 	}
 	ctx = contentbatch.WithObserver(ctx, func(out contentbatch.Output) {
-		compact, _, err := publicationSnapshots(out, options.ConfigPath)
+		compact, err := compactPublicationResult(out, options.ConfigPath)
 		if err != nil {
 			return
 		}
@@ -444,47 +452,35 @@ func replacePublicationBatchPath(args []string, path string) []string {
 	return args
 }
 
-func publicationSnapshots(value any, configPath string) (json.RawMessage, json.RawMessage, error) {
-	full, err := output.SnapshotWithConfig(value, int(operationrun.MaxRecordBytes)/3, configPath)
-	if err != nil {
-		return nil, nil, err
+func setPublicationResults(record *operationrun.Record, compact, full json.RawMessage) {
+	record.CompactResult, record.FullResult = compact, full
+	// Keep progress as the only evidence of unreceipted items until a
+	// compact batch replaces it in the same bounded record.
+	if len(compact) > 0 {
+		record.LiveResults = nil
 	}
+}
+
+func publicationSnapshots(value any, configPath string) (json.RawMessage, json.RawMessage, error) {
+	compact, compactErr := compactPublicationResult(value, configPath)
+	full, fullErr := output.SnapshotWithConfig(value, int(operationrun.MaxRecordBytes)/3, configPath)
+	return compact, full, errors.Join(compactErr, fullErr)
+}
+
+func compactPublicationResult(value any, configPath string) (json.RawMessage, error) {
 	if failure, ok := value.(error); ok {
 		value = output.ProjectError(failure, false)
 	} else if projector, ok := value.(output.CompactProjector); ok {
 		value = projector.CompactOutput()
 	}
-	compact, err := output.SnapshotWithConfig(value, int(operationrun.MaxRecordBytes)/3, configPath)
-	return compact, full, err
+	return output.SnapshotWithConfig(value, int(operationrun.MaxRecordBytes)/3, configPath)
 }
 
 func containsUnfinished(data json.RawMessage) bool {
-	var value any
-	if json.Unmarshal(data, &value) != nil {
-		return false
-	}
-	var pending func(any) bool
-	pending = func(value any) bool {
-		switch v := value.(type) {
-		case map[string]any:
-			if state, _ := v["status"].(string); state == "pending" || state == "running" || state == "queued" || state == "accepted" {
-				return true
-			}
-			for _, child := range v {
-				if pending(child) {
-					return true
-				}
-			}
-		case []any:
-			for _, child := range v {
-				if pending(child) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return pending(value)
+	return publicationContains(data, func(object map[string]any) bool {
+		status, _ := object["status"].(string)
+		return status == "pending" || status == "running" || status == "queued" || status == "accepted"
+	})
 }
 
 func publicationCheckCommand(record operationrun.Record) string {
@@ -515,7 +511,7 @@ func (o publicationRunOutput) snapshot(full bool) any {
 
 func publicationSnapshot(record operationrun.Record, full, stopped bool) any {
 	data := record.CompactResult
-	if full {
+	if full && len(record.FullResult) > 0 {
 		data = record.FullResult
 	}
 	if len(data) == 0 {
@@ -545,7 +541,7 @@ func publicationSnapshot(record operationrun.Record, full, stopped bool) any {
 		}
 		result["status"] = state
 	}
-	if record.Phase != operationrun.PhaseCompleted || containsUnfinished(record.FullResult) || publicationNeedsDestination(record.FullResult) {
+	if record.Phase != operationrun.PhaseCompleted || containsUnfinished(record.FullResult) || publicationDestinationUnresolved(record) {
 		result["check_status"] = publicationCheckCommand(record)
 	}
 	if stopped {

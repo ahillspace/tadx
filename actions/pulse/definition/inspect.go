@@ -3,6 +3,7 @@ package definition
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
@@ -23,6 +24,17 @@ func Inspect(ctx context.Context, reader InspectReader, input InspectInput) (Ins
 		var structured *errs.Error
 		if input.Cache && errors.As(err, &structured) {
 			return InspectOutput{}, err
+		}
+		var response interface{ HTTPStatus() int }
+		if !input.Cache && errors.As(err, &response) && response.HTTPStatus() == 404 {
+			return InspectOutput{}, &errs.Error{
+				ID: "pulse.definition.inspect.not_found", Kind: errs.KindOperation, Operation: "pulse.definition.inspect",
+				Resource: input.LUID, Environment: input.Environment, Site: input.Site,
+				Summary: fmt.Sprintf("Pulse definition %q was not found or is inaccessible.", input.LUID),
+				Cause:   err, Retryable: errs.Bool(false), TableauRequestID: errs.TableauRequestID(err),
+				Phase: errs.PhaseVerification, Outcome: errs.OutcomeNotAttempted,
+				CorrectiveAction: fmt.Sprintf("Verify the exact definition LUID %q and your access in environment %q and site %q.", input.LUID, input.Environment, input.Site),
+			}
 		}
 		retryable, corrective := errs.CompleteRetryAdvice(err, "Review the exact definition LUID and selected Tableau site, then retry.")
 		return InspectOutput{}, &errs.Error{ID: "pulse.definition.inspect.failed", Kind: errs.KindOperation, Operation: "pulse.definition.inspect", Resource: input.LUID, Environment: input.Environment, Site: input.Site, Summary: "Pulse definition retrieval failed.", Cause: err, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(err)}

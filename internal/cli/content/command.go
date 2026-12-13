@@ -16,7 +16,6 @@ import (
 	"github.com/ahillspace/tadx/internal/cli/clierr"
 	"github.com/ahillspace/tadx/internal/cli/commandset"
 	"github.com/ahillspace/tadx/internal/cli/progress"
-	"github.com/ahillspace/tadx/internal/contentbatch"
 	"github.com/ahillspace/tadx/internal/pathspec"
 	"github.com/spf13/cobra"
 )
@@ -168,54 +167,35 @@ func newPull(deps Dependencies) *cobra.Command {
 		short = "Pull workbook artifacts in parallel."
 	}
 	var input workbookops.PullInput
-	var ids []string
-	var name, project string
+	var selection pullSelection
 	var includeExtract bool
 	command := &cobra.Command{
 		Use: use, Short: short, Annotations: map[string]string{"tadx.capability": "workbook.pull"},
 		Args: func(command *cobra.Command, args []string) error {
-			if err := cobra.NoArgs(command, args); err != nil {
-				return clierr.Usage("workbook.pull", err)
-			}
-			if len(ids) == 0 && name == "" {
-				return clierr.Usage("workbook.pull", errors.New("one of --id or --name is required"))
-			}
-			if len(ids) > 0 {
-				if err := contentbatch.Validate(ids); err != nil {
-					return clierr.Usage("workbook.pull", err)
-				}
-			}
-			if len(ids) > 1 {
-				if err := batchPullArgs("workbook.pull", &ids, &name, &project, func(id, name, project string) { input.LUID, input.Name, input.ProjectPath = id, name, project })(command, args); err != nil {
-					return err
-				}
-			} else {
-				input.Name, input.ProjectPath = name, project
-				if len(ids) == 1 {
-					input.LUID = ids[0]
-				}
-			}
+			return selection.bind(command, args, deps.BatchTargets, "workbook", input.Environment, input.Workspace)
+		},
+		RunE: func(command *cobra.Command, _ []string) error {
 			if command.Flags().Changed("include-extract") {
 				value := includeExtract
 				input.IncludeExtract = &value
 			}
-			return nil
-		},
-		RunE: func(command *cobra.Command, _ []string) error {
-			return runContentSelection(command.Context(), "workbook.pull", ids, deps.Renderer, func(ctx context.Context, id string) (workbookops.PullOutput, error) {
-				item := input
-				if id != "" {
-					item.LUID = id
+			return runContentSelection(command.Context(), "workbook.pull", selection.ids, deps.Renderer, func(ctx context.Context, id string) (workbookops.PullOutput, error) {
+				prepared := selection.prepared[id]
+				if prepared.err != nil {
+					return workbookops.PullOutput{}, prepared.err
 				}
+				item := input
+				item.ExpectedWorkspaceID, item.ExpectedWorkspaceRoot = prepared.target.WorkspaceID, prepared.target.WorkspaceRoot
+				item.LUID, item.Name, item.ProjectPath = id, selection.name, selection.projectPath
 				return deps.Puller.Execute(ctx, item)
 			})
 		},
 	}
 	command.Flags().StringVar(&input.Environment, "environment", "", "exact environment alias; defaults to configured read environment")
 	command.Flags().StringVar(&input.Workspace, "workspace", "", "logical workspace name; uses deterministic defaults when omitted")
-	command.Flags().StringArrayVar(&ids, "id", nil, "authoritative workbook LUID; repeat for up to 100 items, processed in parallel")
-	command.Flags().StringVar(&name, "name", "", "exact workbook name")
-	command.Flags().StringVar(&project, "project", "", "exact slash-delimited project path")
+	command.Flags().StringArrayVar(&selection.ids, "id", nil, "authoritative workbook LUID; repeat for up to 100 items, processed in parallel")
+	command.Flags().StringVar(&selection.name, "name", "", "exact workbook name")
+	command.Flags().StringVar(&selection.projectPath, "project", "", "exact slash-delimited project path")
 	command.Flags().BoolVar(&includeExtract, "include-extract", true, "include workbook extracts")
 	command.Flags().BoolVar(&input.IncludePDS, "include-pds", false, "acquire direct published datasource dependencies as sibling artifacts without recursion")
 	command.Flags().BoolVar(&input.Overwrite, "overwrite", false, "replace a dirty local artifact")
@@ -235,7 +215,7 @@ func newPublish(deps Dependencies) *cobra.Command {
 		short = "Publish workbook artifacts in parallel."
 	}
 	var input workbookops.PublishInput
-	var prepared map[string]workbookops.PublishInput
+	var prepared map[string]workbookops.PublishOutput
 	var artifacts, bindings []string
 	var projectID, projectPath string
 	var preview bool
@@ -273,7 +253,11 @@ func newPublish(deps Dependencies) *cobra.Command {
 				item := input
 				item.ArtifactPath = artifact
 				if prepared != nil {
-					item = prepared[artifact]
+					out := prepared[artifact]
+					if preview {
+						return out, nil
+					}
+					item = out.Plan.PrepareInput(item)
 				}
 				return deps.Publisher.Execute(ctx, item, preview)
 			})

@@ -201,6 +201,23 @@ func TestClientClassifiesVisibleCalculationsThroughHiddenMetadataDependencies(t 
 		{name: "hidden aggregate calculation", formula: "SUM([Sales])", dependencyID: "Hidden Source", wantUser: true},
 		{name: "hidden aggregate metadata", aggregation: "AGG", dependencyID: "Hidden Source", wantUser: true},
 		{name: "hidden USER metadata", aggregation: "USER", dependencyID: "Hidden Source", wantUser: true},
+		{name: "row maximum", formula: "MAX([Sales], 0)", dependencyID: "Hidden Source"},
+		{name: "explicit aggregate metadata", formula: "MAX([Sales], 0)", aggregation: "AGG", dependencyID: "Hidden Source", wantUser: true},
+		{name: "row minimum", formula: "min (ROUND([Sales], 2), MAX([Sales], 0))", dependencyID: "Hidden Source"},
+		{name: "aggregate maximum", formula: "MAX(ROUND([Sales], 2))", dependencyID: "Hidden Source", wantUser: true},
+		{name: "aggregate minimum", formula: "MIN([Sales, Net])", dependencyID: "Hidden Source", wantUser: true},
+		{name: "nested aggregate", formula: "MAX(MIN([Sales]), 0)", dependencyID: "Hidden Source", wantUser: true},
+		{name: "nested percentile", formula: "MAX(PERCENTILE([Sales], 0.9), 0)", dependencyID: "Hidden Source", wantUser: true},
+		{name: "nested covariance", formula: "MIN(1, COVAR([Sales], [Cost]))", dependencyID: "Hidden Source", wantUser: true},
+		{name: "nested population covariance", formula: "MAX(COVARP([Sales], [Cost]), 0)", dependencyID: "Hidden Source", wantUser: true},
+		{name: "nested correlation", formula: "MIN(1, corr([Sales], [Cost]))", dependencyID: "Hidden Source", wantUser: true},
+		{name: "nested pass-through aggregate", formula: `MAX(RAWSQLAGG_REAL("SUM(%1)", [Sales]), 0)`, dependencyID: "Hidden Source", wantUser: true},
+		{name: "nested pass-through count", formula: `MIN(1, rawsqlagg_int ("COUNT(%1)", [Sales]))`, dependencyID: "Hidden Source", wantUser: true},
+		{name: "row pass-through", formula: `MAX(RAWSQL_REAL("ABS(%1)", [Sales]), 0)`, dependencyID: "Hidden Source"},
+		{name: "pass-through aggregate in string", formula: `LEN("RAWSQLAGG_REAL(")`, dependencyID: "Hidden Source"},
+		{name: "pass-through aggregate in caption", formula: "[RAWSQLAGG_REAL(Sales)]", dependencyID: "Hidden Source"},
+		{name: "separate aggregate", formula: "MIN(1, 2) + SUM([Sales])", dependencyID: "Hidden Source", wantUser: true},
+		{name: "level of detail comparison", formula: "MAX({FIXED [Region], [City] : SUM([Sales])}, 0)", dependencyID: "Hidden Source"},
 		{name: "hidden row calculation", formula: "[Sales] * 2", dependencyID: "Hidden Source"},
 		{name: "hidden canonical identity", formula: "SUM([Sales])", dependencyID: "Calculation_3", wantUser: true},
 	}
@@ -224,8 +241,8 @@ func TestClientClassifiesVisibleCalculationsThroughHiddenMetadataDependencies(t 
 					return
 				}
 				nodes := []map[string]any{
-					{"__typename": "CalculatedField", "id": "meta-1", "name": "Visible Result", "fullyQualifiedName": "[Calculation_1]", "role": "MEASURE", "dataType": "REAL", "formula": "[Hidden Intermediate] * 2"},
-					{"__typename": "CalculatedField", "id": "meta-2", "name": "Hidden Intermediate", "fullyQualifiedName": "[Calculation_2]", "role": "MEASURE", "dataType": "REAL", "formula": "[" + tt.dependencyID + "]", "isHidden": true},
+					{"__typename": "CalculatedField", "id": "meta-1", "name": "Visible Result", "fullyQualifiedName": "[Calculation_1]", "role": "MEASURE", "dataType": "REAL", "formula": "[Manager's Result] * 2"},
+					{"__typename": "CalculatedField", "id": "meta-2", "name": "Manager's Result", "fullyQualifiedName": "[Calculation_2]", "role": "MEASURE", "dataType": "REAL", "formula": "[" + tt.dependencyID + "]", "isHidden": true},
 				}
 				hasNext := body.Variables.After == nil
 				if !hasNext {
@@ -275,6 +292,82 @@ func TestClientClassifiesVisibleCalculationsThroughHiddenMetadataDependencies(t 
 				if tt.wantExcluded && dependency.ExclusionReason != "table_calc" {
 					t.Errorf("hidden table calculation lost exclusion: %+v", dependency)
 				}
+			}
+		})
+	}
+}
+
+func TestClientRejectsIncompleteVDSInventories(t *testing.T) {
+	for _, tc := range []struct {
+		name, describe, want string
+	}{
+		{"valid describe", `{"fieldGroups":[{"fields":[{"name":"described"}]}]}`, "described"},
+		{"missing name", `{"fieldGroups":[{"fields":[{"name":"partial"}]},{"fields":[{"caption":"missing"}]}]}`, "metadata"},
+		{"nested blank name", `{"model":{"fieldGroups":[{"fields":[{"name":"partial"},{"name":" \t"}]}]}}`, "metadata"},
+		{"empty describe", `{"fieldGroups":[]}`, "metadata"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/vizql-data-service/read-metadata":
+					_, _ = w.Write([]byte(`{"data":[{"fieldName":"partial"},{"fieldName":"  "}]}`))
+				case "/api/v1/vizql-data-service/describe-datasource":
+					w.Header().Set("X-Tableau-Request-Id", "described")
+					_, _ = w.Write([]byte(tc.describe))
+				case "/api/metadata/graphql":
+					w.Header().Set("X-Tableau-Request-Id", "metadata")
+					_, _ = w.Write([]byte(`{"data":{"publishedDatasources":[{"luid":"ds-1","fieldsConnection":{"totalCount":1,"nodes":[{"id":"meta-1","name":"metadata"}]}}]}}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			client := fieldcatalog.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			got, err := client.Read(t.Context(), "ds-1", "Sales")
+			if err != nil || got.RequestID != tc.want || len(got.Fields) != 1 || got.Fields[0].ID != tc.want {
+				t.Fatalf("schema=%+v err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestClientMetadataFallbackCompleteness(t *testing.T) {
+	for _, tc := range []struct {
+		name, datasource string
+		wantFields       int
+	}{
+		{"missing connection", `{"luid":"ds-1"}`, -1},
+		{"null connection", `{"luid":"ds-1","fieldsConnection":null}`, -1},
+		{"missing total", `{"luid":"ds-1","fieldsConnection":{"nodes":[]}}`, -1},
+		{"null total", `{"luid":"ds-1","fieldsConnection":{"totalCount":null,"nodes":[]}}`, -1},
+		{"missing field name", `{"luid":"ds-1","fieldsConnection":{"totalCount":2,"nodes":[{"id":"1","name":"Sales"},{"id":"2","name":" "}]}}`, -1},
+		{"blank hidden identity", `{"luid":"ds-1","fieldsConnection":{"totalCount":1,"nodes":[{"id":"1","fullyQualifiedName":"[ ]","isHidden":true}]}}`, -1},
+		{"empty connection", `{"luid":"ds-1","fieldsConnection":{"totalCount":0,"nodes":[]}}`, 0},
+		{"qualified name only", `{"luid":"ds-1","fieldsConnection":{"totalCount":1,"nodes":[{"id":"1","fullyQualifiedName":"[Sales]"}]}}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/metadata/graphql" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"data":{"publishedDatasources":[%s]}}`, tc.datasource)
+			}))
+			defer server.Close()
+			client := fieldcatalog.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			got, err := client.Read(t.Context(), "ds-1", "Sales")
+			if tc.wantFields < 0 {
+				var protocol *tableau.ProtocolError
+				if !errors.As(err, &protocol) || got.DatasourceLUID != "" {
+					t.Fatalf("expected protocol error and no schema, got %+v, %v", got, err)
+				}
+				return
+			}
+			if err != nil || got.DatasourceLUID != "ds-1" || len(got.Fields) != tc.wantFields {
+				t.Fatalf("schema=%+v err=%v", got, err)
 			}
 		})
 	}

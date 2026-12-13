@@ -94,10 +94,19 @@ func TestDiscoveriesAreFreshAndSorted(t *testing.T) {
 			t.Fatalf("capabilities are not in exact ID order at %d: %q, %q", i, items[i-1].ID, items[i].ID)
 		}
 	}
-	firstID := items[0].ID
+	definitions := All()
+	if len(items) != len(definitions) {
+		t.Fatalf("got %d discoveries for %d definitions", len(items), len(definitions))
+	}
+	for i, definition := range definitions {
+		if !reflect.DeepEqual(items[i], FromDefinition(definition)) {
+			t.Fatalf("discovery at %d differs from definition %q", i, definition.ID)
+		}
+	}
 	items[0].ID = "changed"
-	if got := AllDiscoveries()[0].ID; got != firstID {
-		t.Fatalf("discovery source retained caller mutation: %q, want %q", got, firstID)
+	items[0].Selectors[0] = "changed"
+	if got := AllDiscoveries()[0]; !reflect.DeepEqual(got, FromDefinition(definitions[0])) {
+		t.Fatalf("discovery source retained caller mutation: %#v", got)
 	}
 }
 
@@ -266,7 +275,7 @@ func TestValidateAllowsPreviewForConsequentialLocalWrite(t *testing.T) {
 }
 
 func TestValidateBindingsRejectsBindingWithoutRegistryEntry(t *testing.T) {
-	err := ValidateBindings([]Definition{testDefinition("sample.get")}, []Binding{{CapabilityID: "missing.get", CommandPath: []string{"missing", "get"}}})
+	err := ValidateBindings([]Binding{{CapabilityID: "missing.get", CommandPath: []string{"missing", "get"}}})
 	if err == nil || !strings.Contains(err.Error(), "binding has no registry entry") {
 		t.Fatalf("ValidateBindings() error = %v, want orphan binding error", err)
 	}
@@ -295,7 +304,7 @@ func TestValidateBindingsRejectsNonExecutableBindings(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := ValidateBindings([]Definition{test.def}, []Binding{test.binding})
+			err := validateBindings([]Definition{test.def}, []Binding{test.binding})
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("ValidateBindings() error = %v, want error containing %q", err, test.want)
 			}

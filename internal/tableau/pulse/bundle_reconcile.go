@@ -61,12 +61,9 @@ func (c *Client) ReconcileBundleMetric(ctx context.Context, expected ExpectedMet
 				result.Status = "ownership_mismatch"
 				return result, nil
 			}
-			if raw, exists := metric.Specification["datasource"]; exists {
-				datasource, ok := raw.(map[string]any)
-				if !ok || datasource["id"] != expected.DatasourceLUID {
-					result.Status = "ownership_mismatch"
-					return result, nil
-				}
+			if !value.PulseMetricDatasourceMatches(metric.Specification, expected.DatasourceLUID) {
+				result.Status = "ownership_mismatch"
+				return result, nil
 			}
 			result.OwnershipVerified = true
 			if !sameMetricSpecification(metric.Specification, expected.Specification) {

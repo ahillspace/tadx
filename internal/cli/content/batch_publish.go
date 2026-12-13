@@ -44,13 +44,13 @@ func recordPublication(ctx context.Context, kind string, destination batchinput.
 	return batchinput.RecordPublication(ctx, destination)
 }
 
-func prepareWorkbookPublications(command *cobra.Command, deps Dependencies, input workbookops.PublishInput, artifacts []string) (map[string]workbookops.PublishInput, error) {
+func prepareWorkbookPublications(command *cobra.Command, deps Dependencies, input workbookops.PublishInput, artifacts []string) (map[string]workbookops.PublishOutput, error) {
 	local := !batchinput.Active(command.Context())
 	ctx, active, err := publicationPreparation(command, deps.BatchTargets, input.Environment, "workbook.publish", len(artifacts))
 	if err != nil || !active {
 		return nil, err
 	}
-	prepared := make(map[string]workbookops.PublishInput, len(artifacts))
+	prepared := make(map[string]workbookops.PublishOutput, len(artifacts))
 	seen := make(map[batchinput.Target]bool)
 	for _, source := range artifacts {
 		item := input
@@ -68,7 +68,7 @@ func prepareWorkbookPublications(command *cobra.Command, deps Dependencies, inpu
 		if err := recordPublication(ctx, "workbook", destination, seen); err != nil {
 			return nil, err
 		}
-		prepared[source] = out.Plan.PrepareInput(item)
+		prepared[source] = out
 	}
 	if local {
 		return prepared, batchinput.CheckPublicationPreparation(ctx)
@@ -76,13 +76,13 @@ func prepareWorkbookPublications(command *cobra.Command, deps Dependencies, inpu
 	return prepared, nil
 }
 
-func prepareDatasourcePublications(command *cobra.Command, deps datasourceLifecycleDependencies, input datasourceops.PublishInput, artifacts []string) (map[string]datasourceops.PublishInput, error) {
+func prepareDatasourcePublications(command *cobra.Command, deps datasourceLifecycleDependencies, input datasourceops.PublishInput, artifacts []string) (map[string]datasourceops.PublishOutput, error) {
 	local := !batchinput.Active(command.Context())
 	ctx, active, err := publicationPreparation(command, deps.batchTargets, input.Environment, "datasource.publish", len(artifacts))
 	if err != nil || !active {
 		return nil, err
 	}
-	prepared := make(map[string]datasourceops.PublishInput, len(artifacts))
+	prepared := make(map[string]datasourceops.PublishOutput, len(artifacts))
 	seen := make(map[batchinput.Target]bool)
 	for _, source := range artifacts {
 		item := input
@@ -100,7 +100,7 @@ func prepareDatasourcePublications(command *cobra.Command, deps datasourceLifecy
 		if err := recordPublication(ctx, "datasource", destination, seen); err != nil {
 			return nil, err
 		}
-		prepared[source] = out.Plan.PrepareInput(item)
+		prepared[source] = out
 	}
 	if local {
 		return prepared, batchinput.CheckPublicationPreparation(ctx)
@@ -108,13 +108,13 @@ func prepareDatasourcePublications(command *cobra.Command, deps datasourceLifecy
 	return prepared, nil
 }
 
-func prepareFlowPublications(command *cobra.Command, deps Dependencies, input flowops.PublishInput, artifacts []string) (map[string]flowops.PublishInput, error) {
+func prepareFlowPublications(command *cobra.Command, deps Dependencies, input flowops.PublishInput, artifacts []string) (map[string]flowops.PublishOutput, error) {
 	local := !batchinput.Active(command.Context())
 	ctx, active, err := publicationPreparation(command, deps.BatchTargets, input.Environment, "flow.publish", len(artifacts))
 	if err != nil || !active {
 		return nil, err
 	}
-	prepared := make(map[string]flowops.PublishInput, len(artifacts))
+	prepared := make(map[string]flowops.PublishOutput, len(artifacts))
 	seen := make(map[batchinput.Target]bool)
 	for _, source := range artifacts {
 		item := input
@@ -132,7 +132,7 @@ func prepareFlowPublications(command *cobra.Command, deps Dependencies, input fl
 		if err := recordPublication(ctx, "flow", destination, seen); err != nil {
 			return nil, err
 		}
-		prepared[source] = out.Plan.PrepareInput(item)
+		prepared[source] = out
 	}
 	if local {
 		return prepared, batchinput.CheckPublicationPreparation(ctx)

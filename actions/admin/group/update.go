@@ -165,9 +165,13 @@ func (o UpdateOutput) FullOutput() any {
 type UpdateWriter interface {
 	UpdateGroup(context.Context, string, UpdateRequest) (Record, error)
 }
+type MembershipReceipt struct {
+	Status, RequestID string
+}
+
 type MembershipWriter interface {
-	AddGroupUser(context.Context, string, string) (string, error)
-	RemoveGroupUser(context.Context, string, string) (string, error)
+	AddGroupUser(context.Context, string, string) (MembershipReceipt, error)
+	RemoveGroupUser(context.Context, string, string) (MembershipReceipt, error)
 }
 
 func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, members MembershipWriter, in UpdateInput, preview bool) (UpdateOutput, error) {
@@ -205,13 +209,11 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, member
 	if noOp {
 		return out, nil
 	}
+	var completed []string
 	if len(changes) > 0 {
 		updated, err := updater.UpdateGroup(ctx, group.LUID, request)
 		if updated.RequestID != "" {
 			result.TableauRequestIDs = append(result.TableauRequestIDs, updated.RequestID)
-		}
-		if updated.LUID != "" {
-			result.Group = &ConfirmedGroup{LUID: updated.LUID, Name: updated.Name, Domain: updated.Domain, MinimumSiteRole: updated.MinimumSiteRole, ExternalUserEnabled: updated.ExternalUserEnabled}
 		}
 		if err != nil {
 			failure := errs.MutationFailure(errs.Error{ID: "admin.group.update.failed", Kind: errs.KindOperation, Operation: "admin.group.update", Resource: group.LUID, Environment: in.Environment, Site: in.Site, Summary: "Group metadata update failed.", Cause: err, CorrectiveAction: "Inspect the exact group and Tableau request before attempting another update: " + commandhint.Environment(in.Environment, "admin", "group", "inspect", "--id", group.LUID), TableauRequestID: updated.RequestID}, updated.MutationStatus)
@@ -222,42 +224,40 @@ func Update(ctx context.Context, resolver Resolver, updater UpdateWriter, member
 			}
 			return out, failure
 		}
+		if updated.LUID != "" {
+			result.Group = &ConfirmedGroup{LUID: updated.LUID, Name: updated.Name, Domain: updated.Domain, MinimumSiteRole: updated.MinimumSiteRole, ExternalUserEnabled: updated.ExternalUserEnabled}
+		}
 		result.MismatchedSettings, result.UnverifiedSettings = verifyGroupResponse(group.LUID, request, updated)
 		if len(result.MismatchedSettings)+len(result.UnverifiedSettings) > 0 {
 			result.Status = "partial"
 			out.Help = []string{commandhint.Environment(in.Environment, "admin", "group", "inspect", "--id", group.LUID, "--members")}
 			return out, &errs.Error{ID: "admin.group.update.verification", Kind: errs.KindOperation, Operation: "admin.group.update", Resource: group.LUID, Environment: in.Environment, Site: in.Site, Summary: "The group response did not confirm the requested metadata changes.", Retryable: errs.Bool(false), CorrectiveAction: "Inspect the observed group before reviewing another update: " + out.Help[0], TableauRequestID: updated.RequestID, Failed: "group.metadata.update", Phase: errs.PhaseVerification, Outcome: errs.OutcomeUnknown}
 		}
-	}
-	completed := make([]string, 0, 1+result.Added+result.Removed)
-	if len(changes) > 0 {
 		completed = append(completed, "group.metadata.update")
 	}
 	if membership != nil {
 		for _, luid := range membership.Add {
-			id, err := members.AddGroupUser(ctx, group.LUID, luid)
+			receipt, err := members.AddGroupUser(ctx, group.LUID, luid)
 			if err != nil {
-				result.Status = "partial"
-				return out, partialError(in, group.LUID, completed, "member.add:"+luid, err)
+				return out, membershipFailure(in, result, completed, "member.add:"+luid, receipt, err)
 			}
 			result.Added++
 			result.AddedUserLUIDs = append(result.AddedUserLUIDs, luid)
 			completed = append(completed, "member.add:"+luid)
-			if id != "" {
-				result.TableauRequestIDs = append(result.TableauRequestIDs, id)
+			if receipt.RequestID != "" {
+				result.TableauRequestIDs = append(result.TableauRequestIDs, receipt.RequestID)
 			}
 		}
 		for _, luid := range membership.Remove {
-			id, err := members.RemoveGroupUser(ctx, group.LUID, luid)
+			receipt, err := members.RemoveGroupUser(ctx, group.LUID, luid)
 			if err != nil {
-				result.Status = "partial"
-				return out, partialError(in, group.LUID, completed, "member.remove:"+luid, err)
+				return out, membershipFailure(in, result, completed, "member.remove:"+luid, receipt, err)
 			}
 			result.Removed++
 			result.RemovedUserLUIDs = append(result.RemovedUserLUIDs, luid)
 			completed = append(completed, "member.remove:"+luid)
-			if id != "" {
-				result.TableauRequestIDs = append(result.TableauRequestIDs, id)
+			if receipt.RequestID != "" {
+				result.TableauRequestIDs = append(result.TableauRequestIDs, receipt.RequestID)
 			}
 		}
 	}
@@ -295,9 +295,35 @@ func verifyGroupResponse(luid string, submitted UpdateRequest, observed Record) 
 func updateUsage(field, message string) error {
 	return &errs.Error{ID: "admin.group.update.usage", Kind: errs.KindUsage, Operation: "admin.group.update", Summary: message, Retryable: errs.Bool(false), CorrectiveAction: "Correct the group update input and review a new preview.", Validation: []errs.ValidationDetail{{Field: field, Code: "invalid", Message: message}}}
 }
-func partialError(input UpdateInput, groupLUID string, completed []string, failed string, cause error) error {
-	return &errs.Error{ID: "admin.group.update.partial", Kind: errs.KindOperation, Operation: "admin.group.update", Resource: groupLUID, Environment: input.Environment, Site: input.Site, Summary: "Group update stopped after a partial remote mutation.", Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Re-read the exact group membership before reviewing a new update plan: " + commandhint.Environment(input.Environment, "admin", "group", "inspect", "--id", groupLUID, "--members"), Completed: append([]string(nil), completed...), Failed: failed, TableauRequestID: errs.TableauRequestID(cause)}
+func membershipFailure(input UpdateInput, result *UpdateResult, completed []string, failed string, receipt MembershipReceipt, cause error) error {
+	failure := errs.MutationFailure(errs.Error{
+		ID: "admin.group.update.failed", Kind: errs.KindOperation, Operation: "admin.group.update", Resource: result.GroupLUID, Environment: input.Environment, Site: input.Site,
+		Summary: "Group membership update failed.", Cause: cause, TableauRequestID: receipt.RequestID, Completed: completed, Failed: failed,
+		CorrectiveAction: "Re-read the exact group membership before reviewing a new update plan: " + commandhint.Environment(input.Environment, "admin", "group", "inspect", "--id", result.GroupLUID, "--members"),
+	}, receipt.Status)
+	switch {
+	case len(completed) > 0:
+		result.Status = "partial"
+		failure.ID = "admin.group.update.partial"
+		switch failure.Outcome {
+		case errs.OutcomeNotApplied:
+			failure.Summary = "Tableau rejected a membership change after applying earlier changes."
+			failure.Outcome = errs.OutcomeConfirmed
+		case errs.OutcomeNotAttempted:
+			failure.Summary = "The membership change could not be submitted after earlier changes were applied."
+			failure.Outcome = errs.OutcomeConfirmed
+		default:
+			failure.Summary = "Earlier changes were applied, but the last membership change could not be verified."
+		}
+	case failure.Outcome == errs.OutcomeUnknown:
+		result.Status = "unknown"
+		failure.ID = "admin.group.update.outcome_unknown"
+	default:
+		result.Status = "failed"
+	}
+	return failure
 }
+
 func normalizeDesired(values []string, enabled bool) ([]string, error) {
 	if !enabled {
 		return nil, nil
@@ -308,7 +334,7 @@ func normalizeDesired(values []string, enabled bool) ([]string, error) {
 	seen := map[string]bool{}
 	result := append([]string(nil), values...)
 	for _, v := range result {
-		if v == "" {
+		if strings.TrimSpace(v) == "" {
 			return nil, updateUsage("members", "desired group member LUID cannot be empty")
 		}
 		if seen[v] {

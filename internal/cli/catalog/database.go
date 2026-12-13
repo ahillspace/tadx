@@ -17,7 +17,7 @@ func newDatabase(d Dependencies, selected ...string) *cobra.Command {
 }
 func newDatabaseList(d Dependencies) *cobra.Command {
 	var in catalogread.DatabaseListInput
-	c := &cobra.Command{Use: "list", Short: "List bounded upstream database identities.", Annotations: map[string]string{"tadx.capability": "catalog.database.list"}, Args: noArgs("catalog.database.list", func() error { return catalogread.ValidateDatabaseListInput(in) }), RunE: func(c *cobra.Command, _ []string) error {
+	c := &cobra.Command{Use: "list", Short: "List bounded upstream database identities.", Annotations: map[string]string{"tadx.capability": "catalog.database.list"}, Args: noArgs("catalog.database.list", func() error { return catalogread.ValidateDatabaseListInput(in) }, "name"), RunE: func(c *cobra.Command, _ []string) error {
 		if d.DatabaseLister == nil {
 			return missing("catalog.database.list")
 		}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/ahillspace/tadx/internal/app"
 	"github.com/ahillspace/tadx/internal/commandhint"
+	"github.com/ahillspace/tadx/internal/errs"
 )
 
 func TestPulseCreateRejectionDiagnosticsThroughCLI(t *testing.T) {
@@ -20,6 +21,7 @@ func TestPulseCreateRejectionDiagnosticsThroughCLI(t *testing.T) {
 	}{
 		{name: "bad request", status: 400, detail: "Bad Request", want: "--preview --full"},
 		{name: "validation detail", status: 400, detail: "Unsupported configuration diagnostic-session", want: "--preview --full"},
+		{name: "not found after field discovery", status: 404, detail: "Not Found", want: "select the exact published datasource for a new metric definition in Tableau Pulse"},
 		{name: "unspecified conflict", status: 409, detail: "Conflict", want: "equivalent definition"},
 		{name: "reported duplicate", status: 409, detail: "Metric specification already exists", want: "equivalent definition"},
 		{name: "uncertain response", status: 503, detail: "Service unavailable", want: "Reconcile"},
@@ -43,6 +45,10 @@ func TestPulseCreateRejectionDiagnosticsThroughCLI(t *testing.T) {
 					creates++
 					w.Header().Set("X-Tableau-Request-Id", "rejected-create")
 					w.WriteHeader(tt.status)
+					if tt.status == http.StatusNotFound {
+						_, _ = io.WriteString(w, `{"httpErrorCode":404,"message":"Not Found"}`)
+						return
+					}
 					_, _ = fmt.Fprintf(w, `{"error":{"code":"%d","summary":"Request rejected","detail":%q}}`, tt.status, tt.detail)
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -55,6 +61,13 @@ func TestPulseCreateRejectionDiagnosticsThroughCLI(t *testing.T) {
 			options := diagnosticOptions(t, server)
 			code := app.Run(context.Background(), args, &out, options)
 			failure := decodeDiagnosticFailure(t, out.String())
+			wantOutcome := errs.OutcomeNotApplied
+			if tt.status == 503 {
+				wantOutcome = errs.OutcomeUnknown
+			}
+			if failure.Phase != errs.PhaseSubmission || failure.Outcome != wantOutcome {
+				t.Errorf("phase=%s outcome=%s, want submission/%s", failure.Phase, failure.Outcome, wantOutcome)
+			}
 			wantRecovery := commandhint.Command("--config", options.ConfigPath, "pulse", "definition", "list", "--datasource-id", "ds-1", "--full", "--environment", "test")
 			if !strings.Contains(failure.CorrectiveAction, wantRecovery) {
 				t.Errorf("mistargeted recovery: %s; want %s", failure.CorrectiveAction, wantRecovery)

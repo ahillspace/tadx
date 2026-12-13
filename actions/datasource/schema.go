@@ -66,7 +66,6 @@ func Schema(ctx context.Context, reader SchemaReader, now func() time.Time, inpu
 		return SchemaOutput{}, schemaSchemaError("datasource.schema.cursor", errs.KindUsage, input, "Datasource schema cursor exceeds the current result set.", nil, "Restart without --cursor.")
 	}
 	end := min(offset+limit, len(fields))
-	fields = schemaProjectMetadata(fields, input)
 	next := ""
 	if end < len(fields) {
 		next = schemaEncodeCursor(end, fingerprint)
@@ -87,7 +86,7 @@ func Schema(ctx context.Context, reader SchemaReader, now func() time.Time, inpu
 		Status: "listed", Environment: input.Environment, Site: input.Site,
 		DatasourceLUID: value.DatasourceLUID, DatasourceName: value.DatasourceName,
 		Tables: append([]Table(nil), value.Tables...), Page: SchemaPage{Returned: end - offset, Total: len(fields), Limit: limit, NextCursor: next, MoreAvailable: next != ""},
-		Fields: append([]Field(nil), fields[offset:end]...), Warnings: append([]string(nil), value.Warnings...),
+		Fields: schemaProjectMetadata(fields[offset:end], input), Warnings: append([]string(nil), value.Warnings...),
 		Source: &source, RequestID: value.RequestID,
 	}, nil
 }

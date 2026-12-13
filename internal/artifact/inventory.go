@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	// StateClean means the canonical payload matches its pulled baseline.
+	// StateClean means all tracked payloads match their pulled baselines.
 	StateClean = "clean"
-	// StateDirty means the canonical payload differs from its pulled baseline.
+	// StateDirty means at least one tracked payload differs from its pulled baseline.
 	StateDirty = "dirty"
-	// StateMissing means the managed canonical payload is missing.
+	// StateMissing means a tracked payload is absent and no edits were detected.
 	StateMissing = "missing"
 	// StateInvalid means metadata or containment validation failed.
 	StateInvalid = "invalid"
@@ -60,6 +60,7 @@ type Item struct {
 	BaselineFingerprint string
 	CurrentFingerprint  string
 	TreeFingerprint     string
+	HasUnmanagedEntries bool
 	managedPaths        []string
 	bundleBaseline      string
 	Warnings            []string
@@ -140,19 +141,26 @@ func inventoryWithScanLimit(ctx context.Context, workspace string, options Inven
 	if err != nil {
 		return InventoryPage{}, err
 	}
-	items, complete, err := scanManagedArtifactMetadata(ctx, root, "", scanLimit)
+	items, err := scanManagedArtifactMetadata(ctx, root, "", scanLimit)
 	if err != nil {
 		return InventoryPage{}, err
 	}
-	if !complete {
-		return InventoryPage{}, errors.New("artifact inventory exceeds its bounded scan limit")
-	}
+	var buffer []byte
 	for index, item := range items {
+		if err := ctx.Err(); err != nil {
+			return InventoryPage{}, err
+		}
 		if item.State == StateInvalid {
 			continue
 		}
-		inspected, inspectErr := inspectArtifactState(ctx, root, item, false)
+		if buffer == nil {
+			buffer = make([]byte, fingerprintBufferSize)
+		}
+		inspected, inspectErr := inspectInventoryItem(ctx, root, item, buffer)
 		if inspectErr != nil {
+			if err := ctx.Err(); err != nil {
+				return InventoryPage{}, err
+			}
 			item.State = StateInvalid
 			reason, warning := invalidArtifactDiagnostic(inspectErr)
 			item.Reason = reason
@@ -165,10 +173,7 @@ func inventoryWithScanLimit(ctx context.Context, workspace string, options Inven
 	slices.SortFunc(items, func(left, right Item) int {
 		return cmp.Or(cmp.Compare(left.Kind, right.Kind), cmp.Compare(left.Path, right.Path), cmp.Compare(left.LUID, right.LUID))
 	})
-	page := InventoryPage{Limit: options.Limit, ScanComplete: complete}
-	if complete {
-		page.Total = len(items)
-	}
+	page := InventoryPage{Limit: options.Limit, ScanComplete: true, Total: len(items)}
 	// State counts describe the whole workspace population so they stay
 	// consistent with Total, rather than only the current page. Warnings below
 	// stay page-local because they annotate the artifacts actually returned.
@@ -185,6 +190,9 @@ func inventoryWithScanLimit(ctx context.Context, workspace string, options Inven
 			page.Invalid++
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return InventoryPage{}, err
+	}
 	if offset >= len(items) {
 		return page, nil
 	}
@@ -196,7 +204,7 @@ func inventoryWithScanLimit(ctx context.Context, workspace string, options Inven
 			page.Warnings = append(page.Warnings, item.Path+": "+warning)
 		}
 	}
-	if end < len(items) || !complete {
+	if end < len(items) {
 		page.NextCursor = strconv.Itoa(end)
 	}
 	return page, nil
@@ -210,11 +218,15 @@ func Resolve(ctx context.Context, workspace string, selector Selector) (_ Item, 
 	if err != nil {
 		return Item{}, err
 	}
+	return resolveArtifactSnapshot(ctx, root, selector, 0)
+}
+
+func resolveArtifactSnapshot(ctx context.Context, root string, selector Selector, maxEntries int) (Item, error) {
 	item, err := selectArtifactMetadata(ctx, root, selector)
 	if err != nil {
 		return Item{}, err
 	}
-	return inspectArtifactState(ctx, root, item, true)
+	return inspectArtifactSnapshot(ctx, root, item, maxEntries)
 }
 
 // Select resolves exact metadata and validates containment without reading
@@ -230,7 +242,7 @@ func Select(ctx context.Context, workspace string, selector Selector) (_ Item, e
 	if err != nil {
 		return Item{}, err
 	}
-	if err := walkArtifactTree(ctx, filepath.Join(root, filepath.FromSlash(item.Path)), nil); err != nil {
+	if err := walkArtifactTree(ctx, filepath.Join(root, filepath.FromSlash(item.Path)), 0, nil); err != nil {
 		return Item{}, err
 	}
 	if _, err := canonicalPayloadInfo(filepath.Join(root, filepath.FromSlash(item.CanonicalPath))); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -253,14 +265,11 @@ func selectArtifactMetadata(ctx context.Context, root string, selector Selector)
 	if selector.Kind == "" || (selector.LUID == "" && selector.Name == "") {
 		return Item{}, errors.New("artifact selector requires kind and LUID, or an exact managed relative path")
 	}
-	items, complete, err := scanManagedArtifactMetadata(ctx, root, selector.Kind, maxInventoryScan)
+	items, err := scanManagedArtifactMetadata(ctx, root, selector.Kind, maxInventoryScan)
 	if err != nil {
 		return Item{}, err
 	}
 	matches := make([]Item, 0, 1)
-	if !complete {
-		return Item{}, errors.New("artifact selection exceeds the bounded inventory scan; use an exact managed path")
-	}
 	for _, item := range items {
 		if item.State == StateInvalid || item.Kind != selector.Kind || (selector.LUID != "" && item.LUID != selector.LUID) || (selector.Name != "" && item.Name != selector.Name) {
 			continue
@@ -297,39 +306,31 @@ func requireArtifactIdentity(current Item, expected *Item) (Item, error) {
 	return current, nil
 }
 
-func scanManagedArtifactMetadata(ctx context.Context, workspace, onlyKind string, scanLimit int) ([]Item, bool, error) {
+func scanManagedArtifactMetadata(ctx context.Context, workspace, onlyKind string, scanLimit int) ([]Item, error) {
 	var items []Item
-	for _, kind := range directManagedArtifactKinds {
-		if onlyKind != "" && onlyKind != kind {
-			continue
+	limitError := func() error {
+		if onlyKind != "" {
+			return errors.New("artifact selection exceeds the bounded inventory scan; use an exact managed path")
 		}
-		kindRoot := filepath.Join(workspace, "artifacts", kind)
-		if err := validateArtifactDirectory(workspace, kind, kindRoot); err != nil {
-			return nil, false, err
-		}
-		entries, err := os.ReadDir(kindRoot)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, false, err
-		}
+		return errors.New("artifact inventory exceeds its bounded scan limit")
+	}
+	scanEntries := func(kind, relativeRoot string, entries []os.DirEntry) error {
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
-				return nil, false, err
+				return err
 			}
 			if hiddenArtifactEntry(entry.Name()) {
 				continue
 			}
 			if len(items) >= scanLimit {
-				return items, false, nil
+				return limitError()
 			}
-			relative := filepath.ToSlash(filepath.Join("artifacts", kind, entry.Name()))
+			relative := filepath.ToSlash(filepath.Join(relativeRoot, entry.Name()))
 			if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
 				items = append(items, Item{Kind: kind, Path: relative, State: StateInvalid, Reason: "entry_invalid", Warnings: []string{"Managed artifact entry is not a regular directory."}})
 				continue
 			}
-			item, itemErr := readArtifactMetadata(ctx, workspace, kind, filepath.Join(kindRoot, entry.Name()))
+			item, itemErr := readArtifactMetadata(ctx, workspace, kind, filepath.Join(workspace, relativeRoot, entry.Name()))
 			if itemErr != nil {
 				reason, warning := invalidArtifactDiagnostic(itemErr)
 				items = append(items, Item{Kind: kind, Path: relative, State: StateInvalid, Reason: reason, Warnings: []string{warning}})
@@ -337,33 +338,53 @@ func scanManagedArtifactMetadata(ctx context.Context, workspace, onlyKind string
 			}
 			items = append(items, item)
 		}
+		return nil
+	}
+	for _, kind := range directManagedArtifactKinds {
+		if onlyKind != "" && onlyKind != kind {
+			continue
+		}
+		kindRoot := filepath.Join(workspace, "artifacts", kind)
+		if err := validateArtifactDirectory(workspace, kind, kindRoot); err != nil {
+			return nil, err
+		}
+		entries, err := os.ReadDir(kindRoot)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := scanEntries(kind, filepath.Join("artifacts", kind), entries); err != nil {
+			return nil, err
+		}
 	}
 	if onlyKind != "" && onlyKind != "lineage" {
-		return items, true, nil
+		return items, nil
 	}
 	// Standalone lineage artifacts live one level deeper, under
 	// artifacts/lineage/<resourceKind>/<component>, so they are walked here.
 	lineageRoot := filepath.Join(workspace, "artifacts", "lineage")
 	if err := validateArtifactDirectory(workspace, "lineage", lineageRoot); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	resourceKinds, err := os.ReadDir(lineageRoot)
 	if errors.Is(err, os.ErrNotExist) {
-		return items, true, nil
+		return items, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	for _, resourceKind := range resourceKinds {
 		if err := ctx.Err(); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if hiddenArtifactEntry(resourceKind.Name()) {
 			continue
 		}
 		if resourceKind.Type()&os.ModeSymlink != 0 || !resourceKind.IsDir() || !isLineageResourceKind(resourceKind.Name()) {
 			if len(items) >= scanLimit {
-				return items, false, nil
+				return nil, limitError()
 			}
 			warning := "Managed artifact entry is not a regular directory."
 			if resourceKind.Type()&os.ModeSymlink == 0 && resourceKind.IsDir() {
@@ -375,37 +396,17 @@ func scanManagedArtifactMetadata(ctx context.Context, workspace, onlyKind string
 		}
 		kindRoot := filepath.Join(lineageRoot, resourceKind.Name())
 		if err := validateArtifactDirectory(workspace, "lineage", kindRoot); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		entries, err := os.ReadDir(kindRoot)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		for _, entry := range entries {
-			if err := ctx.Err(); err != nil {
-				return nil, false, err
-			}
-			if hiddenArtifactEntry(entry.Name()) {
-				continue
-			}
-			if len(items) >= scanLimit {
-				return items, false, nil
-			}
-			relative := filepath.ToSlash(filepath.Join("artifacts", "lineage", resourceKind.Name(), entry.Name()))
-			if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
-				items = append(items, Item{Kind: "lineage", Path: relative, State: StateInvalid, Reason: "entry_invalid", Warnings: []string{"Managed artifact entry is not a regular directory."}})
-				continue
-			}
-			item, itemErr := readArtifactMetadata(ctx, workspace, "lineage", filepath.Join(kindRoot, entry.Name()))
-			if itemErr != nil {
-				reason, warning := invalidArtifactDiagnostic(itemErr)
-				items = append(items, Item{Kind: "lineage", Path: relative, State: StateInvalid, Reason: reason, Warnings: []string{warning}})
-				continue
-			}
-			items = append(items, item)
+		if err := scanEntries("lineage", filepath.Join("artifacts", "lineage", resourceKind.Name()), entries); err != nil {
+			return nil, err
 		}
 	}
-	return items, true, nil
+	return items, nil
 }
 
 func resolveRelativePath(ctx context.Context, workspace string, selector Selector) (Item, error) {
@@ -445,7 +446,7 @@ func inspectArtifact(ctx context.Context, workspace, kind, directory string) (It
 	if err != nil {
 		return Item{}, err
 	}
-	return inspectArtifactState(ctx, workspace, item, true)
+	return inspectArtifactSnapshot(ctx, workspace, item, 0)
 }
 
 func readArtifactMetadata(ctx context.Context, workspace, kind, directory string) (Item, error) {
@@ -527,10 +528,8 @@ func readArtifactMetadata(ctx context.Context, workspace, kind, directory string
 		item.ServerOrigin, item.SiteLUID = metadata.SourceServerOrigin, metadata.SourceSiteLUID
 		item.SourceEnvironment, item.SourceSite = metadata.SourceEnvironment, metadata.SourceSite
 		item.BaselineFingerprint = metadata.LocalBaselineFingerprint
-		if metadata.BundleFingerprint != "" {
-			sidecar = "bundle.json"
-			item.bundleBaseline = metadata.BundleFingerprint
-		}
+		sidecar = metadata.bundleSidecar()
+		item.bundleBaseline = metadata.BundleFingerprint
 		canonical, err = inventoryCanonicalPath(directory, metadata.CanonicalPayload, ".json")
 		if err != nil {
 			return Item{}, err
@@ -561,54 +560,66 @@ func readArtifactMetadata(ctx context.Context, workspace, kind, directory string
 		return Item{}, errors.New("canonical artifact path escapes the workspace")
 	}
 	item.CanonicalPath = filepath.ToSlash(canonicalRelative)
-	item.managedPaths = []string{item.Path + "/metadata.json", item.Path + "/view.md", item.CanonicalPath}
-	if sidecar != "" {
-		item.managedPaths = append(item.managedPaths, item.Path+"/"+sidecar)
+	for _, name := range managedArtifactFiles(item.CanonicalPath, sidecar) {
+		item.managedPaths = append(item.managedPaths, item.Path+"/"+name)
 	}
 	return item, nil
 }
 
-func inspectArtifactState(ctx context.Context, workspace string, item Item, snapshot bool) (Item, error) {
+func inspectArtifactSnapshot(ctx context.Context, workspace string, item Item, maxEntries int) (Item, error) {
 	directory := filepath.Join(workspace, filepath.FromSlash(item.Path))
 	canonical := filepath.Join(workspace, filepath.FromSlash(item.CanonicalPath))
+	// Deletion removes the entire snapshot, including any local files outside
+	// the tracked payloads. Record them in the same walk as the tree digest.
+	tree, current, err := artifactSnapshotFingerprints(ctx, directory, canonical, maxEntries, func(name string, isDir bool) {
+		if isDir || !slices.Contains(item.managedPaths, item.Path+"/"+name) {
+			item.HasUnmanagedEntries = true
+		}
+	})
+	item.TreeFingerprint = tree
+	return classifyArtifactState(item, directory, current, err)
+}
+
+func inspectInventoryItem(ctx context.Context, workspace string, item Item, buffer []byte) (Item, error) {
+	// Status needs canonical dirtiness and structural containment, not a
+	// content snapshot of every extra file in every artifact directory.
+	directory := filepath.Join(workspace, filepath.FromSlash(item.Path))
+	if err := walkArtifactTree(ctx, directory, 0, nil); err != nil {
+		return Item{}, err
+	}
+	canonical := filepath.Join(workspace, filepath.FromSlash(item.CanonicalPath))
 	var current string
-	var err error
-	if snapshot {
-		item.TreeFingerprint, current, err = artifactSnapshotFingerprints(ctx, directory, canonical)
-	} else {
-		// Status needs canonical dirtiness and structural containment, not a
-		// content snapshot of every extra file in every artifact directory.
-		if err := walkArtifactTree(ctx, directory, nil); err != nil {
-			return Item{}, err
-		}
-		_, statErr := canonicalPayloadInfo(canonical)
-		if statErr != nil {
-			err = statErr
-		} else {
-			current, err = fingerprintFile(ctx, canonical)
-		}
+	_, err := canonicalPayloadInfo(canonical)
+	if err == nil {
+		current, err = fingerprintFileWithBuffer(ctx, canonical, buffer)
 	}
-	if errors.Is(err, os.ErrNotExist) {
-		item.State = StateMissing
-		return item, nil
-	}
-	if err != nil {
+	return classifyArtifactState(item, directory, current, err)
+}
+
+func classifyArtifactState(item Item, directory, current string, err error) (Item, error) {
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
 		return Item{}, err
 	}
 	item.CurrentFingerprint = current
-	item.State = StateClean
-	if current != item.BaselineFingerprint {
-		item.State = StateDirty
-	}
+	dirty := !missing && current != item.BaselineFingerprint
 	if item.bundleBaseline != "" {
 		bundle, err := readPulseBundleFile(filepath.Join(directory, "bundle.json"))
 		if errors.Is(err, os.ErrNotExist) {
-			item.State = StateMissing
+			missing = true
 		} else if err != nil {
 			return Item{}, err
 		} else if fingerprint(bundle) != item.bundleBaseline {
-			item.State = StateDirty
+			dirty = true
 		}
+	}
+	switch {
+	case dirty:
+		item.State = StateDirty
+	case missing:
+		item.State = StateMissing
+	default:
+		item.State = StateClean
 	}
 	return item, nil
 }

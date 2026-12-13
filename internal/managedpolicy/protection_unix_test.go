@@ -101,3 +101,27 @@ func TestUnixTemporaryPolicyProtection(t *testing.T) {
 		t.Fatalf("dangling symlink accepted: %#v", p.Status())
 	}
 }
+
+func TestUnixLocatorFailureRetainsProtectionChecks(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	locator := filepath.Join(dir, "locator.json")
+	if err := os.Symlink("missing", locator); err != nil {
+		t.Fatal(err)
+	}
+
+	path, required, err := readUnixLocation(locator, filepath.Join(dir, "managed-policy.json"))
+	p := loadResolved(path, required, err, testCatalog())
+	status := p.Status()
+	if status.State != StateError || status.Path != "" || status.Reason == "" || len(status.Checks) < 2 {
+		t.Fatalf("missing locator diagnostics: %+v", status)
+	}
+	if failed := status.Checks[len(status.Checks)-1]; failed.Path != locator || failed.Kind != "open" || failed.Passed || failed.Reason == "" {
+		t.Fatalf("missing failed locator check: %+v", status.Checks)
+	}
+	if p.CheckCapability("read") != ErrBlocked || p.CheckRemoteMutation() != ErrBlocked {
+		t.Fatal("failed locator did not block operations")
+	}
+}

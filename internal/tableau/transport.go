@@ -51,7 +51,7 @@ type Request struct {
 	ContentType string
 	// MaxResponseBytes bounds the buffered body. Zero uses the shared 256 MiB limit.
 	MaxResponseBytes int64
-	// OpenResponseBody streams a successful response body instead of buffering
+	// OpenResponseBody streams a nonempty download instead of buffering
 	// it, so package downloads have no size limit. It receives the response
 	// headers before any body byte and returns the destination, or an error
 	// that ends the request without reading the body. Error bodies are buffered
@@ -81,6 +81,8 @@ type UpstreamError struct {
 }
 
 type responseReadError struct {
+	retryAfter       time.Duration
+	retryAfterSet    bool
 	operation        string
 	requestID        string
 	statusCode       int
@@ -135,6 +137,8 @@ func (e *responseReadError) Error() string {
 	return fmt.Sprintf("read Tableau %s response: %v", e.operation, e.cause)
 }
 
+func (*responseReadError) IncompleteResponse() {}
+
 func (e *responseReadError) Unwrap() error     { return e.cause }
 func (e *responseReadError) RequestID() string { return e.requestID }
 func (e *responseReadError) HTTPStatus() int   { return e.statusCode }
@@ -146,6 +150,10 @@ func (e *responseReadError) TableauSummary() string {
 }
 func (e *responseReadError) TableauDetail() string {
 	return ""
+}
+
+func (e *responseReadError) RetryAfter() (time.Duration, bool) {
+	return e.retryAfter, e.retryAfterSet
 }
 
 func (e *responseReadError) Retryable() bool { return e.retryable }
@@ -462,41 +470,58 @@ func (t *Transport) send(ctx context.Context, session auth.Session, input Reques
 		StatusCode: response.StatusCode, Header: response.Header.Clone(), TableauRequestID: requestID,
 		redact: func(value string) string { return sanitizeDiagnostic(value, redactionSecrets) },
 	}
+	success := response.StatusCode >= 200 && response.StatusCode < 300
+	var retryAfter time.Duration
+	var retryAfterSet bool
 	readFailure := func(err error) error {
 		if stall := watchdog.expired(); stall != nil {
 			err = stall
 		}
 		retryable, correctiveAction := responseReadAdvice(ctx, input.Method, input.Operation, response.StatusCode)
-		return &responseReadError{operation: input.Operation, requestID: requestID, statusCode: response.StatusCode, cause: redact(err, effectiveSecrets), retryable: retryable, correctiveAction: correctiveAction}
+		return &responseReadError{
+			operation: input.Operation, requestID: requestID, statusCode: response.StatusCode,
+			retryAfter: retryAfter, retryAfterSet: retryAfterSet,
+			cause: redact(err, effectiveSecrets), retryable: retryable, correctiveAction: correctiveAction,
+		}
 	}
-	success := response.StatusCode >= 200 && response.StatusCode < 300
 	if success && input.OpenResponseBody != nil {
 		writer, err := input.OpenResponseBody(result)
 		if err != nil {
 			return Response{}, request.Header, err
 		}
 		destination := &destinationWriter{Writer: writer}
-		if _, err := io.Copy(destination, progressBody{ReadCloser: response.Body, watchdog: watchdog}); err != nil {
+		written, err := io.Copy(destination, progressBody{ReadCloser: response.Body, watchdog: watchdog})
+		if err != nil {
 			if destination.err != nil {
 				return Response{}, request.Header, fmt.Errorf("write Tableau %s response: %w", input.Operation, destination.err)
 			}
 			return Response{}, request.Header, readFailure(err)
 		}
+		if written == 0 {
+			return Response{}, request.Header, NewProtocolError(input.Operation, result, errors.New("empty download"), true)
+		}
 		return result, request.Header, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(progressBody{ReadCloser: response.Body, watchdog: watchdog}, maxResponseBytes+1))
+	if !success {
+		retryAfter, retryAfterSet = parseRetryAfter(response.Header)
+	}
 	if err != nil {
 		return Response{}, request.Header, readFailure(err)
 	}
 	if int64(len(body)) > maxResponseBytes {
-		return Response{}, request.Header, &responseReadError{operation: input.Operation, requestID: requestID, statusCode: response.StatusCode, cause: fmt.Errorf("body exceeded %d-byte limit", maxResponseBytes), correctiveAction: "Narrow the request with filters or paging; content downloads stream to disk without this limit."}
+		return Response{}, request.Header, &responseReadError{
+			operation: input.Operation, requestID: requestID, statusCode: response.StatusCode,
+			retryAfter: retryAfter, retryAfterSet: retryAfterSet,
+			cause:            fmt.Errorf("body exceeded %d-byte limit", maxResponseBytes),
+			correctiveAction: "Narrow the request with filters or paging; content downloads stream to disk without this limit.",
+		}
 	}
 	if success {
 		result.Body = body
 		return result, request.Header, nil
 	}
 	code, summary, detail := parseError(body, effectiveSecrets)
-	retryAfter, retryAfterSet := parseRetryAfter(response.Header)
 	return Response{}, request.Header, &UpstreamError{
 		Operation: input.Operation, StatusCode: response.StatusCode, Code: code,
 		Summary: summary, Detail: detail, TableauRequestID: requestID,
@@ -802,11 +827,25 @@ func sanitizeDiagnostic(value string, secrets []string) string {
 	return strings.TrimSpace(value[:limit]) + suffix
 }
 
+// Keep cancellation recognizable without retaining the original, potentially sensitive error.
+type redactedContextError struct {
+	error
+	cause error
+}
+
+func (e redactedContextError) Is(target error) bool { return target == e.cause }
+
 func redact(err error, secrets []string) error {
 	if err == nil {
 		return nil
 	}
-	return errors.New(sanitizeDiagnostic(err.Error(), secrets))
+	safe := errors.New(sanitizeDiagnostic(err.Error(), secrets))
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return redactedContextError{safe, cause}
+		}
+	}
+	return safe
 }
 
 // Page is the normalized classic REST pagination envelope.

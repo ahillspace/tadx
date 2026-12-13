@@ -30,7 +30,7 @@ func contentHelpPilotTree(t *testing.T, options Options) *cobra.Command {
 		WorkbookPuller: &pullService{runtime: runtime}, WorkbookPublisher: &publishService{runtime: runtime},
 		WorkbookPullUse: registryLeafUse("workbook.pull"), WorkbookPullShort: registryShort("workbook.pull"),
 		WorkbookPublishUse: registryLeafUse("workbook.publish"), WorkbookPublishShort: registryShort("workbook.publish"),
-		BatchSelectors: capability.BatchSelectors(), BatchOptions: capability.BatchOptions(),
+		BatchOptions: capability.BatchOptions(),
 	})
 	content, _, err := root.Find([]string{"content"})
 	if err != nil || content.Name() != "content" {

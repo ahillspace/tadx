@@ -72,11 +72,11 @@ func ValidateListInput(in ListInput) error {
 	return nil
 }
 func List(ctx context.Context, reader ListReader, in ListInput) (ListOutput, error) {
-	out := ListOutput{Status: "listed", Environment: in.Environment, Site: in.Site}
 	items, err := reader.ListLabelValues(ctx)
 	if err != nil {
-		return out, listFailure(in.Environment, in.Site, err)
+		return ListOutput{}, listFailure(in.Environment, in.Site, err)
 	}
+	out := ListOutput{Status: "listed", Environment: in.Environment, Site: in.Site}
 	items = slices.Clone(items)
 	slices.SortFunc(items, func(a, b value.LabelValue) int { return strings.Compare(a.Name, b.Name) })
 	limit := in.Limit

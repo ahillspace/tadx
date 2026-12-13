@@ -105,7 +105,7 @@ func TestWorkbookPullDependencyArtifactPassesDatasourcePublishPreflight(t *testi
 
 	dependency := datasourcePublishPreviewDependency{}
 	preview, err := datasourceops.NewPublish(
-		datasourceArtifactReader{manager: manager, displayPath: pulled.Artifact.Dependencies[0].Path},
+		datasourceArtifactReader{manager: manager, source: publicationSource{Path: pulled.Artifact.Dependencies[0].Path}},
 		dependency,
 		dependency,
 	).Execute(context.Background(), datasourceops.PublishInput{

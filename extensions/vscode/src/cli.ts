@@ -105,24 +105,30 @@ export class TadxClient {
   private compatibility?: Promise<CLICompatibility>;
   private report?: CLICompatibility;
   private running = 0;
-  private maintenance = false;
+  private maintenance?: 'active' | 'retained';
   constructor(readonly executable: string, private readonly options: ClientOptions = {}) {
-    requiredInput(executable, 'TADX executable');
     this.runner = options.runner ?? runCommand;
   }
 
   get compatibilityReport(): CLICompatibility | undefined { return this.report; }
 
+  assertMaintenanceClear(): void {
+    if (this.maintenance === 'retained') {
+      throw new TadxError('TADX setup remains locked. Stop the installer and its children before reloading the window.', 'busy');
+    }
+    if (this.maintenance) throw new TadxError('TADX CLI setup is in progress. Wait for TADX commands and setup to finish before retrying.', 'busy');
+  }
+
   /** Excludes this client's subprocesses while an explicit installer changes its executable. */
   async withMaintenance<T>(task: () => Promise<T>): Promise<T> {
-    if (this.maintenance || this.running > 0) throw new TadxError('Wait for TADX commands in this window to finish before changing the CLI installation.', 'busy');
-    this.maintenance = true;
-    let retainExclusion = false;
+    this.assertMaintenanceClear();
+    if (this.running > 0) throw new TadxError('Wait for TADX commands in this window to finish before changing the CLI installation.', 'busy');
+    this.maintenance = 'active';
     try { return await task(); }
     catch (error) {
-      retainExclusion = error instanceof MaintenanceError && error.retainExclusion;
+      if (error instanceof MaintenanceError && error.retainExclusion) this.maintenance = 'retained';
       throw error;
-    } finally { if (!retainExclusion) this.maintenance = false; }
+    } finally { if (this.maintenance === 'active') this.maintenance = undefined; }
   }
 
   /** Starts a new compatibility generation, including recovery after replacing the executable. */
@@ -147,7 +153,8 @@ export class TadxClient {
   }
 
   private async execute(args: readonly string[], signal?: AbortSignal): Promise<OperationResult> {
-    if (this.maintenance) throw new TadxError('TADX CLI setup is in progress. Retry this command after setup finishes.', 'busy');
+    this.assertMaintenanceClear();
+    requiredInput(this.executable, 'TADX executable', 'start');
     this.running++;
     let result: CommandResult;
     try { result = await this.runner(this.executable, [...args, '--full', '--json'], { ...this.options, signal }); }
@@ -158,7 +165,7 @@ export class TadxClient {
     if (!isObject(document)) throw new TadxError('TADX returned an unexpected JSON document.', 'contract', undefined, result.exitCode, result.stderr);
     const inspectedFailure = args[0] === 'job' && args[1] === 'inspect' && args[2] === '--operation-id'
       && document.operation_id === args[3] && typeof document.operation === 'string' && document.operation.length > 0
-      && typeof document.status === 'string' && ['failed', 'partial', 'unknown'].includes(document.status)
+      && typeof document.status === 'string' && ['failed', 'partial', 'partial_failure', 'unknown'].includes(document.status)
       && isObject(document.error);
     if (result.exitCode !== 0 || 'error' in document && !inspectedFailure) {
       const summary = isObject(document.error) && typeof document.error.summary === 'string'
@@ -214,6 +221,7 @@ export class TadxClient {
     const warnings: string[] = [];
     const projects: Project[] = [];
     const artifacts: RemoteArtifact[] = [];
+    let projectError: string | undefined;
     let complete = cache.status !== 'uninitialized';
     let site: string | undefined;
     for (const [index, result] of results.entries()) {
@@ -221,7 +229,11 @@ export class TadxClient {
       if (result.status === 'rejected') {
         if (signal?.aborted) throw result.reason;
         complete = false;
-        warnings.push(`${kind}: ${result.reason instanceof Error ? result.reason.message : 'Inventory could not be read.'}`);
+        const warning = `${kind}: ${result.reason instanceof Error ? result.reason.message : 'Inventory could not be read.'}`;
+        warnings.push(warning);
+        if (kind === 'project' && !(result.reason instanceof TadxError && result.reason.details?.id === 'cache.uninitialized')) {
+          projectError = warning;
+        }
         continue;
       }
       const document = result.value;
@@ -245,7 +257,7 @@ export class TadxClient {
           ...(source ? { source } : {}) })));
       }
     }
-    return { environment, ...(site !== undefined ? { site } : {}), cache, projects, artifacts, complete, warnings: [...new Set(warnings)] };
+    return { environment, ...(site !== undefined ? { site } : {}), cache, projects, projectError, artifacts, complete, warnings: [...new Set(warnings)] };
   }
   refreshCache(environment: string, signal?: AbortSignal): Promise<OperationResult> {
     return this.run(['cache', 'refresh', '--environment', requiredInput(environment, 'environment'), '--scope', 'projects,workbooks,datasources,flows'], signal);
@@ -323,9 +335,9 @@ function batch(values: readonly string[], name: string): readonly string[] {
   if (values.length < 1 || values.length > 100 || new Set(values).size !== values.length) throw contract(`Select 1 to 100 unique ${name}.`);
   return values;
 }
-function requiredInput(value: string, name: string): string {
+function requiredInput(value: string, name: string, reason: 'contract' | 'start' = 'contract'): string {
   if (typeof value !== 'string' || !value.trim() || Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
-    throw contract(`A valid ${name} is required.`);
+    throw new TadxError(`A valid ${name} is required.`, reason);
   }
   return value;
 }

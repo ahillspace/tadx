@@ -18,12 +18,22 @@ func Delete(ctx context.Context, reader DeleteReader, deleter Deleter, input Del
 	if err != nil {
 		return DeleteOutput{}, deleteFailure("resolve", errs.KindOperation, input, "Pulse metric resolution failed.", err)
 	}
+	if observed.LUID != input.LUID {
+		return DeleteOutput{}, deleteFailure("identity", errs.KindOperation, input, "Tableau returned a different Pulse metric identity.", errors.New("exact target LUID mismatch"))
+	}
+	if !input.Preview && !observed.knownDefault() {
+		current, err := reader.GetMetric(ctx, input.LUID)
+		if err != nil {
+			return DeleteOutput{}, deleteFailure("revalidate", errs.KindOperation, input, "Pulse metric revalidation failed.", err)
+		}
+		if current.LUID != observed.LUID {
+			return DeleteOutput{}, deleteFailure("target_changed", errs.KindOperation, input, "The Pulse metric identity changed before deletion.", errors.New("exact target LUID changed"))
+		}
+		observed = current
+	}
 	target := DeleteMetric{LUID: observed.LUID, Name: observed.Name, DefinitionLUID: observed.DefinitionLUID}
 	if observed.DefaultKnown {
 		target.IsDefault = new(observed.IsDefault)
-	}
-	if target.LUID != input.LUID {
-		return DeleteOutput{}, deleteFailure("identity", errs.KindOperation, input, "Tableau returned a different Pulse metric identity.", errors.New("exact target LUID mismatch"))
 	}
 	mode := "execute"
 	if input.Preview {
@@ -34,7 +44,7 @@ func Delete(ctx context.Context, reader DeleteReader, deleter Deleter, input Del
 		Warnings: []string{"Tableau determines dependency and cascade effects. Dependent resources are not enumerated."},
 		Help:     []string{commandhint.Environment(input.Environment, "pulse", "metric", "list", "--definition-id", target.DefinitionLUID)},
 	}
-	if target.IsDefault != nil && *target.IsDefault {
+	if observed.knownDefault() {
 		output.Help = []string{"A default Pulse metric cannot be deleted independently; choose a non-default metric variant."}
 		return output, deleteDefaultFailure(input, target)
 	}
@@ -45,19 +55,24 @@ func Delete(ctx context.Context, reader DeleteReader, deleter Deleter, input Del
 	if target.DefinitionLUID == "" {
 		output.Help = nil
 	}
-	current, err := reader.GetMetric(ctx, input.LUID)
-	if err != nil {
-		return DeleteOutput{}, deleteFailure("revalidate", errs.KindOperation, input, "Pulse metric revalidation failed.", err)
-	}
-	if current.LUID != target.LUID {
-		return DeleteOutput{}, deleteFailure("target_changed", errs.KindOperation, input, "The Pulse metric identity changed before deletion.", errors.New("exact target LUID changed"))
-	}
 	result, err := deleter.DeleteMetric(ctx, target.LUID)
 	if err != nil {
-		return DeleteOutput{}, deleteFailure("failed", errs.KindOperation, input, "Pulse metric delete failed.", err)
+		failure := errs.MutationFailure(errs.Error{
+			ID: "pulse.metric.delete.failed", Kind: errs.KindOperation, Operation: "pulse.metric.delete",
+			Resource: target.LUID, Environment: input.Environment, Site: input.Site,
+			Summary: "Pulse metric delete failed.", Cause: err,
+		}, result.Status)
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.CorrectiveAction = "Inspect the exact Pulse metric and Tableau request outcome before attempting another deletion."
+		}
+		return DeleteOutput{}, failure
 	}
 	output.Result = &result
 	return output, nil
+}
+
+func (m Metric) knownDefault() bool {
+	return m.DefaultKnown && m.IsDefault
 }
 
 func deleteDefaultFailure(input DeleteInput, target DeleteMetric) error {
@@ -80,18 +95,13 @@ func deleteDefaultFailure(input DeleteInput, target DeleteMetric) error {
 
 func deleteFailure(suffix string, kind errs.Kind, input DeleteInput, summary string, cause error) error {
 	retryable, corrective := errs.CompleteRetryAdvice(cause, "Inspect the remote delete outcome before retrying.")
-	phase, outcome := errs.PhaseVerification, errs.OutcomeNotAttempted
-	if suffix == "usage" {
-		phase = errs.PhaseValidation
-	}
-	if suffix == "failed" {
-		phase, outcome = errs.PhaseSubmission, errs.OutcomeUnknown
-	}
+	phase := errs.PhaseVerification
 	if kind == errs.KindUsage {
+		phase = errs.PhaseValidation
 		retryable = errs.Bool(false)
 		corrective = "Provide an environment, site, and exact Pulse metric LUID."
 	}
-	return &errs.Error{ID: "pulse.metric.delete." + suffix, Kind: kind, Operation: "pulse.metric.delete", Resource: input.LUID, Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(cause), Phase: phase, Outcome: outcome}
+	return &errs.Error{ID: "pulse.metric.delete." + suffix, Kind: kind, Operation: "pulse.metric.delete", Resource: input.LUID, Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(cause), Phase: phase, Outcome: errs.OutcomeNotAttempted}
 }
 
 // Input identifies one authoritative target. Preview disables the mutation.

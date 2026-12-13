@@ -79,6 +79,20 @@ func TestWriteStagedArtifactSyncsFilesAndDirectory(t *testing.T) {
 	}
 }
 
+func replaceTestDirectory(t *testing.T, staging, target string, operations directoryOperations) ([]string, error) {
+	t.Helper()
+	var original string
+	if _, err := os.Lstat(target); err == nil {
+		original, err = artifactTreeFingerprint(t.Context(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return replaceDirectory(t.Context(), filepath.Dir(target), staging, target, original, operations)
+}
+
 func TestReplaceDirectorySyncsParentAfterInstall(t *testing.T) {
 	for _, preexisting := range []bool{false, true} {
 		t.Run(map[bool]string{false: "newInstall", true: "replacement"}[preexisting], func(t *testing.T) {
@@ -100,8 +114,8 @@ func TestReplaceDirectorySyncsParentAfterInstall(t *testing.T) {
 			operations := directoryOperations{
 				syncDir: func(path string) error { syncedDirs = append(syncedDirs, path); return nil },
 			}
-			if _, err := replaceDirectoryWithOperations(staging, target, operations); err != nil {
-				t.Fatalf("replaceDirectoryWithOperations() error = %v", err)
+			if _, err := replaceTestDirectory(t, staging, target, operations); err != nil {
+				t.Fatalf("replaceDirectory() error = %v", err)
 			}
 			foundParent := false
 			for _, d := range syncedDirs {
@@ -123,11 +137,14 @@ func TestReplaceDirectorySurfacesParentSyncFailure(t *testing.T) {
 	if err := os.Mkdir(staging, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := replaceDirectoryWithOperations(staging, target, directoryOperations{
+	_, err := replaceTestDirectory(t, staging, target, directoryOperations{
 		syncDir: func(string) error { return errors.New("disk lost power") },
 	})
 	if err == nil || !strings.Contains(err.Error(), "disk lost power") {
-		t.Fatalf("replaceDirectoryWithOperations() error = %v, want parent-sync failure surfaced", err)
+		t.Fatalf("replaceDirectory() error = %v, want parent-sync failure surfaced", err)
+	}
+	if !strings.Contains(err.Error(), `"target"`) || strings.Contains(err.Error(), "backup") || strings.Contains(err.Error(), root) {
+		t.Fatalf("fresh install failure = %v", err)
 	}
 }
 
@@ -159,7 +176,7 @@ func TestRecoverRestoresOrphanedBackupAfterCrashInWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	renameCount := 0
-	_, err = replaceDirectoryWithOperations(staging, target, directoryOperations{
+	_, err = replaceTestDirectory(t, staging, target, directoryOperations{
 		rename: func(oldPath, newPath string) error {
 			renameCount++
 			switch renameCount {
@@ -267,12 +284,12 @@ func TestReplaceDirectoryReportsCleanupFailureAsWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	warnings, err := replaceDirectoryWithOperations(staging, target, directoryOperations{
-		stat: os.Stat, rename: os.Rename,
+	warnings, err := replaceTestDirectory(t, staging, target, directoryOperations{
+		rename:    os.Rename,
 		removeAll: func(path string) error { return deniedAt(path) },
 	})
 	if err != nil {
-		t.Fatalf("replaceDirectoryWithOperations() error = %v", err)
+		t.Fatalf("replaceDirectory() error = %v", err)
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "replacement committed") || !strings.Contains(warnings[0], syscall.EACCES.Error()) {
 		t.Fatalf("warnings = %#v", warnings)
@@ -307,8 +324,7 @@ func TestReplaceDirectoryPreservesInstallAndRollbackFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	renameCount := 0
-	_, err := replaceDirectoryWithOperations(staging, target, directoryOperations{
-		stat: os.Stat,
+	_, err := replaceTestDirectory(t, staging, target, directoryOperations{
 		rename: func(oldPath, newPath string) error {
 			renameCount++
 			switch renameCount {
@@ -323,6 +339,6 @@ func TestReplaceDirectoryPreservesInstallAndRollbackFailures(t *testing.T) {
 		removeAll: os.RemoveAll,
 	})
 	if err == nil || !strings.Contains(err.Error(), "install denied") || !strings.Contains(err.Error(), "restore denied") {
-		t.Fatalf("replaceDirectoryWithOperations() error = %v", err)
+		t.Fatalf("replaceDirectory() error = %v", err)
 	}
 }

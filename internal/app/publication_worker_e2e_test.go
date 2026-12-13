@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ahillspace/tadx/internal/jobmonitor"
 	"github.com/ahillspace/tadx/internal/operationrun"
 )
 
@@ -114,6 +115,43 @@ func TestNoWaitPublicationReturnsDuringSubmission(t *testing.T) {
 			}
 			if record.Phase != operationrun.PhaseCompleted || !strings.Contains(string(record.FullResult), "created-1") {
 				t.Fatalf("published identity lost: %+v", record)
+			}
+			if kind == "flow" {
+				if len(record.ReceiptPaths) != 1 {
+					t.Fatalf("flow receipt paths = %v", record.ReceiptPaths)
+				}
+				store := jobmonitor.Store{Directory: options.JobDirectory}
+				path := record.ReceiptPaths[0]
+				saved, err := store.ReadPath(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved.Verification != "confirmed" {
+					t.Errorf("worker saved flow verification = %q", saved.Verification)
+				}
+
+				offline := &failNetworkTransport{}
+				options.HTTPClient = &http.Client{Transport: offline}
+				for _, verification := range []string{"confirmed", "", "destination_unavailable"} {
+					if verification != "confirmed" {
+						// Recreate legacy receipts because Save retains prior verification.
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+						saved.Verification = verification
+						if _, err := store.Save(t.Context(), saved); err != nil {
+							t.Fatal(err)
+						}
+					}
+					result := inspectPublicationOperationThroughCLI(t, record.ID, options, "--full")
+					items := publicationStatusItems(t, result)
+					if offline.calls != 0 || result["status"] != "succeeded" || len(items) != 1 || items[0]["flow_luid"] != "created-1" || items[0]["verification"] != "confirmed" {
+						t.Fatalf("flow inspection with verification %q made %d network requests: %#v", verification, offline.calls, result)
+					}
+					if recovered, err := store.ReadPath(path); err != nil || recovered.Verification != "confirmed" {
+						t.Fatalf("recovered verification = %q, err = %v", recovered.Verification, err)
+					}
+				}
 			}
 		})
 	}
@@ -243,7 +281,7 @@ func launchPublicationWorkerProcessTest(ctx context.Context, directory, id, jobD
 func launchInProcessPublicationWorkerTest(ctx context.Context, directory, id string, options Options, done chan<- int) error {
 	exited := make(chan publicationWorkerTestExit, 1)
 	go func() {
-		code := runPublicationWorker(context.Background(), directory, id, options)
+		code := Run(context.Background(), publicationWorkerArgs(ctx, directory, id), io.Discard, options)
 		exited <- publicationWorkerTestExit{code: code}
 		done <- code
 	}()

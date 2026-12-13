@@ -31,7 +31,7 @@ func TestPublicationWorkerRechecksCurrentSiteConsent(t *testing.T) {
 		if err != nil {
 			return c, err
 		}
-		err = c.SetMutationSetting(environment, false)
+		_, err = c.SetMutationSetting(environment, false)
 		return c, err
 	}); err != nil {
 		t.Fatal(err)

@@ -53,8 +53,15 @@ func Follow(ctx context.Context, resolver FollowResolver, creator FollowCreator,
 	output.Plan.Mode = "execute"
 	result, err := creator.CreateSubscription(ctx, FollowCreateRequest{MetricLUID: input.MetricLUID, FollowerType: typeName, FollowerLUID: luid})
 	if err != nil {
-		retryable, corrective := errs.CompleteRetryAdvice(err, "Inspect the remote follow outcome before retrying.")
-		return FollowOutput{}, &errs.Error{ID: "pulse.metric.follow.failed", Kind: errs.KindOperation, Operation: "pulse.metric.follow", Resource: input.MetricLUID, Environment: input.Environment, Site: input.Site, Summary: "Pulse metric follow failed.", Cause: err, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(err), Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "pulse.metric.follow.failed", Kind: errs.KindOperation, Operation: "pulse.metric.follow",
+			Resource: input.MetricLUID, Environment: input.Environment, Site: input.Site,
+			Summary: "Pulse metric follow failed.", Cause: err,
+		}, "")
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.CorrectiveAction = commandhint.Environment(input.Environment, "pulse", "metric", "followers", "--id", input.MetricLUID)
+		}
+		return FollowOutput{}, failure
 	}
 	if result.Status != "followed" && result.Status != "already_following" {
 		return FollowOutput{}, &errs.Error{ID: "pulse.metric.follow.invalid_response", Kind: errs.KindOperation, Operation: "pulse.metric.follow", Resource: input.MetricLUID, Environment: input.Environment, Site: input.Site, Summary: "Tableau returned an unknown Pulse follow status.", Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact Pulse metric followers before retrying; do not replay an uncertain follow.", Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
@@ -147,6 +154,8 @@ func FollowValidateInput(input FollowInput) error {
 		if err := pulsecontract.ValidateLUIDShape("user", input.UserLUID); err != nil {
 			return followFail("pulse.metric.follow.usage", errs.KindUsage, input, "Pulse metric follow requires a well-formed exact user LUID.", err)
 		}
+	} else if err := pulsecontract.ValidateLUIDShape("group", input.GroupLUID); err != nil {
+		return followFail("pulse.metric.follow.usage", errs.KindUsage, input, "Pulse metric follow requires a well-formed exact group LUID.", err)
 	}
 	return nil
 }

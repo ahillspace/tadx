@@ -160,7 +160,11 @@ func TestCachePersonalSpacePermissionsThroughCLI(t *testing.T) {
 					}
 					beforeProjects := projectPermissions.Load()
 					out := runGroupOneCLI(t, options, args...)
-					if personalPermissions.Load() != 0 || projectPermissions.Load()-beforeProjects != 2 {
+					var wantProjectPermissions int32
+					if explicit {
+						wantProjectPermissions = 2
+					}
+					if personalPermissions.Load() != 0 || projectPermissions.Load()-beforeProjects != wantProjectPermissions {
 						t.Fatalf("permission requests: personal=%d project=%d; output:\n%s", personalPermissions.Load(), projectPermissions.Load()-beforeProjects, out)
 					}
 					var result map[string]any
@@ -175,7 +179,11 @@ func TestCachePersonalSpacePermissionsThroughCLI(t *testing.T) {
 						}
 						result = decoded.(map[string]any)
 					}
-					if (result["status"] == "partial") != denyProject || strings.Contains(fmt.Sprint(result["warnings"]), "HTTP 403") != denyProject {
+					wantStatus := "refreshed"
+					if explicit && denyProject {
+						wantStatus = "partial"
+					}
+					if result["status"] != wantStatus || strings.Contains(fmt.Sprint(result["warnings"]), "HTTP 403") != (explicit && denyProject) {
 						t.Fatalf("refresh denyProject=%t explicit=%t full=%t:\n%s", denyProject, explicit, full, out)
 					}
 				}

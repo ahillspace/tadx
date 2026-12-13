@@ -24,7 +24,7 @@ func Delete(ctx context.Context, resolver Resolver, deleter Deleter, input Delet
 	if input.Environment == "" || (input.Site == "" && !input.TargetResolved) {
 		return DeleteOutput{}, deleteUsage("environment", "flow delete requires an explicit resolved environment and site")
 	}
-	flow, err := resolver.ResolveFlow(ctx, input.Selector)
+	flow, err := resolver.ResolveFlow(beginProjectResolution(ctx, resolver), input.Selector)
 	if err != nil {
 		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Review the exact flow selector, then retry.")
 		return DeleteOutput{}, &errs.Error{ID: "flow.delete.resolve", Kind: errs.KindOperation, Operation: "flow.delete", Environment: input.Environment, Site: input.Site, Summary: "Flow resolution failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(err)}
@@ -36,7 +36,7 @@ func Delete(ctx context.Context, resolver Resolver, deleter Deleter, input Delet
 	}
 	output.Plan.Mode = "execute"
 	output.Help = nil
-	current, err := resolver.ResolveFlow(ctx, input.Selector)
+	current, err := resolver.ResolveFlow(beginProjectResolution(ctx, resolver), input.Selector)
 	if err != nil {
 		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Review the exact flow selector, then retry.")
 		return DeleteOutput{}, &errs.Error{ID: "flow.delete.resolve", Kind: errs.KindOperation, Operation: "flow.delete", Environment: input.Environment, Site: input.Site, Summary: "Flow revalidation failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: errs.TableauRequestID(err)}

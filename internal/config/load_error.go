@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 
 	"gopkg.in/yaml.v3"
@@ -27,7 +28,10 @@ func (e *LoadError) Error() string {
 }
 func (e *LoadError) Unwrap() error { return e.Cause }
 func (*LoadError) Retryable() bool { return false }
-func (*LoadError) CorrectiveAction() string {
+func (e *LoadError) CorrectiveAction() string {
+	if errors.Is(e.Cause, fs.ErrNotExist) {
+		return "Check the selected CLI settings path. For first-time setup, run tadx env add --help."
+	}
 	return "Correct the reported field in the selected CLI settings file; use --workspace for a registered workspace, not its manifest as --config."
 }
 func (*LoadError) PrerequisiteKind() string       { return "configuration" }

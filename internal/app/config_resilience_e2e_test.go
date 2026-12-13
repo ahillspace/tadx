@@ -548,3 +548,93 @@ func TestConfigResilienceHealthyEnvironmentThroughCLI(t *testing.T) {
 		t.Fatalf("warning repair hints lost selected configuration: %s", warning)
 	}
 }
+
+func TestEnvironmentEditValidatesTargetAndWorkspace(t *testing.T) {
+	const server = "https://[2001:db8::1]:8443/base"
+	for _, operation := range []string{"add", "update"} {
+		t.Run(operation, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			options := Options{ConfigPath: path}
+			initial := "version: 1\nenvironments: {}\n"
+			if operation == "update" {
+				initial = "version: 1\nenvironments:\n  dev: {url: https://:443, auth: {type: pat}, default_workspace: CON}\n"
+			}
+			if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if operation == "update" {
+				cfg, err := config.Load(path)
+				if err != nil || len(cfg.InvalidEnvironments["dev"].Violations) != 2 {
+					t.Fatalf("expected invalid hostname and workspace, got %v, err=%v", cfg.InvalidEnvironments, err)
+				}
+			}
+			for _, test := range []struct{ url, workspace, problem string }{
+				{"https://:443", "future", "server URL"},
+				{server, ".", "default_workspace"},
+				{server, "CON", "default_workspace"},
+				{server, "future", ""},
+			} {
+				for _, preview := range []bool{true, false} {
+					code, out := resilienceRun(t, options, "env", operation, "dev", "--url", test.url, "--default-workspace", test.workspace, fmt.Sprintf("--preview=%t", preview))
+					if (code == 0) != (test.problem == "") || !strings.Contains(out, test.problem) {
+						t.Fatalf("%+v preview=%v exit=%d output=%s", test, preview, code, out)
+					}
+					if preview || code != 0 {
+						if data, err := os.ReadFile(path); err != nil || string(data) != initial {
+							t.Fatalf("configuration changed: %s err=%v", data, err)
+						}
+					}
+				}
+			}
+			cfg, err := config.Load(path)
+			if err != nil || cfg.Environments["dev"].URL != server || cfg.Environments["dev"].DefaultWorkspace != "future" {
+				t.Fatalf("valid profile missing: %v err=%v", cfg.Environments, err)
+			}
+		})
+	}
+}
+
+func TestEnvironmentRepairReportsChangedFields(t *testing.T) {
+	for _, test := range []struct {
+		name, fields string
+		args, want   []string
+	}{
+		{"range", "    cache_max_concurrency: 999\n    auth: {type: pat}\n", []string{"--clear-default-workspace", "--cache-max-concurrency", "12"}, []string{"cache_max_concurrency"}},
+		{"malformed", "    default_workspace: []\n    cache_max_concurrency: invalid\n    auth: {type: pat, pat_name_env: A, pat_name_env: B}\n", []string{"--clear-cache-max-concurrency", "--clear-default-workspace", "--clear-pat-name-env"}, []string{"pat_name_env", "default_workspace", "cache_max_concurrency"}},
+		{"variable collision", "    auth: {type: pat, pat_secret_env: TADX_DEV_PAT_NAME}\n", []string{"--clear-pat-name-env", "--clear-pat-secret-env"}, []string{"pat_secret_env"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			options := Options{ConfigPath: path}
+			initial := "version: 1\nenvironments:\n  dev:\n    url: https://example.test\n    site_content_url: old\n" + test.fields
+			if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := append([]string{"env", "update", "dev", "--site", "old", "--url", "https://example.test", "--json"}, test.args...)
+			for _, flags := range [][]string{{"--preview"}, {"--full"}} {
+				out := resilienceRequire(t, options, append(args, flags...)...)
+				var result struct {
+					ChangedFields []string `json:"changed_fields"`
+				}
+				if err := json.Unmarshal([]byte(out), &result); err != nil || !reflect.DeepEqual(result.ChangedFields, test.want) {
+					t.Fatalf("want changes %v, got %s err=%v", test.want, out, err)
+				}
+			}
+			if out := resilienceRequire(t, options, args...); !strings.Contains(out, "unchanged") {
+				t.Fatalf("repeating repair changed profile: %s", out)
+			}
+		})
+	}
+}
+
+func TestEnvironmentRepairStoredTargetRequiresLogout(t *testing.T) {
+	path := credentialEnvironmentConfig(t)
+	resilienceReplace(t, path, "site_content_url: test-site", "site_content_url: []")
+	options := Options{ConfigPath: path}
+	for _, preview := range []bool{true, false} {
+		code, out := resilienceRun(t, options, "env", "update", "dev", "--clear-site", fmt.Sprintf("--preview=%t", preview))
+		if code == 0 || !strings.Contains(out, "auth logout") {
+			t.Fatalf("malformed stored target repair exit=%d output=%s", code, out)
+		}
+	}
+}

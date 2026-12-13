@@ -14,13 +14,14 @@ import (
 )
 
 func TestAcknowledgedWritesPreserveProofWithoutInventingIdentity(t *testing.T) {
-	for _, kind := range []string{"label-create", "label-update", "value", "category"} {
+	for _, kind := range []string{"label-create", "label-update", "value", "category-create", "category-update"} {
 		t.Run(kind, func(t *testing.T) {
 			c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("X-Tableau-Request-Id", "ack-request")
 				io.WriteString(w, `<tsResponse><broken`)
 			})
 			var e error
+			var wantOp string
 			switch kind {
 			case "label-create":
 				v, err := c.SetLabel(context.Background(), LabelTarget{Type: "table", LUID: "table-1"}, LabelUpdate{Value: "warning"})
@@ -40,9 +41,16 @@ func TestAcknowledgedWritesPreserveProofWithoutInventingIdentity(t *testing.T) {
 				if v.Name != "Review" {
 					t.Fatalf("lost named target %#v", v)
 				}
-			case "category":
-				v, err := c.CreateLabelCategory(context.Background(), value.LabelCategory{Name: "Review", Description: "Review guidance"})
-				e = err
+			case "category-create", "category-update":
+				category := value.LabelCategory{Name: "Review", Description: "Review guidance"}
+				var v value.LabelCategory
+				if kind == "category-create" {
+					wantOp = "admin.label.category.create"
+					v, e = c.CreateLabelCategory(t.Context(), category)
+				} else {
+					wantOp = "admin.label.category.update"
+					v, e = c.UpdateLabelCategory(t.Context(), "Original", category)
+				}
 				if v.Name != "Review" {
 					t.Fatalf("lost named target %#v", v)
 				}
@@ -54,6 +62,9 @@ func TestAcknowledgedWritesPreserveProofWithoutInventingIdentity(t *testing.T) {
 			var protocolError *tableau.ProtocolError
 			if !errors.As(e, &protocolError) {
 				t.Fatalf("lost protocol evidence %v", e)
+			}
+			if wantOp != "" && !strings.Contains(protocolError.Error(), wantOp+" response") {
+				t.Fatalf("want %s diagnostic, got %v", wantOp, e)
 			}
 		})
 	}
@@ -158,7 +169,7 @@ func TestLabelAndVocabularyWireContracts(t *testing.T) {
 			_, e := c.UpdateLabel(context.Background(), "label-1", LabelUpdate{Value: "warning", Message: "Watch", Elevated: true})
 			return e
 		}},
-		{"delete-label", "DELETE", "labels/label-1", "", "", func(c *Client) error { return c.DeleteLabel(context.Background(), "label-1") }},
+		{"delete-label", "DELETE", "labels/label-1", "", "", func(c *Client) error { _, err := c.DeleteLabel(context.Background(), "label-1"); return err }},
 		{"values", "GET", "labelValues", "", `<labelValueList>` + valueResponse + `</labelValueList>`, func(c *Client) error { _, e := c.ListLabelValues(context.Background()); return e }},
 		{"value-inspect", "GET", "labelValues/Review%20%2F%20approved", "", valueResponse, func(c *Client) error { _, e := c.GetLabelValue(context.Background(), "Review / approved"); return e }},
 		{"value-upsert", "PUT", "labelValues", `<labelValue name="Review / approved" category="custom" description="Reviewed">`, valueResponse, func(c *Client) error {
@@ -169,7 +180,7 @@ func TestLabelAndVocabularyWireContracts(t *testing.T) {
 			_, e := c.SetLabelValue(context.Background(), "Old", value.LabelValue{Name: "Review / approved", Category: "custom", Description: "Reviewed"})
 			return e
 		}},
-		{"value-delete", "DELETE", "labelValues/Old", "", "", func(c *Client) error { return c.DeleteLabelValue(context.Background(), "Old") }},
+		{"value-delete", "DELETE", "labelValues/Old", "", "", func(c *Client) error { _, err := c.DeleteLabelValue(context.Background(), "Old"); return err }},
 		{"category-inspect", "GET", "labelCategories", "", `<labelCategoryList>` + categoryResponse + `</labelCategoryList>`, func(c *Client) error { _, e := c.GetLabelCategory(context.Background(), "Custom / review"); return e }},
 		{"category-create", "POST", "labelCategories", `<labelCategory name="Custom / review" description="Reviewed">`, categoryResponse, func(c *Client) error {
 			_, e := c.CreateLabelCategory(context.Background(), value.LabelCategory{Name: "Custom / review", Description: "Reviewed"})
@@ -179,7 +190,7 @@ func TestLabelAndVocabularyWireContracts(t *testing.T) {
 			_, e := c.UpdateLabelCategory(context.Background(), "Old", value.LabelCategory{Name: "Custom / review", Description: "Reviewed"})
 			return e
 		}},
-		{"category-delete", "DELETE", "labelCategories/Old", "", "", func(c *Client) error { return c.DeleteLabelCategory(context.Background(), "Old") }},
+		{"category-delete", "DELETE", "labelCategories/Old", "", "", func(c *Client) error { _, err := c.DeleteLabelCategory(context.Background(), "Old"); return err }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {

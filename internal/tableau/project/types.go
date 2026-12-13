@@ -19,6 +19,11 @@ type Project struct {
 	DatasourceCount                 *int
 }
 
+// MissingParent reports an explicitly nested project without its parent identity.
+func (p Project) MissingParent() bool {
+	return p.ParentLUID == "" && p.TopLevel != nil && !*p.TopLevel
+}
+
 // ListRequest selects one bounded REST page.
 type ListRequest struct {
 	PageNumber int

@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ahillspace/tadx/internal/cli/catalog"
+	"github.com/ahillspace/tadx/internal/cli/env"
+	"github.com/ahillspace/tadx/internal/cli/workspace"
 	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/spf13/cobra"
 )
@@ -92,6 +95,40 @@ func TestCategoryHelpNavigatesWithoutExpandingReferences(t *testing.T) {
 	}
 	if strings.Contains(focused, "--limit") || strings.Contains(focused, "\n  list:") {
 		t.Fatalf("focused reference contains sibling action details:\n%s", focused)
+	}
+}
+
+func TestEnvironmentAndWorkspaceReferences(t *testing.T) {
+	root := NewRoot(Dependencies{EnvironmentProfiles: &env.Dependencies{}, Workspaces: &workspace.Dependencies{}})
+	for _, test := range []struct {
+		path  string
+		want  []string
+		avoid string
+	}{
+		{"env default", []string{"--preview (no writes"}, "--preview (default)"},
+		{"env", []string{"--preview (add,default,remove,update)"}, ""},
+		{"workspace clean", []string{"--workspace (--ws,-w) <name> (required"}, "directory > env > global"},
+		{"workspace artifact delete", []string{"--workspace (--ws,-w) <name> (required"}, "directory > env > global"},
+		{"workspace artifact", []string{"--workspace (delete) (--ws,-w) <name> (required"}, "directory > env > global"},
+		{"workspace status", []string{"--workspace (--ws,-w) <name>", "directory > env > global"}, "(required)"},
+		{"workspace create", []string{"new workspace root or existing empty real directory", "<home>/TADX/workspaces/<name>"}, ""},
+		{"workspace register", []string{"local alias", "defaults to the name in tadx.yaml"}, "must agree"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			command, rest, err := root.Find(strings.Fields(test.path))
+			if err != nil || len(rest) != 0 {
+				t.Fatalf("find command: rest=%v err=%v", rest, err)
+			}
+			got := renderedHelp(t, command)
+			for _, want := range test.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q in help:\n%s", want, got)
+				}
+			}
+			if test.avoid != "" && strings.Contains(got, test.avoid) {
+				t.Errorf("unexpected %q in help:\n%s", test.avoid, got)
+			}
+		})
 	}
 }
 
@@ -209,7 +246,13 @@ func TestCompletionHelpTreatsUnregisteredUtilityAsExecutable(t *testing.T) {
 	root.AddCommand(completion)
 	installCategoryHelp(root)
 	got := renderedHelp(t, completion)
-	for _, want := range []string{"Usage: tadx completion <bash|zsh|fish|powershell>", "Writes a shell script to stdout (not JSON)", "Out-String | Invoke-Expression"} {
+	for _, want := range []string{
+		"Usage: tadx completion <bash|zsh|fish|powershell>",
+		"Writes a shell script to stdout (not JSON)",
+		"install and load bash-completion", "source <(tadx completion bash)",
+		"compinit", "completion fish | source", "Out-String | Invoke-Expression",
+		"shell profile", "~/.bashrc", ".zshrc", "config.fish", "CurrentUserAllHosts",
+	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q: %s", want, got)
 		}
@@ -229,7 +272,7 @@ func TestCompletionHelpTreatsUnregisteredUtilityAsExecutable(t *testing.T) {
 	}
 }
 
-func TestSharedReferenceNotesCoverAcceptedSetupMembershipAndCompletionGuidance(t *testing.T) {
+func TestSharedReferenceNotesCoverAcceptedSetupAndMembershipGuidance(t *testing.T) {
 	tests := []struct {
 		path string
 		want []string
@@ -238,7 +281,6 @@ func TestSharedReferenceNotesCoverAcceptedSetupMembershipAndCompletionGuidance(t
 		{path: "admin user inspect", want: []string{"--id", "--name", "--username", "alias"}},
 		{path: "admin group inspect", want: []string{"Embedded Analytics", "Cloud+", "unknown, not false"}},
 		{path: "admin group update", want: []string{"--set-members replaces all direct members", "--member-id requires --set-members", "clears membership"}},
-		{path: "completion", want: []string{"stdout", "source <(tadx completion bash)", "shell profile"}},
 	}
 	for _, test := range tests {
 		t.Run(test.path, func(t *testing.T) {
@@ -276,6 +318,28 @@ func TestContentPublicationHelpExplainsNoWaitAndFlowSync(t *testing.T) {
 			writeCompactContentNotes(&output, resource, []*cobra.Command{publish})
 			if !strings.Contains(output.String(), test.want) || strings.Contains(output.String(), test.avoid) {
 				t.Fatalf("publication notes = %s", output.String())
+			}
+		})
+	}
+}
+
+func TestCatalogUpdateHelpDistinguishesClearing(t *testing.T) {
+	root := NewRoot(Dependencies{Catalog: &catalog.Dependencies{}})
+	for _, test := range []struct {
+		resource string
+		want     string
+	}{
+		{"database", "If supplied, --description and --contact-id must be nonempty."},
+		{"table", "If supplied, --description and --contact-id must be nonempty."},
+		{"column", "Empty --description clears."},
+	} {
+		t.Run(test.resource, func(t *testing.T) {
+			command, rest, err := root.Find([]string{"catalog", test.resource, "update"})
+			if err != nil || len(rest) != 0 {
+				t.Fatalf("find command: rest=%v err=%v", rest, err)
+			}
+			if got := renderedHelp(t, command); !strings.Contains(got, test.want) {
+				t.Errorf("missing %q in help:\n%s", test.want, got)
 			}
 		})
 	}

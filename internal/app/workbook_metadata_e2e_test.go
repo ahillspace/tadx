@@ -22,7 +22,7 @@ func TestWorkbookMetadataCommandsThroughHTTP(t *testing.T) {
 	var fieldPageFailure atomic.Bool
 	var graphCalls atomic.Int32
 	var vdsCalls atomic.Int32
-	var rejectSheets atomic.Bool
+	var rejectSheets, rejectFields atomic.Bool
 	var metadataHTTPFailure atomic.Int32
 	var hiddenSourceMode atomic.Int32
 	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +78,10 @@ func TestWorkbookMetadataCommandsThroughHTTP(t *testing.T) {
 				return
 			}
 			q := request.Query
+			if rejectFields.Load() && (strings.Contains(q, "fieldsConnection") || strings.Contains(q, "upstreamColumnsConnection")) {
+				http.Error(w, "field metadata unavailable", http.StatusForbidden)
+				return
+			}
 			if rejectSheets.Load() && strings.Contains(q, "downstreamSheetsConnection") {
 				http.Error(w, "unrelated sheet pagination unavailable", http.StatusServiceUnavailable)
 				return
@@ -254,6 +258,23 @@ func TestWorkbookMetadataCommandsThroughHTTP(t *testing.T) {
 					t.Fatalf("canonical datasource display contract changed: %+v", field)
 				}
 			}
+		}
+	})
+	t.Run("tags only ignores unavailable fields", func(t *testing.T) {
+		rejectFields.Store(true)
+		defer rejectFields.Store(false)
+		code, payload := resultJSON(t, []string{"catalog", "audit", "--type", "workbook", "--id", "wb-1", "--env", "test", "--check", "tags", "--full"})
+		encoded, _ := json.Marshal(payload)
+		var result audit.Output
+		if err := json.Unmarshal(encoded, &result); err != nil {
+			t.Fatal(err)
+		}
+		if code != 0 || !result.Complete || result.Scanned != 2 || len(result.Groups) != 3 || len(result.Findings) != 2 {
+			t.Fatalf("tags audit: exit %d: %+v", code, payload)
+		}
+		book, source := result.Findings[0], result.Findings[1]
+		if book.LUID != "wb-1" || book.Check != "tags" || book.State != "present" || source.LUID != "ds-1" || source.Check != "tags" || source.State != "missing" {
+			t.Fatalf("tag findings: %+v", result.Findings)
 		}
 	})
 	t.Run("audit ignores unassessed sheet relationships", func(t *testing.T) {

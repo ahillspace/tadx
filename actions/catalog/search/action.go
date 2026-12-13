@@ -8,10 +8,11 @@ import (
 	"github.com/ahillspace/tadx/internal/output"
 	"github.com/ahillspace/tadx/internal/paging"
 	"github.com/ahillspace/tadx/internal/value"
-	"reflect"
 	"slices"
 	"strings"
 )
+
+const maxMatches = 10000
 
 type Input struct {
 	Environment, Site, Query, TableID string
@@ -83,7 +84,10 @@ func ValidateInput(in Input) error {
 	if strings.TrimSpace(in.Query) == "" || len(in.Query) > 4096 {
 		return usage("provide a nonempty bounded catalog search query")
 	}
-	if in.Limit < 0 || in.Limit > 10000 || in.All && in.Limit != 0 {
+	if !slices.Equal(in.Types, []string{"column"}) && (in.Query != strings.TrimSpace(in.Query) || strings.ContainsAny(in.Query, "\x00\r\n")) {
+		return usage("database and table search text cannot contain surrounding whitespace, NUL, or line breaks")
+	}
+	if in.Limit < 0 || in.Limit > maxMatches || in.All && in.Limit != 0 {
 		return usage("use --limit between 1 and 10000, or --all")
 	}
 	seen := map[string]bool{}
@@ -116,36 +120,39 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 		limit = 25
 	}
 	if in.All {
-		limit = 10000
+		limit = maxMatches
 	}
 	types := in.Types
 	if len(types) == 0 {
 		types = []string{"database", "table"}
 	}
-	out = Output{Status: "found", Environment: in.Environment, Site: in.Site, Query: in.Query, Page: output.Page{Limit: limit}, Items: []Item{}, Complete: true, MatchMode: "metadata_text"}
+	out = Output{Status: "found", Environment: in.Environment, Site: in.Site, Query: in.Query, Page: output.Page{Limit: limit, Total: -1}, Items: []Item{}, Complete: true, MatchMode: "metadata_text"}
 	if slices.Contains(types, "column") {
 		out.MatchMode = "metadata_text_and_scoped_column_substring"
 	}
+	total, totalKnown := 0, true
+	columnScanLimit := 1000
+	if in.All {
+		columnScanLimit = 10000
+	}
+	canScanMore := false
 	for _, kind := range types {
 		if len(out.Items) >= limit {
+			totalKnown = false
 			out.Complete = false
 			break
 		}
 		cursor := ""
 		seen := map[string]bool{}
-		identities := map[string]Item{}
+		var rows paging.MetadataRows[Item]
 		var coverage paging.MetadataCoverage
-		scanLimit := 1000
-		if in.All {
-			scanLimit = 10000
-		}
-		scanned := 0
+		scanned, kindTotal := 0, 0
 		for pageNumber := 0; pageNumber < 1000; pageNumber++ {
 			size := min(100, limit-len(out.Items))
 			if kind == "column" {
-				size = min(100, scanLimit-scanned)
+				size = min(100, columnScanLimit-scanned)
 			}
-			query := value.MetadataQuery{Text: in.Query, Limit: size, Cursor: cursor}
+			query := value.MetadataQuery{Text: in.Query, Limit: size, Cursor: cursor, OmitTags: true}
 			page := value.MetadataPage[Item]{}
 			var err error
 			switch kind {
@@ -171,9 +178,6 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 				})
 			}
 			if err != nil {
-				out.Complete = false
-				out.Status = "partial"
-				out.Page.MoreAvailable = true
 				return out, failure(in, err)
 			}
 			if len(page.Items) > size {
@@ -184,22 +188,18 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 			for _, item := range page.Items {
 				out.Scanned++
 				scanned++
-				key := item.MetadataID
-				if key == "" {
-					key = item.LUID
+				added, err := rows.Add(item.MetadataIdentity, item)
+				if err != nil {
+					return out, failure(in, err)
 				}
-				if key == "" {
-					return out, failure(in, fmt.Errorf("catalog search returned incomplete identity"))
+				if !added {
+					continue
 				}
-				if prior, ok := identities[key]; ok {
-					if !reflect.DeepEqual(prior, item) {
-						return out, failure(in, fmt.Errorf("conflicting duplicate search identity"))
+				if kind == "column" {
+					if !matches(item, in.Query) {
+						continue
 					}
-					continue
-				}
-				identities[key] = item
-				if kind == "column" && !matches(item, in.Query) {
-					continue
+					kindTotal++
 				}
 				if len(out.Items) < limit {
 					out.Items = append(out.Items, item)
@@ -208,10 +208,14 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 				}
 			}
 			out.Page.Returned = len(out.Items)
-			if e := coverage.Page(page.Total, len(identities), page.NextCursor == ""); e != nil {
+			if e := coverage.Page(page.Total, rows.Len(), page.NextCursor == ""); e != nil {
 				return out, failure(in, e)
 			}
+			if kind != "column" {
+				kindTotal = page.Total
+			}
 			if page.NextCursor == "" {
+				totalKnown = totalKnown && page.Complete
 				out.Complete = out.Complete && page.Complete
 				break
 			}
@@ -220,7 +224,11 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 			}
 			seen[page.NextCursor] = true
 			cursor = page.NextCursor
-			if len(out.Items) >= limit || scanned >= scanLimit {
+			if len(out.Items) >= limit || kind == "column" && scanned >= columnScanLimit {
+				if kind == "column" {
+					totalKnown = false
+					canScanMore = !in.All && len(out.Items) < limit
+				}
 				out.Complete = false
 				break
 			}
@@ -228,12 +236,17 @@ func Execute(ctx context.Context, reader Reader, in Input) (out Output, err erro
 				return out, failure(in, fmt.Errorf("catalog search traversal exceeded page bound"))
 			}
 		}
+		total += kindTotal
 	}
-	out.Page.Total = len(out.Items)
+	if totalKnown {
+		out.Page.Total = total
+	}
 	out.Page.MoreAvailable = !out.Complete
 	if !out.Complete {
 		out.Status = "partial"
-		out.NextCommand = nextCommand(in)
+		if canScanMore || len(out.Items) >= limit && limit < maxMatches {
+			out.NextCommand = nextCommand(in)
+		}
 	}
 	return out, nil
 }

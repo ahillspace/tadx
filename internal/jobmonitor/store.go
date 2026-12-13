@@ -21,6 +21,28 @@ import (
 const maxReceiptBytes = 64 << 10
 const maxReceiptEntries = 10000
 
+// ErrTerminalConflict means two terminal observations disagree for the same job.
+var ErrTerminalConflict = errors.New("job observation conflicts with its saved terminal outcome")
+
+// ErrReceiptConflict means a different environment or monitoring pool owns the job.
+var ErrReceiptConflict = errors.New("job already has a receipt under another environment or monitoring pool")
+
+// ReceiptConflict carries the saved configuration selected under the receipt lock.
+type ReceiptConflict struct {
+	ConfigPath string
+}
+
+func (e *ReceiptConflict) Error() string { return ErrReceiptConflict.Error() }
+func (e *ReceiptConflict) Unwrap() error { return ErrReceiptConflict }
+
+// ReturnedDestination records the name and project supplied by a synchronous
+// publish response when verification failed. Receipt.Name and ProjectID remain
+// the requested target for any unresolved destination checks.
+type ReturnedDestination struct {
+	Name      string `json:"name,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+}
+
 // Receipt preserves accepted identity before any wait, independently of last.
 // CoordinationKey is an opaque credential/site hash, never a PAT or session.
 type Receipt struct {
@@ -45,6 +67,8 @@ type Receipt struct {
 	Verification      string          `json:"verification,omitempty"`
 	ManualOnly        bool            `json:"manual_only,omitzero"`
 	WaitUntil         time.Time       `json:"wait_until,omitzero"`
+
+	Returned *ReturnedDestination `json:"returned_destination,omitempty"`
 }
 
 // Store contains no credentials and is shared by cooperating processes.
@@ -127,23 +151,44 @@ func (s Store) Path(r Receipt) string {
 }
 
 func (s Store) Save(ctx context.Context, r Receipt) (string, error) {
-	if !validReceipt(r) || s.Directory == "" {
+	return s.save(ctx, &r)
+}
+
+// save retains the state selected under the receipt lock for the monitor.
+func (s Store) save(ctx context.Context, r *Receipt) (string, error) {
+	if !validReceipt(*r) || s.Directory == "" {
 		return "", errors.New("accepted job receipt is incomplete")
 	}
 	if err := os.MkdirAll(s.Directory, 0700); err != nil {
 		return "", err
 	}
-	path := s.Path(r)
+	path := s.Path(*r)
 	guard, err := lock.AcquireContext(ctx, path+".lock")
 	if err != nil {
 		return path, err
 	}
 	defer guard.Release()
 	if previous, readErr := readReceipt(path); readErr == nil {
-		if previous.Observation.Terminal() && r.Observation.Terminal() && previous.Observation.Status != r.Observation.Status {
-			return path, errors.New("job observation conflicts with its saved terminal outcome")
+		previousTerminal, incomingTerminal := previous.Observation.Terminal(), r.Observation.Terminal()
+		terminalConflict := previousTerminal && incomingTerminal && previous.Observation.Status != r.Observation.Status
+		// The path identifies the remote job across aliases. Replacing its owner
+		// would also leave the original pool pointing at a different credential.
+		if r.Observation.ID != "" && (previous.Environment != r.Environment || previous.CoordinationKey != r.CoordinationKey) {
+			owner := &ReceiptConflict{ConfigPath: previous.ConfigPath}
+			if terminalConflict {
+				return path, fmt.Errorf("%w: %w", ErrTerminalConflict, owner)
+			}
+			return path, owner
 		}
-		if (previous.Observation.Terminal() && !r.Observation.Terminal()) || previous.Observation.CheckedAt.After(r.Observation.CheckedAt) {
+		if terminalConflict {
+			return path, ErrTerminalConflict
+		}
+		// A local clock correction cannot undo a terminal observation.
+		keepPrevious := previousTerminal
+		if previousTerminal == incomingTerminal {
+			keepPrevious = previous.Observation.CheckedAt.After(r.Observation.CheckedAt)
+		}
+		if keepPrevious {
 			r.Observation = previous.Observation
 			r.NextCheck, r.ReadFailures, r.LastReadError = previous.NextCheck, previous.ReadFailures, previous.LastReadError
 		} else {

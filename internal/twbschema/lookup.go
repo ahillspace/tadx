@@ -46,7 +46,10 @@ const maxPaths = 5
 
 // NotFoundError reports a lookup the schema has no element or attribute for,
 // as opposed to a query that is not well formed.
-type NotFoundError struct{ message string }
+type NotFoundError struct {
+	Attribute bool // The element exists, but the requested attribute does not.
+	message   string
+}
 
 func (e *NotFoundError) Error() string { return e.message }
 
@@ -173,54 +176,56 @@ func (s *Schema) Lookup(root, element, attribute string) ([]Element, error) {
 		matches = next
 	}
 	if len(matches) == 0 {
-		return nil, &NotFoundError{fmt.Sprintf("a Tableau %s %s has no element <%s>", s.version, root, strings.Join(chain, "> <"))}
+		return nil, &NotFoundError{message: fmt.Sprintf("a Tableau %s %s has no element <%s>", s.version, root, strings.Join(chain, "> <"))}
 	}
 	// Declarations of one type describe the same element, so they are one
 	// result with every path that reaches them.
 	var out []Element
 	index := map[*complexType]int{}
-	for _, decl := range g.ordered(matches) {
+	declarations := g.ordered(matches)
+	for _, decl := range declarations {
 		i, ok := index[decl.ctype]
 		if !ok || decl.ctype == nil {
+			element, accepted := describe(decl, attribute)
+			if !accepted {
+				continue
+			}
 			i = len(out)
 			index[decl.ctype] = i
-			out = append(out, describe(decl))
+			out = append(out, element)
 		}
 		for _, path := range matches[decl].paths {
 			out[i].addPath(path)
 		}
 		out[i].PathsOmitted += matches[decl].omitted
 	}
-	if attribute == "" {
-		return out, nil
+	if len(out) == 0 {
+		return nil, s.missingAttribute(declarations, attribute)
 	}
-	var kept []Element
-	for _, element := range out {
-		declared := slices.IndexFunc(element.Attributes, func(a Attribute) bool { return a.Name == attribute })
-		switch {
-		case declared >= 0:
-			element.Attributes = []Attribute{element.Attributes[declared]}
-		case element.OpenAttributes:
-			// The element accepts the attribute without declaring a type.
-			element.Attributes = nil
-		default:
-			continue
+	return out, nil
+}
+
+func (s *Schema) missingAttribute(declarations []*elementDecl, attribute string) error {
+	first := declarations[0]
+	message := fmt.Sprintf("<%s> in the Tableau %s schema has no attribute %s", first.name, s.version, attribute)
+	// A single type can be reached by several paths. Its suggestions apply
+	// to every match only if all the declarations share that type.
+	for _, decl := range declarations[1:] {
+		if decl.ctype != first.ctype {
+			return &NotFoundError{Attribute: true, message: message}
 		}
-		kept = append(kept, element)
 	}
-	if len(kept) == 0 {
-		first := out[0]
-		names := make([]string, len(first.Attributes))
-		for i, a := range first.Attributes {
-			names[i] = a.Name
-		}
-		takes := "no attributes"
-		if len(names) > 0 {
-			takes = strings.Join(names, ", ")
-		}
-		return nil, &NotFoundError{fmt.Sprintf("<%s> in the Tableau %s schema has no attribute %s; it takes %s", first.Name, s.version, attribute, takes)}
+	var names []string
+	for _, a := range first.ctype.attrs {
+		names = append(names, a.name)
 	}
-	return kept, nil
+	if first.ctype.localAttrs {
+		names = append(names, "unqualified attributes")
+	}
+	if len(names) == 0 {
+		names = append(names, "no attributes")
+	}
+	return &NotFoundError{Attribute: true, message: message + "; it takes " + strings.Join(names, ", ")}
 }
 
 // ordered returns the matched declarations in breadth-first order, shortest
@@ -251,7 +256,7 @@ func parseChain(element string) ([]string, error) {
 	for _, part := range strings.FieldsFunc(element, func(r rune) bool { return r == '>' || r == '/' }) {
 		name := strings.Trim(strings.TrimSpace(part), "<>")
 		if name == "" || strings.ContainsAny(name, " \t@") {
-			return nil, fmt.Errorf("%q is not an element name or a chain such as worksheet > table", element)
+			return nil, fmt.Errorf("%q is not an element name or a chain of names separated by > or /", element)
 		}
 		chain = append(chain, name)
 	}
@@ -261,7 +266,7 @@ func parseChain(element string) ([]string, error) {
 	return chain, nil
 }
 
-func describe(decl *elementDecl) Element {
+func describe(decl *elementDecl, attribute string) (Element, bool) {
 	element := Element{Name: decl.name, Doc: decl.doc}
 	for _, u := range decl.uniques {
 		if len(u.selector) == 1 {
@@ -273,7 +278,7 @@ func describe(decl *elementDecl) Element {
 	ctype := decl.ctype
 	if ctype == nil {
 		element.OpenContent, element.OpenAttributes = true, true
-		return element
+		return element, true
 	}
 	element.OpenAttributes = ctype.localAttrs || ctype.anyAttrs
 	if ctype.model != nil {
@@ -284,9 +289,16 @@ func describe(decl *elementDecl) Element {
 		element.Text = ctype.text.describe()
 	}
 	for _, a := range ctype.attrs {
+		if attribute != "" && a.name != attribute {
+			continue
+		}
 		element.Attributes = append(element.Attributes, Attribute{Name: a.name, Type: a.stype.describe(), Required: a.required, Fixed: a.fixed, Doc: a.doc})
 	}
-	return element
+	if attribute != "" && len(element.Attributes) == 0 {
+		// A ##local wildcard only admits names without a namespace prefix.
+		return element, ctype.anyAttrs || ctype.localAttrs && !strings.Contains(attribute, ":")
+	}
+	return element, true
 }
 
 // open reports a model whose only children are unchecked wildcards.

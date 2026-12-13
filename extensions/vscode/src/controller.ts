@@ -1,10 +1,11 @@
+import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
 import { TadxClient, TadxError } from './cli.js';
 import { CompatibilityError, upgradeGuide, type CLICompatibility } from './compatibility.js';
 import { Inventory, message, projectPaths, type ArtifactSelection } from './inventory.js';
-import { isArtifactKind, type DownloadBatchRequest, type UploadBatchRequest, type EnvironmentProfile, type Workspace } from './model.js';
+import { isArtifactKind, type DownloadBatchRequest, type UploadBatchRequest, type EnvironmentProfile, type SiteInventory, type Workspace } from './model.js';
 import { Operations } from './operations.js';
-import { PanelManager, type PanelRequest, type PanelSnapshot } from './panels.js';
+import { PanelManager, type PanelAction, type PanelRequest, type PanelSnapshot } from './panels.js';
 import { tableauUrl, workspaceFile } from './paths.js';
 import { ActivityTree, InventoryTree } from './trees.js';
 import { SetupService, type VerifiedCliRelease } from './setup.js';
@@ -23,9 +24,12 @@ export class Controller implements vscode.Disposable {
   private readonly setup: SetupService;
   private readonly output = vscode.window.createOutputChannel('TADX');
   private readonly resources: vscode.Disposable[] = [];
+  private readonly cacheRefreshes = new Map<string, Promise<SiteInventory>>();
   private readonly sites: InventoryTree;
   private readonly workspaces: InventoryTree;
   private readonly activity = new ActivityTree();
+  private readonly failedSaves = new Set<string>();
+  private starting = true;
   private choosing = false;
   private disposed = false;
 
@@ -40,16 +44,24 @@ export class Controller implements vscode.Disposable {
     this.sites = new InventoryTree(this.inventory, 'sites');
     this.workspaces = new InventoryTree(this.inventory, 'workspaces');
     this.operations = new Operations(this.client, {
-      confirm: async title => {
-        const result = await vscode.window.showWarningMessage(`${title}: review the preview in the editor, then select Run.`, 'Run', 'Cancel');
-        return result === 'Run' && !this.disposed;
+      includeLocalChanges: async () => {
+        const answer = await vscode.window.showWarningMessage('This artifact contains local changes.', { modal: true, detail: 'Deleting it also removes those local changes. A deletion preview follows.' }, 'Include local changes');
+        return answer === 'Include local changes';
+      },
+      confirm: async (title, preview) => {
+        const result = await vscode.window.showWarningMessage(`${title}\n${preview.summary}\nReview the preview in the editor, then select Run.`, 'Run', 'Cancel');
+        if (result !== 'Run' || this.disposed) return false;
+        if (this.panels.isCurrentOperation(preview)) return true;
+        void vscode.window.showInformationMessage('The preview was closed or replaced. Start the action again to review a new preview.');
+        return false;
       },
       display: operation => this.panels.showOperation(operation),
+      afterDownloadAttempt: async workspace => { await this.inventory.loadWorkspace(workspace, true); },
       changed: entries => {
         this.activity.entries = entries;
         this.activity.refresh();
         this.update();
-        void context.workspaceState.update('operations', this.operations.receipts());
+        void this.saveState('operations', this.operations.receipts());
       },
     });
     this.resources.push(this.output, this.inventory, this.panels, this.operations, this.sites, this.workspaces, this.activity);
@@ -65,17 +77,21 @@ export class Controller implements vscode.Disposable {
     );
     this.registerCommands();
     this.operations.restore(context.workspaceState.get('operations'));
-    this.ready = this.refreshCompatibility();
+    this.ready = this.refreshCompatibility().finally(() => { this.starting = false; });
   }
 
   getSnapshot(): PanelSnapshot { return this.inventory.snapshot(this.operations.busy || this.choosing); }
   getCompatibility(): CLICompatibility | undefined { return this.client.compatibilityReport; }
 
+  private logCompatibility(report: CLICompatibility): void {
+    this.output.appendLine(`TADX ${report.version}: ${report.issues.length ? report.issues.join('; ') : 'extension command capabilities available'}.`);
+  }
+
   async refreshCompatibility(): Promise<void> {
     if (!vscode.workspace.isTrusted || this.disposed) return;
     try {
       const report = await this.client.checkCompatibility();
-      this.output.appendLine(`TADX ${report.version}: ${report.issues.length ? report.issues.join('; ') : 'extension command capabilities available'}.`);
+      this.logCompatibility(report);
       if (report.issues.length) {
         void vscode.window.showWarningMessage(`TADX ${report.version} has limited extension support: ${report.issues.join('; ')}. Supported commands remain available.`, 'TADX CLI Setup', 'Upgrade Guide')
           .then(action => action === 'TADX CLI Setup' ? vscode.commands.executeCommand('tadx.cliStatus')
@@ -98,13 +114,31 @@ export class Controller implements vscode.Disposable {
     this.panels.update(this.getSnapshot());
     this.sites.refresh();
     this.workspaces.refresh();
-    void this.context.workspaceState.update('selection', { site: this.inventory.selectedSite, workspace: this.inventory.selectedWorkspace });
+    void this.saveState('selection', { site: this.inventory.selectedSite, workspace: this.inventory.selectedWorkspace });
+  }
+  private async saveState(key: 'operations' | 'selection', value: unknown): Promise<void> {
+    try {
+      await this.context.workspaceState.update(key, value);
+      this.failedSaves.delete(key);
+    } catch (error) {
+      if (this.disposed || this.failedSaves.has(key)) return;
+      if (key === 'operations' && Array.isArray(value) && !value.length) {
+        this.output.appendLine(`Could not clear TADX operation references. ${message(error)}`);
+        return;
+      }
+      this.failedSaves.add(key);
+      const warning = key === 'operations'
+        ? 'TADX could not save operation references. Copy operation IDs from Activity before reloading the window.'
+        : 'TADX could not save your site and workspace selection. It may be lost on reload.';
+      this.output.appendLine(`${warning} ${message(error)}`);
+      void vscode.window.showWarningMessage(warning);
+    }
   }
   private registerCommands(): void {
-    const register = (name: string, handler: (arg?: unknown) => unknown | Promise<unknown>): void => {
-      this.resources.push(vscode.commands.registerCommand(`tadx.${name}`, (arg?: unknown) => this.run(async () => { await handler(arg); })));
+    const register = (name: string, handler: (arg?: unknown) => unknown, timing?: 'immediate'): void => {
+      this.resources.push(vscode.commands.registerCommand(`tadx.${name}`, (arg?: unknown) => this.run(() => handler(arg), timing)));
     };
-    register('refresh', () => this.refreshCompatibility());
+    register('refresh', () => this.starting ? this.ready : this.refreshCompatibility(), 'immediate');
     register('cliStatus', () => this.exclusive(() => this.cliStatus()));
     register('installCli', () => this.exclusive(() => this.setupCli('install')));
     register('updateCli', () => this.exclusive(() => this.setupCli('update')));
@@ -120,7 +154,7 @@ export class Controller implements vscode.Disposable {
     register('openArtifact', async arg => { this.panels.showArtifact(await this.resolveKey(arg)); });
     for (const action of ['download', 'upload', 'openRemote', 'openPayload', 'openMetadata', 'reveal', 'move', 'delete'] as const) {
       register(action, async arg => {
-        const key = await this.resolveKey(arg, action === 'download' ? 'remote' : action === 'openRemote' ? 'remote' : 'local');
+        const key = await this.resolveKey(arg, action);
         if (action === 'download' || action === 'upload') await this.handle({ action, keys: [key] });
         else await this.handle({ action, key });
       });
@@ -131,11 +165,11 @@ export class Controller implements vscode.Disposable {
       const entry = this.operations.entries.find(item => item.key === key);
       if (!entry) return;
       if (entry.operationId) {
-        await this.withProgress('Checking TADX operation', () => this.operations.inspect(entry.key));
-        if (entry.state === 'succeeded' || entry.state === 'partial') await this.inventory.refresh();
+        const state = await this.withProgress('Checking TADX operation', signal => this.operations.inspect(entry.key, signal));
+        if (state === 'succeeded' || state === 'partial') await this.inventory.refresh();
       } else this.operations.display(entry);
     });
-    register('showOutput', () => this.output.show());
+    register('showOutput', () => this.output.show(), 'immediate');
   }
 
   private verifiedRelease(): VerifiedCliRelease {
@@ -151,7 +185,11 @@ export class Controller implements vscode.Disposable {
       const installed = await this.setup.inspect(this.client.executable);
       const report = this.getCompatibility();
       detail = `TADX ${installed.version} at ${installed.executablePath}. ${installed.managed ? 'Shared user installation.' : 'Custom installation; updates remain with its owner.'}`;
-      if (report?.issues.length) detail += ` Limited support: ${report.issues.join('; ')}.`;
+      if (report?.version === installed.version) {
+        detail += ` Last compatibility check: ${report.issues.length ? report.issues.join('; ') : 'all required commands available'}.`;
+      } else {
+        detail += ' Compatibility unverified for this version. Run TADX: Reload Inventory.';
+      }
     } catch (error) { detail = message(error); }
     const host = vscode.env.remoteName ? `Remote workspace host (${vscode.env.remoteName})` : 'Local workspace host';
     const choice = await vscode.window.showQuickPick([
@@ -171,13 +209,14 @@ export class Controller implements vscode.Disposable {
     const picked = await vscode.window.showOpenDialog({ title: 'Choose TADX on this workspace host', openLabel: 'Use TADX',
       canSelectFiles: true, canSelectFolders: false, canSelectMany: false });
     if (!picked?.[0]) return;
-    const installation = await this.setup.inspect(picked[0].fsPath);
-    const report = await new TadxClient(installation.executablePath).checkCompatibility();
+    const executable = picked[0].fsPath;
+    if (!isAbsolute(executable)) throw new Error('Choose an absolute path to a TADX executable.');
+    const report = await new TadxClient(executable).checkCompatibility();
     if (report.issues.length) {
       const choice = await vscode.window.showWarningMessage(`TADX ${report.version} has limited support: ${report.issues.join('; ')}.`, 'Use Supported Features', 'Cancel');
       if (choice !== 'Use Supported Features') return;
     }
-    await vscode.workspace.getConfiguration('tadx').update('executablePath', installation.executablePath, vscode.ConfigurationTarget.Global);
+    await vscode.workspace.getConfiguration('tadx').update('executablePath', executable, vscode.ConfigurationTarget.Global);
   }
 
   private async setupCli(action: 'install' | 'update'): Promise<void> {
@@ -194,38 +233,57 @@ export class Controller implements vscode.Disposable {
     if (stopped !== 'All TADX Work Has Finished' || this.disposed) return;
     const verb = action === 'install' ? 'Install' : plan.currentVersion?.replace(/^v/, '') === release.version ? 'Repair' : 'Update';
     const approved = await vscode.window.showWarningMessage(`${verb} TADX ${release.version} at ${plan.executablePath}?`,
-      { modal: true, detail: `This installs the verified CLI archive and refreshes bundled agent Guidance for detected supported tools on this workspace host.${plan.currentVersion ? ` Current version: ${plan.currentVersion}.` : ''}\nPATH changes: ${choices.some(item => item.id === 'path') ? 'enabled' : 'disabled'}. Shell completion changes: ${choices.some(item => item.id === 'completion') ? 'enabled' : 'disabled'}.` },
+      { modal: true, detail: `This installs the verified CLI archive and refreshes bundled agent Guidance for detected supported tools on this workspace host. If no supported tools are detected, portable Guidance is installed in ~/.agents/skills.${plan.currentVersion ? ` Current version: ${plan.currentVersion}.` : ''}\nPATH changes: ${choices.some(item => item.id === 'path') ? 'enabled' : 'disabled'}. Shell completion changes: ${choices.some(item => item.id === 'completion') ? 'enabled' : 'disabled'}.` },
       `${verb} CLI and Guidance`);
     if (approved !== `${verb} CLI and Guidance` || this.disposed) return;
     const installed = await this.client.withMaintenance(() => this.withProgress(`${verb} TADX ${release.version}`, signal => this.setup.execute(plan, {
       guidanceConsent: true, otherTransfersStopped: true, modifyPath: choices.some(item => item.id === 'path'), completion: choices.some(item => item.id === 'completion'),
     }, signal)));
-    const report = await new TadxClient(installed.executablePath).checkCompatibility();
-    this.output.appendLine(`Installed TADX ${installed.version}: ${report.issues.length ? report.issues.join('; ') : 'extension command capabilities available'}.`);
-    await vscode.workspace.getConfiguration('tadx').update('executablePath', installed.executablePath, vscode.ConfigurationTarget.Global);
-    if (this.client.executable === installed.executablePath) await this.refreshCompatibility();
+    const confirmed = `Installed TADX ${installed.version} at ${installed.executablePath} and refreshed bundled Guidance.`;
+    this.output.appendLine(confirmed);
+    const recovery = 'After resolving this, run Choose TADX Executable to select the installed CLI.';
+    // A managed update has already resolved the active executable, including a PATH lookup.
+    const client = action === 'update' || this.client.executable === installed.executablePath
+      ? this.client : new TadxClient(installed.executablePath);
+    let report: CLICompatibility;
+    try {
+      report = await client.checkCompatibility();
+    } catch (error) {
+      throw new CompatibilityError(`${confirmed} Compatibility check failed. ${message(error)} ${recovery}`);
+    } finally {
+      if (client === this.client) await this.inventory.refresh();
+    }
+    this.logCompatibility(report);
+    try {
+      await vscode.workspace.getConfiguration('tadx').update('executablePath', installed.executablePath, vscode.ConfigurationTarget.Global);
+    } catch (error) {
+      throw new Error(`${confirmed} Could not save the executable setting. ${message(error)} ${recovery}`, { cause: error });
+    }
     await vscode.window.showInformationMessage(`TADX ${installed.version} and bundled Guidance are installed.${report.issues.length ? ' Some extension capabilities remain unavailable; see TADX Output.' : ''}`);
   }
 
-  private async resolveKey(arg: unknown, location?: 'local' | 'remote'): Promise<string> {
+  private async resolveKey(arg: unknown, action?: PanelAction): Promise<string> {
     const key = keyArgument(arg);
     if (key) return key;
-    await this.ready;
-    const choices = this.getSnapshot().artifacts.filter(row => !location || row.sourceKind === (location === 'remote' ? 'sites' : 'workspaces'))
+    const choices = this.getSnapshot().artifacts.filter(row => !action || row.actions.includes(action))
       .map(row => ({ label: row.name, description: `${row.kind} · ${row.sourceId}`, detail: row.path ?? row.location, key: row.key }));
     const selected = await vscode.window.showQuickPick(choices, { title: 'Choose an exact artifact', matchOnDescription: true, matchOnDetail: true });
     return selected?.key ?? '';
   }
+  private requireDiscovery(kind: 'sites' | 'workspaces'): void {
+    const failure = this.inventory.errors.get(kind);
+    if (failure !== undefined) throw new Error(`${failure} Run Reload Inventory and try again.`);
+  }
   private async openBulkActions(kind: 'sites' | 'workspaces', source?: string): Promise<void> {
-    await this.ready;
+    this.requireDiscovery(kind);
     source ??= kind === 'sites'
       ? this.inventory.selectedSite ?? this.inventory.environments[0]?.alias
       : this.inventory.selectedWorkspace ?? this.inventory.workspaces[0]?.name;
-    if (source) {
-      if (kind === 'sites') await this.inventory.selectSite(source);
-      else await this.inventory.selectWorkspace(source);
-    }
+    // Selection validates synchronously. A late read can populate rows but must never navigate.
+    let loading: Promise<boolean> | undefined;
+    if (source) loading = kind === 'sites' ? this.inventory.selectSite(source) : this.inventory.selectWorkspace(source);
     this.panels.showInventory(kind, source);
+    await loading;
   }
   private selection(key: string): ArtifactSelection {
     const selection = this.inventory.selection(key);
@@ -254,10 +312,11 @@ export class Controller implements vscode.Disposable {
     if (!('key' in request) || !request.key) return;
     const selection = this.selection(request.key);
     if (request.action === 'showArtifact') { this.panels.showArtifact(request.key); return; }
+    if (!selection.actions.includes(request.action)) throw new Error('This action is unavailable for the selected artifact. Reload the inventory and select it again.');
     if (request.action === 'openRemote') {
       if (selection.location !== 'remote') throw new Error('Select a remote artifact.');
       const url = tableauUrl(selection.artifact.webpageUrl, selection.environment.serverUrl);
-      await vscode.env.openExternal(vscode.Uri.parse(url.toString()));
+      if (!await vscode.env.openExternal(vscode.Uri.parse(url.toString()))) throw new Error('VS Code could not open the Tableau link in your browser.');
       return;
     }
     if (selection.location !== 'local') throw new Error('Select an exact local artifact.');
@@ -268,8 +327,13 @@ export class Controller implements vscode.Disposable {
     const relative = request.action === 'openPayload' ? selection.artifact.canonicalPath : request.action === 'openMetadata'
       ? selection.artifact.path && `${selection.artifact.path}/metadata.json` : selection.artifact.path;
     const target = vscode.Uri.file(await workspaceFile(selection.workspace.root, relative));
-    if (request.action === 'reveal') await vscode.commands.executeCommand('revealInExplorer', target);
-    else await vscode.commands.executeCommand('vscode.open', target);
+    if (request.action === 'reveal') {
+      if (!vscode.workspace.getWorkspaceFolder(target)) {
+        await vscode.window.showInformationMessage(`This artifact is outside the open VS Code folders. Use File > Open Folder to open ${target.fsPath}`);
+        return;
+      }
+      await vscode.commands.executeCommand('revealInExplorer', target);
+    } else await vscode.commands.executeCommand('vscode.open', target);
   }
 
   private async download(keys: string[]): Promise<void> {
@@ -290,8 +354,7 @@ export class Controller implements vscode.Disposable {
     const request: DownloadBatchRequest = { environment: first.environment.alias, workspace: workspace.name,
       items: selected.map(item => ({ kind: item.artifact.kind, id: item.artifact.id })), overwrite: chosen.some(item => item.id === 'overwrite'),
       ...(selected.some(item => item.artifact.kind === 'workbook') ? { includeExtract: chosen.some(item => item.id === 'extract'), includePds: chosen.some(item => item.id === 'pds') } : {}) };
-    try { await this.withProgress('Preparing TADX download', () => this.operations.download(request), () => this.operations.cancel()); }
-    finally { await this.inventory.loadWorkspace(workspace.name, true); }
+    await this.withProgress('Preparing TADX download', () => this.operations.download(request), () => this.operations.cancel());
   }
 
   private async upload(keys: string[]): Promise<void> {
@@ -303,52 +366,46 @@ export class Controller implements vscode.Disposable {
       return { kind: item.artifact.kind, path: item.artifact.path };
     });
     let environment: EnvironmentProfile | undefined;
-    let project: { id: string; path: string } | undefined;
-    let step = 1;
     while (true) {
-      if (step === 1) {
+      if (!environment) {
         const picked = await pick('Upload: choose destination site', this.environmentChoices(), 1, 3, false);
         if (!picked || picked === back) return;
         environment = picked;
-        project = undefined;
-        step = 2;
       }
-      if (step === 2 && environment) {
-        await this.inventory.loadSite(environment.alias, true);
-        let inventory = this.inventory.sites.get(environment.alias);
-        if (!inventory?.projects.length) {
-          const action = await vscode.window.showInformationMessage('No destination projects are cached for this site.', 'Refresh Site Cache');
-          if (action !== 'Refresh Site Cache') return;
-          await this.refreshCache(environment.alias);
-          inventory = this.inventory.sites.get(environment.alias);
-          if (!inventory?.projects.length) return;
-        }
-        const paths = projectPaths(inventory.projects);
-        const choices = inventory.projects.map(item => ({ label: paths.get(item.id) ?? item.name, description: item.id, value: { id: item.id, path: paths.get(item.id) ?? item.name } }))
-          .sort((a, b) => a.label.localeCompare(b.label));
-        const picked = await pick(`Upload to ${environment.alias}: choose project`, choices, 2, 3, true);
-        if (picked === back) { step = 1; continue; }
-        if (!picked) return;
-        project = picked;
+      let inventory = await this.inventory.reloadSite(environment.alias);
+      if (inventory.projectError) throw new Error(inventory.projectError);
+      if (!inventory.projects.length) {
+        const action = await vscode.window.showInformationMessage('No destination projects are cached for this site.', 'Refresh Site Cache');
+        if (action !== 'Refresh Site Cache') return;
+        const refreshed = await this.refreshCache(environment.alias);
+        if (refreshed?.projectError) throw new Error(refreshed.projectError);
+        if (!refreshed?.projects.length) return;
+        inventory = refreshed;
       }
-      if (!environment || !project) return;
+      const paths = projectPaths(inventory.projects);
+      const choices = inventory.projects.map(item => {
+        const path = paths.get(item.id) ?? item.name;
+        return { label: path, description: item.id, value: { id: item.id, path } };
+      }).sort((a, b) => a.label.localeCompare(b.label));
+      const project = await pick(`Upload to ${environment.alias}: choose project`, choices, 2, 3, true);
+      if (project === back) { environment = undefined; continue; }
+      if (!project) return;
       const mode = await pick<'create' | 'overwrite'>('Upload: choose conflict behavior', [
         { label: 'Create new content', description: 'Stop if the name already exists in this project.', value: 'create' },
         { label: 'Overwrite matching content', description: 'Replace an exact same-name match in this project.', value: 'overwrite' },
       ], 3, 3, true);
-      if (mode === back) { step = 2; continue; }
+      if (mode === back) continue;
       if (!mode) return;
       const request: UploadBatchRequest = { environment: environment.alias, workspace: first.workspace.name, items, projectId: project.id, mode };
       const status = await this.client.mutationStatus(environment.alias);
       const sites = Array.isArray(status.sites) ? status.sites : [];
-      const consent = sites.find((item: unknown) => isObject(item) && item.environment === environment!.alias);
+      const consent = sites.find((item: unknown) => isObject(item) && item.environment === request.environment);
       if (!isObject(consent) || consent.enabled !== true || typeof status.restriction === 'string') {
         const preview = await this.withProgress('Preparing read-only upload preview', signal => this.operations.previewUpload(request, signal));
         this.panels.showOperation({ title: 'Upload preview', state: 'preview', summary: typeof status.restriction === 'string' ? status.restriction : 'Remote mutations are disabled for this site. This extension does not change saved consent.', details: JSON.stringify(preview, null, 2) });
         return;
       }
-      try { await this.withProgress('Preparing TADX upload', () => this.operations.upload(request, project!.path), () => this.operations.cancel()); }
-      finally { await this.inventory.loadSite(environment.alias, true); }
+      await this.withProgress('Preparing TADX upload', () => this.operations.upload(request, project.path), () => this.operations.cancel());
       return;
     }
   }
@@ -361,18 +418,13 @@ export class Controller implements vscode.Disposable {
       const ran = await this.operations.move({ workspace: selection.workspace.name, destination: destination.name, artifact: selection.artifact.path });
       if (ran) await Promise.all([this.inventory.loadWorkspace(selection.workspace.name, true), this.inventory.loadWorkspace(destination.name, true)]);
     } else {
-      let force = false;
-      if (selection.artifact.state === 'dirty') {
-        const answer = await vscode.window.showWarningMessage('This artifact contains local changes.', { modal: true, detail: 'Deleting it also removes those local changes. A deletion preview follows.' }, 'Include local changes');
-        if (answer !== 'Include local changes') return;
-        force = true;
-      }
-      const ran = await this.operations.delete({ workspace: selection.workspace.name, artifact: selection.artifact.path, force });
+      const ran = await this.operations.delete({ workspace: selection.workspace.name, artifact: selection.artifact.path }, selection.artifact.state === 'dirty');
       if (ran) await this.inventory.loadWorkspace(selection.workspace.name, true);
     }
   }
 
   private environmentChoices(): Choice<EnvironmentProfile>[] {
+    this.requireDiscovery('sites');
     return this.inventory.environments.filter(environment => environment.status !== 'invalid').map(environment => ({
       label: environment.alias, description: environment.default ? 'CLI default' : '', detail: `${environment.serverUrl ?? ''} / ${environment.siteContentUrl || 'Default site'}`, value: environment,
     }));
@@ -383,13 +435,14 @@ export class Controller implements vscode.Disposable {
     if (workspace) await this.inventory.selectWorkspace(workspace.name);
   }
   private async workspacePicker(title: string, exclude?: string): Promise<Workspace | undefined> {
+    this.requireDiscovery('workspaces');
     const choices = this.inventory.workspaces.filter(workspace => workspace.available && workspace.manifestValid && workspace.name !== exclude)
       .map(workspace => ({ label: workspace.name, description: workspace.default ? 'Default' : '', value: workspace }));
     if (!choices.length) { await vscode.window.showInformationMessage('No available TADX workspace is registered. Create or register one with the TADX CLI, then reload inventory.'); return; }
     const selected = await pick(title, choices);
     return selected === back ? undefined : selected;
   }
-  private async refreshCache(alias?: string): Promise<void> {
+  private async refreshCache(alias?: string): Promise<SiteInventory | undefined> {
     await this.ready;
     if (!alias) {
       const environment = await pick('Refresh site cache', this.environmentChoices());
@@ -398,11 +451,19 @@ export class Controller implements vscode.Disposable {
     }
     if (!alias) return;
     if (!this.inventory.environments.some(environment => environment.alias === alias)) throw new Error('The selected environment is no longer configured. Reload the inventory.');
-    await this.withProgress(`Refreshing ${alias} inventory from Tableau`, signal => this.client.refreshCache(alias!, signal));
-    await this.inventory.loadSite(alias, true);
+    const site = alias;
+    const pending = this.cacheRefreshes.get(site);
+    if (pending) return pending;
+    const refresh = this.withProgress(`Refreshing ${site} inventory from Tableau`, signal => this.client.refreshCache(site, signal))
+      .then(() => this.inventory.reloadSite(site))
+      .finally(() => { this.cacheRefreshes.delete(site); });
+    this.cacheRefreshes.set(site, refresh);
+    return refresh;
   }
   private async exclusive(task: () => Promise<void>): Promise<void> {
     if (this.choosing || this.operations.busy) throw new Error('Finish or cancel the current action before starting another.');
+    // Setup inspections and executable selection can launch processes outside the active client.
+    this.client.assertMaintenanceClear();
     this.choosing = true;
     this.update();
     try { await task(); } finally { this.choosing = false; this.update(); }
@@ -414,10 +475,12 @@ export class Controller implements vscode.Disposable {
       try { return await task(abort.signal); } finally { disposable.dispose(); }
     });
   }
-  private async run(task: () => Promise<void>): Promise<void> {
+  private async run(task: () => unknown, timing?: 'immediate'): Promise<void> {
     if (!vscode.workspace.isTrusted) { await vscode.window.showInformationMessage('Trust this workspace to run TADX.'); return; }
-    try { await this.ready; await task(); }
-    catch (error) {
+    try {
+      if (timing !== 'immediate') await this.ready;
+      await task();
+    } catch (error) {
       this.output.appendLine(message(error));
       if (error instanceof TadxError && error.document) this.output.appendLine(JSON.stringify(error.document, null, 2));
       const recovery = error instanceof CompatibilityError || error instanceof TadxError && error.reason === 'start';

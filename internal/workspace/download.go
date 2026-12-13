@@ -62,6 +62,10 @@ func (d *Downloads) File(ctx context.Context, download func(io.Writer) error) (_
 		if err := d.open(ctx); err != nil {
 			return "", err
 		}
+	} else if d.use != nil {
+		if err := d.use.validate(); err != nil {
+			return "", err
+		}
 	}
 	file, err := os.CreateTemp(d.directory, "payload-")
 	if err != nil {
@@ -107,13 +111,15 @@ func (d *Downloads) open(ctx context.Context) error {
 		d.directory = directory
 		return nil
 	}
-	use, err := beginWorkspaceUse(ctx, d.root, false)
+	use, err := beginWorkspaceUse(ctx, Record{Root: d.root}, false)
 	if err != nil {
 		return err
 	}
+	var held *lock.Handle
 	success := false
 	defer func() {
 		if !success {
+			_ = held.Release()
 			_ = use.release()
 		}
 	}()
@@ -121,18 +127,19 @@ func (d *Downloads) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	held, err := lock.AcquireSharedContext(ctx, filepath.Join(control, downloadLockName))
+	held, err = lock.AcquireSharedContext(ctx, filepath.Join(control, downloadLockName))
 	if err != nil {
 		return fmt.Errorf("lock workspace download state: %w", err)
 	}
+	if err := use.validate(); err != nil {
+		return err
+	}
 	parent := filepath.Join(control, "tmp")
 	if err := realDirectory(parent, ".tadx/tmp", true); err != nil {
-		_ = held.Release()
 		return err
 	}
 	directory, err := os.MkdirTemp(parent, "download-")
 	if err != nil {
-		_ = held.Release()
 		return fmt.Errorf("create workspace download directory: %w", err)
 	}
 	d.root, d.held, d.directory, d.use = use.root, held, directory, use

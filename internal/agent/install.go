@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -46,10 +47,34 @@ type packagePlan struct {
 	files     map[string][]byte
 	before    string
 	stage     string
+	withdrawn string
 	backup    string
 	committed bool
 	remove    bool
 	hidden    bool
+}
+
+// Share current bundle fingerprints across both roots in a single operation.
+type bundleDigests map[string]string
+
+func (digests bundleDigests) removalStatus(name, before string, known bool) (string, error) {
+	if before == "" {
+		return "absent", nil
+	}
+	if known {
+		return "remove", nil
+	}
+	if _, ok := digests[name]; !ok {
+		files, err := readBundle(name)
+		if err != nil {
+			return "", err
+		}
+		digests[name] = bundleFingerprint(files)
+	}
+	if before == digests[name] {
+		return "remove", nil
+	}
+	return "divergent", nil
 }
 
 // Uninstall removes bundled packages from one supported agent target.
@@ -79,13 +104,10 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 		return Result{}, err
 	}
 	var plans []*packagePlan
+	digests := bundleDigests{}
 	result := Result{Status: "unchanged"}
 	for _, name := range []string{"tadx", "tadx-pulse"} {
 		if err := ctx.Err(); err != nil {
-			return Result{}, err
-		}
-		files, err := readBundle(name)
-		if err != nil {
 			return Result{}, err
 		}
 		destination := path.Join(base, name)
@@ -93,16 +115,14 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 		if err != nil {
 			return Result{}, fmt.Errorf("cannot inspect %s: %s", name, err)
 		}
-		status := "remove"
-		if before == "" {
-			status = "absent"
-		} else if before != bundleFingerprint(files) && before != receipt.Packages[name] {
-			status = "divergent"
+		status, err := digests.removalStatus(name, before, before == receipt.Packages[name])
+		if err != nil {
+			return Result{}, err
 		}
 		plans = append(plans, &packagePlan{skill: Skill{Name: name, Status: status, Path: destination, SHA256: before}, before: before})
 	}
 	if target == "codex" {
-		legacy, err := legacyPlans(ctx, root)
+		legacy, err := legacyPlans(ctx, root, digests)
 		if err != nil {
 			return Result{}, err
 		}
@@ -121,6 +141,12 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 	for _, plan := range plans {
 		changed = changed || plan.before != ""
 	}
+	unlock, warnings, err := lockPackagesAndCleanStages(root, base, changed && target == "codex")
+	if err != nil {
+		return Result{}, err
+	}
+	defer unlock()
+	result.Warnings = warnings
 	if !changed {
 		for _, plan := range plans {
 			if !plan.hidden {
@@ -129,12 +155,6 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 		}
 		return result, nil
 	}
-	unlock, err := lockPackages(root, target, base)
-	if err != nil {
-		return Result{}, err
-	}
-	defer unlock()
-	result.Warnings = append(result.Warnings, removeAbandonedStages(root, base)...)
 	if err := legacyOwnershipUnchanged(root, plans); err != nil {
 		return Result{}, err
 	}
@@ -152,7 +172,7 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 			plan := plans[index]
 			if plan.stage != "" {
 				if err := in.renamePackage(root, plan.stage, plan.skill.Path); err != nil {
-					return Result{Status: "partial", Skills: uninstallRollbackStates(plans), Warnings: result.Warnings}, errors.New("uninstall failed and rollback is incomplete; inspect target packages")
+					return Result{Status: "partial", Skills: uninstallRollbackStates(root, plans), Warnings: result.Warnings}, errors.New("uninstall failed and rollback is incomplete; inspect target packages")
 				}
 				plan.stage = ""
 			}
@@ -197,9 +217,8 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 			plan.stage = ""
 			result.Warnings = append(result.Warnings, "Divergent "+plan.skill.Name+" package retained as a backup; use --full for its home-relative path")
 		} else {
-			in.cleanupRemoval(root, plan, &result)
+			in.cleanupRemoval(root, plan, plan.stage, &result)
 			plan.stage = ""
-			plan.skill.Status = "removed"
 		}
 		result.Skills = append(result.Skills, plan.skill)
 	}
@@ -210,11 +229,8 @@ func (in Installer) Uninstall(ctx context.Context, target string, preview, force
 // Install stages complete packages before replacing destinations.
 // Replacements retain the previous directory as a recoverable backup.
 func (in Installer) Install(ctx context.Context, target string, preview, force bool) (Result, error) {
-	if target == "auto" {
-		return in.installAuto(ctx, preview, force)
-	}
 	base, ok := agenttarget.TargetPath(target)
-	if !ok {
+	if target != "auto" && !ok {
 		return Result{}, errors.New("unsupported agent target")
 	}
 	if in.Home == nil {
@@ -229,6 +245,13 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 		return Result{}, errors.New("cannot open the user home directory")
 	}
 	defer root.Close()
+	if target == "auto" {
+		return in.installAuto(ctx, root, preview)
+	}
+	return in.installTarget(ctx, root, base, preview, target == "codex")
+}
+
+func (in Installer) installTarget(ctx context.Context, root *os.Root, base string, preview, migrateLegacy bool) (Result, error) {
 	if err := checkParents(root, base); err != nil {
 		return Result{}, err
 	}
@@ -237,6 +260,7 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 		return Result{}, err
 	}
 	var plans []*packagePlan
+	digests := bundleDigests{}
 	for _, name := range []string{"tadx", "tadx-pulse"} {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -248,9 +272,11 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 		destination := path.Join(base, name)
 		before, err := fingerprint(root, destination)
 		if err != nil {
-			return Result{}, fmt.Errorf("cannot inspect %s: %s", name, err)
+			failed := Skill{Name: name, Path: destination, Status: "failed"}
+			return Result{Status: "failed", Skills: []Skill{failed}}, fmt.Errorf("cannot inspect %s: %s", name, err)
 		}
 		digest := bundleFingerprint(files)
+		digests[name] = digest
 		status := "install"
 		if before == digest {
 			status = "unchanged"
@@ -262,8 +288,8 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 		}
 		plans = append(plans, &packagePlan{skill: Skill{Name: name, Status: status, Path: destination, SHA256: digest, Files: len(files)}, files: files, before: before})
 	}
-	if target == "codex" {
-		legacy, err := legacyPlans(ctx, root)
+	if migrateLegacy {
+		legacy, err := legacyPlans(ctx, root, digests)
 		if err != nil {
 			return Result{}, err
 		}
@@ -289,12 +315,12 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 	if err := checkParents(root, base); err != nil {
 		return Result{}, err
 	}
-	unlock, err := lockPackages(root, target, base)
+	unlock, warnings, err := lockPackagesAndCleanStages(root, base, migrateLegacy)
 	if err != nil {
 		return Result{}, err
 	}
 	defer unlock()
-	result.Warnings = append(result.Warnings, removeAbandonedStages(root, base)...)
+	result.Warnings = warnings
 	if err := legacyOwnershipUnchanged(root, plans); err != nil {
 		return Result{}, err
 	}
@@ -340,22 +366,60 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 		}
 	}
 	rollback := func(cause error) (Result, error) {
-		incomplete := errors.New("installation failed and rollback is incomplete; inspect target packages and .tadx-skill-backups")
+		incomplete := false
 		for index := len(plans) - 1; index >= 0; index-- {
 			plan := plans[index]
 			if plan.committed {
-				// Move the new package back into its owned staging location.
-				if err := in.renamePackage(root, plan.skill.Path, plan.stage); err != nil {
-					return Result{Status: "partial", Skills: rollbackStates(plans), Warnings: result.Warnings}, incomplete
+				// Withdraw outside automatic stage cleanup until we know the
+				// package still contains only the files we installed.
+				withdrawn, err := removalDestination(root, plan)
+				if err != nil || in.renamePackage(root, plan.skill.Path, withdrawn) != nil {
+					incomplete = true
+					break
+				}
+				current, err := fingerprint(root, withdrawn)
+				// A missing withdrawal needs neither return nor later cleanup.
+				if err == nil && current == plan.skill.SHA256 {
+					plan.withdrawn = withdrawn
+				} else if err != nil || current != "" {
+					plan.skill.SHA256, plan.skill.Files = current, 0
+					if err := in.renamePackage(root, withdrawn, plan.skill.Path); err != nil {
+						plan.committed = false
+						if _, err := root.Lstat(withdrawn); !errors.Is(err, fs.ErrNotExist) {
+							result.Warnings = append(result.Warnings, "Inspect the retained "+plan.skill.Name+" package at "+withdrawn)
+						}
+					}
+					incomplete = true
+					break
 				}
 				plan.committed = false
 			}
 			if plan.backup != "" {
 				if err := in.renamePackage(root, plan.backup, plan.skill.Path); err != nil {
-					return Result{Status: "partial", Skills: rollbackStates(plans), Warnings: result.Warnings}, incomplete
+					incomplete = true
+					break
 				}
 				plan.backup = ""
 			}
+		}
+		// Open files can still be saved while restoring this or another package.
+		// Recheck each withdrawal just before disposal even if rollback stopped early.
+		for _, plan := range plans {
+			if plan.withdrawn == "" {
+				continue
+			}
+			current, err := fingerprint(root, plan.withdrawn)
+			if err == nil && current == "" {
+				continue
+			}
+			if err == nil && current == plan.skill.SHA256 && root.RemoveAll(plan.withdrawn) == nil {
+				continue
+			}
+			result.Warnings = append(result.Warnings, "Inspect the retained "+plan.skill.Name+" package at "+plan.withdrawn)
+			incomplete = true
+		}
+		if incomplete {
+			return Result{Status: "partial", Skills: rollbackStates(plans), Warnings: result.Warnings}, errors.New("installation failed and rollback is incomplete; inspect target packages and .tadx-skill-backups")
 		}
 		return Result{}, cause
 	}
@@ -408,6 +472,7 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 		if err := in.renamePackage(root, plan.stage, plan.skill.Path); err != nil {
 			return rollback(packageFilesystemError("commit the staged skill package", plan.skill.Name, err))
 		}
+		plan.stage = ""
 		plan.committed = true
 		plan.skill.Status = "installed"
 		if plan.backup != "" {
@@ -415,14 +480,10 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 			plan.skill.Backup = plan.backup
 		}
 	}
-	packages := map[string]string{}
-	for _, plan := range plans {
-		if !plan.remove {
-			packages[plan.skill.Name] = plan.skill.SHA256
+	if !maps.Equal(receipt.Packages, digests) {
+		if err := in.writeReceipt(root, base, digests); err != nil {
+			return rollback(err)
 		}
-	}
-	if err := in.writeReceipt(root, base, packages); err != nil {
-		return rollback(err)
 	}
 	if changed {
 		result.Status = "installed"
@@ -434,10 +495,7 @@ func (in Installer) Install(ctx context.Context, target string, preview, force b
 				plan.skill.Backup = plan.backup
 				result.Warnings = append(result.Warnings, "Divergent legacy "+plan.skill.Name+" retained as a backup; use --full for its home-relative path")
 			} else {
-				plan.stage = plan.backup
-				in.cleanupRemoval(root, plan, &result)
-				plan.stage = ""
-				plan.skill.Status = "removed"
+				in.cleanupRemoval(root, plan, plan.backup, &result)
 			}
 		}
 		if !plan.hidden {
@@ -479,23 +537,27 @@ func rollbackStates(plans []*packagePlan) []Skill {
 	return skills
 }
 
-// uninstallRollbackStates reports where each visible package stands when an
-// uninstall rollback stops early: a package still staged for removal is out of
-// discovery and kept at its staging path; every other package is in place.
-func uninstallRollbackStates(plans []*packagePlan) []Skill {
+// Report visible packages at their current locations after an incomplete rollback.
+func uninstallRollbackStates(root *os.Root, plans []*packagePlan) []Skill {
 	var skills []Skill
 	for _, plan := range plans {
 		if plan.hidden {
 			continue
 		}
 		skill := plan.skill
-		switch {
-		case plan.stage != "":
-			skill.Status, skill.Backup = "backed-up", plan.stage
-		case plan.before == "":
-			skill.Status, skill.Backup = "absent", ""
-		default:
-			skill.Status, skill.Backup = "unchanged", ""
+		if plan.stage != "" {
+			// Only confirmed absence rules out the recovery path. A failed
+			// inspection leaves the path useful but the digest unknown.
+			if digest, err := fingerprint(root, plan.stage); err != nil || digest != "" {
+				skill.Status, skill.Backup, skill.SHA256 = "backed-up", plan.stage, digest
+				skills = append(skills, skill)
+				continue
+			}
+		}
+		digest, err := fingerprint(root, skill.Path)
+		skill.Status, skill.SHA256 = "unchanged", digest
+		if err == nil && digest == "" {
+			skill.Status = "absent"
 		}
 		skills = append(skills, skill)
 	}
@@ -597,10 +659,19 @@ func readBundle(name string) (map[string][]byte, error) {
 }
 
 func bundleFingerprint(files map[string][]byte) string {
-	var records []string
+	records := make([]string, 0, len(files))
 	for name, data := range files {
-		records = append(records, fmt.Sprintf("%s\x00%x", name, sha256.Sum256(data)))
+		sum := sha256.Sum256(data)
+		records = append(records, fingerprintRecord(name, sum[:]))
 	}
+	return fingerprintRecords(records)
+}
+
+func fingerprintRecord(name string, sum []byte) string {
+	return fmt.Sprintf("%s\x00%x", name, sum)
+}
+
+func fingerprintRecords(records []string) string {
 	// Sort the records independently of embedded or filesystem iteration order.
 	sort.Strings(records)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(records, "\n"))))
@@ -615,7 +686,9 @@ func fingerprint(root *os.Root, directory string) (string, error) {
 		return "", errors.New("skill destination is not a readable real directory")
 	}
 	source := root.FS()
-	files := make(map[string][]byte)
+	var records []string
+	buffer := make([]byte, 16<<10)
+	digest := sha256.New()
 	var total int64
 	entries := 0
 	err = fs.WalkDir(source, directory, func(location string, entry fs.DirEntry, walkErr error) error {
@@ -637,26 +710,28 @@ func fingerprint(root *os.Root, directory string) (string, error) {
 			return errors.New("installed skills must contain regular files")
 		}
 		total += info.Size()
-		if len(files) >= 2048 || total > 16<<20 {
+		if total > 16<<20 {
 			return errors.New("installed skill exceeds inspection bounds")
 		}
 		file, err := root.Open(location)
 		if err != nil {
 			return errors.New("cannot open an installed skill file")
 		}
-		data, readErr := io.ReadAll(io.LimitReader(file, info.Size()+1))
+		digest.Reset()
+		n, readErr := io.CopyBuffer(digest, io.LimitReader(file, info.Size()+1), buffer)
 		closeErr := file.Close()
 		if readErr != nil || closeErr != nil {
 			return errors.New("cannot read an installed skill file")
 		}
-		if int64(len(data)) != info.Size() {
+		if n != info.Size() {
 			return errors.New("installed skill changed during inspection")
 		}
-		files[strings.TrimPrefix(location, directory+"/")] = data
+		name := strings.TrimPrefix(location, directory+"/")
+		records = append(records, fingerprintRecord(name, digest.Sum(buffer[:0])))
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	return bundleFingerprint(files), nil
+	return fingerprintRecords(records), nil
 }

@@ -145,7 +145,7 @@ func (c *Client) List(ctx context.Context, input ListRequest) (Page, error) {
 	seen := make(map[string]Datasource, len(itemsXML))
 	for index, item := range itemsXML {
 		datasource := normalizeDatasource(item)
-		if datasource.LUID == "" || datasource.Name == "" || datasource.ProjectLUID == "" || datasource.ProjectName == "" {
+		if datasource.LUID == "" || strings.TrimSpace(datasource.Name) == "" || datasource.ProjectLUID == "" || datasource.ProjectName == "" {
 			return Page{}, tableau.NewProtocolError("datasource.list", response, fmt.Errorf("datasource list response returned an incomplete authoritative identity at item %d", index), true)
 		}
 		if current, exists := seen[datasource.LUID]; exists && !reflect.DeepEqual(current, datasource) {
@@ -178,7 +178,7 @@ func (c *Client) Get(ctx context.Context, datasourceLUID string) (Datasource, er
 	if result.LUID != datasourceLUID {
 		return Datasource{}, tableau.NewProtocolError("datasource.get", response, fmt.Errorf("datasource response returned LUID %q, expected %q", result.LUID, datasourceLUID), true)
 	}
-	if result.Name == "" {
+	if strings.TrimSpace(result.Name) == "" {
 		return Datasource{}, tableau.NewProtocolError("datasource.get", response, errors.New("datasource response omitted name"), true)
 	}
 	if result.ProjectLUID == "" {
@@ -413,7 +413,7 @@ func normalizeDatasource(item datasourceXML) Datasource {
 	}
 	sort.Strings(tags)
 	return Datasource{
-		LUID: strings.TrimSpace(item.ID), Name: strings.TrimSpace(item.Name),
+		LUID: strings.TrimSpace(item.ID), Name: item.Name,
 		ProjectLUID: strings.TrimSpace(item.Project.ID), ProjectName: strings.TrimSpace(item.Project.Name),
 		Description: item.Description, Type: strings.TrimSpace(item.Type), ContentURL: strings.TrimSpace(item.ContentURL),
 		OwnerLUID: strings.TrimSpace(item.Owner.ID), CreatedAt: strings.TrimSpace(item.CreatedAt), UpdatedAt: strings.TrimSpace(item.UpdatedAt),

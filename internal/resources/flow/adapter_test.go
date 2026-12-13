@@ -73,20 +73,24 @@ func TestAdapterResolvesExactFlowByProjectLUID(t *testing.T) {
 	if item.LUID != "f-1" || item.ProjectLUID != "p-1" || item.ProjectPath != "Department/Ops" {
 		t.Fatalf("flow = %#v", item)
 	}
-	if len(client.listInputs) != 1 || client.listInputs[0].ProjectLUID != "p-1" {
+	if len(client.listInputs) != 1 || client.listInputs[0].Name != "Daily" || client.listInputs[0].ProjectLUID != "p-1" {
 		t.Fatalf("list requests = %#v", client.listInputs)
 	}
 }
 
 func TestAdapterRejectsAmbiguousFlowNameWithinProjectLUID(t *testing.T) {
-	client := &flowClient{pages: map[int]tableauflow.Page{1: {Number: 1, Size: 1000, Total: 2, Items: []tableauflow.Flow{
-		{LUID: "f-1", Name: "Daily", ProjectLUID: "p-1"},
-		{LUID: "f-2", Name: "Daily", ProjectLUID: "p-1"},
-	}}}}
-	_, err := resourceflow.NewAdapter(client, paths{"p-1": "Department/Ops"}).ResolveFlow(context.Background(), identity.Selector{Name: "Daily", ProjectLUID: "p-1"})
-	var resolution *identity.ResolutionError
-	if !errors.As(err, &resolution) || resolution.Kind != identity.ResolutionAmbiguous {
-		t.Fatalf("error = %v, want ambiguous selector", err)
+	for _, name := range []string{"Daily", "Sales, Ops", "Sales & Ops"} {
+		t.Run(name, func(t *testing.T) {
+			client := &flowClient{pages: map[int]tableauflow.Page{
+				1: {Number: 1, Size: 1, Total: 2, Items: []tableauflow.Flow{{LUID: "f-1", Name: name, ProjectLUID: "p-1"}}},
+				2: {Number: 2, Size: 1, Total: 2, Items: []tableauflow.Flow{{LUID: "f-2", Name: name, ProjectLUID: "p-1"}}},
+			}}
+			_, err := resourceflow.NewAdapter(client, paths{"p-1": "Department/Ops"}).ResolveFlow(context.Background(), identity.Selector{Name: name, ProjectLUID: "p-1"})
+			var resolution *identity.ResolutionError
+			if !errors.As(err, &resolution) || resolution.Kind != identity.ResolutionAmbiguous {
+				t.Fatalf("error = %v, want ambiguous selector", err)
+			}
+		})
 	}
 }
 
@@ -132,5 +136,91 @@ func TestAdapterRejectsChangingFlowPagination(t *testing.T) {
 	_, err := resourceflow.NewAdapter(client, paths{"p-1": "One", "p-2": "Two"}).ResolveFlow(context.Background(), identity.Selector{Name: "Daily", ProjectPath: "One"})
 	if err == nil || !strings.Contains(err.Error(), "pagination total changed") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestFlowLookupPaginationErrorPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		size, total, count int
+		want               string
+	}{
+		{"changed total", 1, 4, 0, "pagination total changed from 3 to 4"},
+		{"changed size", 2, 3, 0, "pagination size changed from 1 to 2"},
+		{"short page", 1, 3, 0, "flow pagination ended before the reported total"},
+		{"over page size", 1, 4, 2, "inconsistent pagination"},
+		{"over remaining total", 2, 3, 2, "inconsistent pagination"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &flowClient{pages: map[int]tableauflow.Page{
+				1: {Number: 1, Size: 1, Total: 3, Items: []tableauflow.Flow{{LUID: "f-1", Name: "Daily", ProjectLUID: "p-1"}}},
+				2: {Number: 2, Size: tc.size, Total: tc.total, Items: make([]tableauflow.Flow, tc.count)},
+			}}
+			items, err := resourceflow.NewAdapter(client, nil).FindFlows(t.Context(), "Daily", "p-1")
+			if len(items) != 0 || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("items = %v, error = %v, want %q", items, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFlowLookupsRequireCompletePages(t *testing.T) {
+	for _, name := range []string{"Sales, Ops", "Sales & Ops"} {
+		t.Run(name, func(t *testing.T) {
+			match := tableauflow.Flow{LUID: "match", Name: name, ProjectLUID: "p-1"}
+			other := tableauflow.Flow{LUID: "other", Name: "Other", ProjectLUID: "p-1"}
+			for _, pages := range []map[int]tableauflow.Page{
+				{1: {Number: 1, Size: 2, Total: 3, Items: []tableauflow.Flow{match}}, 2: {Number: 2, Size: 2, Total: 3, Items: []tableauflow.Flow{other}}},
+				{1: {Number: 1, Size: 2, Total: 2, Items: []tableauflow.Flow{other}}},
+				{1: {Number: 1, Size: 2, Total: 2, Items: []tableauflow.Flow{other, other}}},
+				{
+					1: {Number: 1, Size: 1, Total: 2, Items: []tableauflow.Flow{match}},
+					2: {Number: 2, Size: 1, Total: 2, Items: []tableauflow.Flow{match}},
+				},
+			} {
+				adapter := resourceflow.NewAdapter(&flowClient{pages: pages}, paths{"p-1": "Operations"})
+				if item, err := adapter.ResolveFlow(t.Context(), identity.Selector{Name: name, ProjectLUID: "p-1"}); err == nil || !strings.Contains(err.Error(), "pagination") {
+					t.Errorf("incomplete resolution = %v, %v", item, err)
+				}
+				if items, err := adapter.FindFlows(t.Context(), name, "p-1"); err == nil || !strings.Contains(err.Error(), "pagination") {
+					t.Errorf("incomplete collision scan = %v, %v", items, err)
+				}
+			}
+		})
+	}
+}
+
+func TestListFlowsRequiresCompleteDistinctPage(t *testing.T) {
+	first := tableauflow.Flow{LUID: "f-1", Name: "Daily", ProjectLUID: "p-1"}
+	second := tableauflow.Flow{LUID: "f-2", Name: "Daily", ProjectLUID: "p-2"}
+	for _, tc := range []struct {
+		name          string
+		number, total int
+		items         []tableauflow.Flow
+		invalid       bool
+	}{
+		{"short final", 1, 2, []tableauflow.Flow{first}, true},
+		{"overfull final", 1, 1, []tableauflow.Flow{first, second}, true},
+		{"short with continuation", 1, 3, []tableauflow.Flow{first}, true},
+		{"repeated LUID", 1, 2, []tableauflow.Flow{first, first}, true},
+		{"distinct same name", 1, 3, []tableauflow.Flow{first, second}, false},
+		{"partial final", 2, 3, []tableauflow.Flow{second}, false},
+		{"empty", 1, 0, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &flowClient{pages: map[int]tableauflow.Page{
+				tc.number: {Number: tc.number, Size: 2, Total: tc.total, Items: tc.items},
+			}}
+			page, err := resourceflow.NewAdapter(client, nil).ListFlows(t.Context(), tableauflow.ListRequest{PageNumber: tc.number, PageSize: 2})
+			if tc.invalid {
+				if err == nil || len(page.Items) != 0 {
+					t.Fatalf("invalid page returned %v, %v", page, err)
+				}
+				return
+			}
+			if err != nil || len(page.Items) != len(tc.items) || page.Total != tc.total {
+				t.Fatalf("page = %v, %v", page, err)
+			}
+		})
 	}
 }

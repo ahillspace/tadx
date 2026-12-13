@@ -107,7 +107,11 @@ func TestBlankWorkspaceNamesCanBeUnregisteredThroughCLI(t *testing.T) {
 				if err != nil || os.WriteFile(path, data, 0o600) != nil {
 					t.Fatal("write invalid workspace fixture", err)
 				}
-				item, err := workspacecore.NewManager(path, nil).PreviewUnregister(t.Context(), name)
+				initial, err := config.Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				item, _, err := workspacecore.PrepareUnregister(t.Context(), initial, name, true)
 				if err != nil || item.Name != name || item.Default {
 					t.Fatalf("unset defaults blocked or selected blank registration: item=%+v err=%v", item, err)
 				}

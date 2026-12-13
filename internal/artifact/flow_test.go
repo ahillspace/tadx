@@ -3,6 +3,7 @@ package artifact
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,53 @@ func TestFlowManagerProtectsDirtyNativePackage(t *testing.T) {
 	input.PayloadPath = PayloadFile(t, []byte("v2"))
 	if _, err := manager.Pull(context.Background(), input); err == nil || !strings.Contains(err.Error(), "dirty") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestFlowManagerRequiresUniqueSourceIdentity(t *testing.T) {
+	manager := NewFlowManager(nil)
+	input := FlowPull{
+		Workspace: createFlowWorkspace(t), Filename: "Daily.tfl", PayloadPath: PayloadFile(t, []byte("v1")),
+		Metadata: validFlowMetadata(), Lineage: LineageDocument{Complete: true, Direction: "both", Depth: 1},
+	}
+	first, err := manager.Pull(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(first.ArtifactPath)
+	if err := os.CopyFS(filepath.Join(root, "Backup"), os.DirFS(first.ArtifactPath)); err != nil {
+		t.Fatal(err)
+	}
+	before := previewTree(t, root)
+	input.PayloadPath = PayloadFile(t, []byte("v2"))
+	preview := PullPreview{
+		Workspace: input.Workspace, Kind: "flow", Name: input.Metadata.Name, LUID: input.Metadata.TableauID,
+		ServerOrigin: input.Metadata.SourceServerOrigin, SiteLUID: input.Metadata.SourceSiteLUID,
+	}
+	for _, overwrite := range []bool{false, true} {
+		preview.Overwrite, input.Overwrite = overwrite, overwrite
+		if _, err := PreviewPull(t.Context(), preview); err == nil || !strings.Contains(err.Error(), "multiple local flow artifacts") {
+			t.Errorf("preview overwrite=%t error=%v", overwrite, err)
+		}
+		if _, err := manager.Pull(t.Context(), input); err == nil || !strings.Contains(err.Error(), "multiple local flow artifacts") {
+			t.Errorf("pull overwrite=%t error=%v", overwrite, err)
+		}
+		if !maps.Equal(before, previewTree(t, root)) {
+			t.Errorf("ambiguous pull changed artifacts with overwrite=%t", overwrite)
+		}
+	}
+
+	// The same flow LUID on another site remains unambiguous.
+	input.Metadata.SourceSiteLUID = "site-2"
+	input.Overwrite = false
+	other, err := manager.Pull(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.SiteLUID, preview.Overwrite = input.Metadata.SourceSiteLUID, false
+	plan, err := PreviewPull(t.Context(), preview)
+	if err != nil || !plan.Exists || plan.Path != other.WorkspaceRelativePath || plan.Path == first.WorkspaceRelativePath {
+		t.Fatalf("other site preview=%#v error=%v", plan, err)
 	}
 }
 

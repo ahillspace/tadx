@@ -49,3 +49,22 @@ func TestUpdateRejectsRenameCollision(t *testing.T) {
 		t.Fatal("expected collision error")
 	}
 }
+
+func TestUpdateTrimsOwnerBeforePlanningAndWriting(t *testing.T) {
+	r := updateResolver{item: workbookops.Record{LUID: "wb-1", OwnerLUID: "u-1"}}
+	u := &updateDescriptionUpdater{}
+	owner := " u-1 "
+	in := workbookops.UpdateInput{Environment: "dev", Site: "site", Selector: identity.Selector{LUID: "wb-1"}, OwnerLUID: &owner}
+	for _, preview := range []bool{true, false} {
+		out, err := workbookops.Update(t.Context(), r, u, in, preview)
+		if err != nil || !out.Plan.NoOp || len(out.Plan.Changes) != 0 || u.calls != 0 {
+			t.Errorf("preview=%v plan=%#v writes=%d err=%v", preview, out.Plan, u.calls, err)
+		}
+	}
+
+	owner = " u-2 "
+	out, err := workbookops.Update(t.Context(), r, u, in, false)
+	if err != nil || len(out.Plan.Changes) != 1 || out.Plan.Changes[0].After != "u-2" || u.calls != 1 || u.request.OwnerLUID == nil || *u.request.OwnerLUID != "u-2" {
+		t.Fatalf("plan=%#v writes=%d request=%#v err=%v", out.Plan, u.calls, u.request, err)
+	}
+}

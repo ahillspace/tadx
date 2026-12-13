@@ -382,7 +382,7 @@ func TestRemoteMutationGateRequiresResolvableSiteAcrossDomains(t *testing.T) {
 		{"content", "datasource", "delete", "--environment", "missing", "--id", "datasource-1"},
 		{"content", "flow", "delete", "--environment", "missing", "--id", "flow-1"},
 		{"content", "project", "create", "--environment", "missing", "--name", "New project"},
-		{"admin", "user", "create", "--environment", "missing", "--name", "test@example.com", "--site-role", "Viewer"},
+		{"admin", "user", "create", "--environment", "missing", "--name", "test@example.com", "--site-role", "Viewer", "--auth-setting", "SAML"},
 		{"admin", "group", "create", "--environment", "missing", "--name", "Test group"},
 	}
 	for _, args := range tests {

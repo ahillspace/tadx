@@ -103,8 +103,20 @@ function checkPage() {
     check(Number(pill.textContent) === subtree.length, `Branch count does not match its CLI descendants: ${row.textContent}`);
     check([...subtree].every(leaf => definitions.some(item => item.id === leaf.querySelector('.node-id')?.textContent)), `Branch contains a non-CLI entry: ${row.textContent}`);
   }
+  const selected = visibleLeaves()[0].dataset.nodeId;
+  visibleLeaves()[0].click();
   control('collapseAll').click();
   check(visibleLeaves().length === 0, 'Collapse left hidden branches expanded');
+  const tabStops = () => document.querySelectorAll('.tree-row[tabindex="0"]');
+  check(tabStops().length === 1 && tabStops()[0].getClientRects().length, 'Collapse lost the visible tree tab stop');
+  const back = document.querySelector('.back-to-tree');
+  back.focus();
+  back.click();
+  check(document.activeElement === tabStops()[0], 'Back to map missed the collapsed tree');
+  control('expandAll').click();
+  back.click();
+  check(document.activeElement.dataset.nodeId === selected && document.activeElement === tabStops()[0], 'Back to map lost the selected command');
+  control('collapseAll').click();
   const first = control('capability-tree').querySelector('.tree-row');
   first.focus();
   first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));

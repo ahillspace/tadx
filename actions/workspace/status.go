@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/errs"
@@ -111,6 +112,7 @@ type StatusReader interface {
 
 // Status reports one bounded status page.
 func (a *Service) Status(ctx context.Context, input StatusInput) (StatusOutput, error) {
+	requestedLimit := input.Limit
 	if input.All {
 		input.Limit = StatusMaxLimit
 	} else if input.Limit == 0 {
@@ -139,7 +141,13 @@ func (a *Service) Status(ctx context.Context, input StatusInput) (StatusOutput, 
 	if inventory.Dirty > 0 || inventory.Missing > 0 || inventory.Invalid > 0 || !inventory.ScanComplete {
 		state = "attention"
 	}
-	return StatusOutput{Status: state, Workspace: resolved, Inventory: inventory, Warnings: inventory.Warnings, Help: []string{commandhint.Command("workspace", "status", "--workspace", resolved.Name, "--full")}}, nil
+	args := []string{"workspace", "status", "--workspace", resolved.Name}
+	if input.All {
+		args = append(args, "--all")
+	} else if requestedLimit > 0 {
+		args = append(args, "--limit", strconv.Itoa(requestedLimit))
+	}
+	return StatusOutput{Status: state, Workspace: resolved, Inventory: inventory, Warnings: inventory.Warnings, Help: []string{commandhint.Command(append(args, "--full")...)}}, nil
 }
 
 func statusBoundWarnings(input []string) ([]string, int) {

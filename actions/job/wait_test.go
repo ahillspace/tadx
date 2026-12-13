@@ -28,3 +28,12 @@ func TestExecutePreservesAcceptedIdentityWhenRecoveryFails(t *testing.T) {
 		t.Fatalf("output=%+v error=%v", output, err)
 	}
 }
+
+func TestWaitPreservesPersistenceTimeoutAfterTerminalObservation(t *testing.T) {
+	status := value.JobStatus{ID: "job-1", Status: "succeeded"}
+	failure := &errs.Error{ID: "job.wait.persistence", Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed, Cause: context.DeadlineExceeded}
+	result, err := jobactions.Wait(t.Context(), (waitSource{result: jobactions.WaitResult{Status: status}, err: failure}).Wait, jobactions.WaitInput{ID: status.ID})
+	if err != failure || result.Job != status {
+		t.Fatalf("output=%+v err=%v", result, err)
+	}
+}

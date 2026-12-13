@@ -68,7 +68,13 @@ test('release packaging refuses to overwrite an existing version before building
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-async function releaseFixture(root: string, options: { embeddedVersion?: string; prerelease?: boolean; extraFile?: string } = {}): Promise<void> {
+const media: [string, string][] = [
+  ['panels.js', 'void 0;'],
+  ['panels.css', 'body {}'],
+  ['icon.svg', '<svg/>'],
+];
+
+async function releaseFixture(root: string, options: { embeddedVersion?: string; prerelease?: boolean; extraFile?: string; omitMedia?: string } = {}): Promise<void> {
   const version = '0.2.0';
   const file = `tadx-${version}.vsix`;
   const manifest = { name: 'tadx', publisher: 'ahillspace', version: options.embeddedVersion ?? version };
@@ -79,6 +85,9 @@ async function releaseFixture(root: string, options: { embeddedVersion?: string;
     ['extension/dist/installers/install.sh', '#!/bin/sh\nexit 0\n'], ['extension/dist/installers/install.ps1', 'exit 0\n'],
     ['extension/readme.md', '# Fixture'], ['extension/LICENSE.txt', 'Fixture license'], ['[Content_Types].xml', '<Types/>'],
   ];
+  for (const [name, content] of media) {
+    if (name !== options.omitMedia) entries.push([`extension/media/${name}`, content]);
+  }
   if (options.extraFile) entries.push([options.extraFile, 'unexpected']);
   const bytes = storedZip(entries);
   const directory = join(root, 'dist/release');
@@ -115,6 +124,20 @@ test('release verification inspects the actual VSIX identity, channel, contents,
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+for (const [name] of media) {
+  test(`release verification requires media/${name} at its exact path`, async () => {
+    const root = await fixture();
+    try {
+      for (const extraFile of [undefined, `extension/media/${name.toUpperCase()}`]) {
+        await releaseFixture(root, { omitMedia: name, extraFile });
+        const result = run(root, 'verify');
+        assert.equal(result.status, 1, result.output);
+        assert.ok(result.output.includes(`Missing release package entry: extension/media/${name}`), result.output);
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+}
+
 test('release packaging verifies the real vsce output including normalized README and license names', async () => {
   const root = await fixture();
   try {
@@ -126,9 +149,11 @@ test('release packaging verifies the real vsce output including normalized READM
     await writeFile(join(root, 'dist/extension.js'), 'exports.activate = () => {};\n');
     await writeFile(join(root, 'dist/installers/install.sh'), '#!/bin/sh\nexit 0\n');
     await writeFile(join(root, 'dist/installers/install.ps1'), 'exit 0\n');
+    await mkdir(join(root, 'media'));
+    for (const [name, content] of media) await writeFile(join(root, 'media', name), content);
     await writeFile(join(root, 'README.md'), '# Release fixture\n\nIsolated packaging contract.\n');
     await writeFile(join(root, 'LICENSE'), 'MIT License\n');
-    await writeFile(join(root, '.vscodeignore'), '**\n!package.json\n!README.md\n!LICENSE\n!dist/extension.js\n!dist/installers/*\n');
+    await writeFile(join(root, '.vscodeignore'), '**\n!package.json\n!README.md\n!LICENSE\n!dist/extension.js\n!dist/installers/*\n!media/**\n');
     for (const args of [
       ['init', '-q'], ['add', '--all'],
       ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false',

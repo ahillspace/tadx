@@ -3,7 +3,7 @@ page:
   total: 1
   limit: 20
   more_available: false
-workspaces[1]{name,default,available}:
-  development,true,true
+workspaces[1]{name,default,available,manifest_valid}:
+  development,true,true,true
 details: "--full"
 help[1]: tadx workspace status --workspace development

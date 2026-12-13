@@ -183,6 +183,7 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 		return FlowPullResult{}, err
 	}
 	warnings := []string{}
+	var original string
 	if existing == nil {
 		if err := requireVacantPullDestination(target); err != nil {
 			return FlowPullResult{}, err
@@ -192,14 +193,15 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 		if err != nil {
 			return FlowPullResult{}, err
 		}
-		current, err := fingerprintFile(ctx, canonical)
+		var dirty bool
+		original, dirty, err = pullSnapshot(ctx, canonical, existing.LineageSidecar, existing.LocalBaselineFingerprint)
 		if err != nil {
 			return FlowPullResult{}, err
 		}
-		if current != existing.LocalBaselineFingerprint && !input.Overwrite {
+		if dirty && !input.Overwrite {
 			return FlowPullResult{}, errors.New("flow artifact is dirty; use --overwrite to replace local edits")
 		}
-		if current != existing.LocalBaselineFingerprint {
+		if dirty {
 			warnings = append(warnings, "Local flow edits were replaced because --overwrite was set.")
 		}
 	}
@@ -242,10 +244,11 @@ func (m *FlowManager) Pull(ctx context.Context, input FlowPull) (_ FlowPullResul
 	if err := writeStagedArtifact(staging, files, m.operations); err != nil {
 		return FlowPullResult{}, err
 	}
-	if _, err := commitguard.Admit(ctx); err != nil {
+	admitted, err := commitguard.Admit(ctx)
+	if err != nil {
 		return FlowPullResult{}, err
 	}
-	replaceWarnings, err := replaceDirectoryWithOperations(staging, target, m.operations)
+	replaceWarnings, err := replaceDirectory(admitted, workspace, staging, target, original, m.operations)
 	if err != nil {
 		return FlowPullResult{}, err
 	}
@@ -322,6 +325,8 @@ func findFlow(root, origin, site, luid string) (string, *FlowMetadata, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	var target string
+	var found *FlowMetadata
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || hiddenArtifactEntry(entry.Name()) {
 			continue
@@ -332,11 +337,15 @@ func findFlow(root, origin, site, luid string) (string, *FlowMetadata, error) {
 			return "", nil, err
 		}
 		if metadata.SourceServerOrigin == origin && metadata.SourceSiteLUID == site && metadata.TableauID == luid {
-			return path, &metadata, nil
+			if found != nil {
+				return "", nil, errors.New("multiple local flow artifacts claim one Tableau source identity")
+			}
+			target, found = path, &metadata
 		}
 	}
-	return "", nil, nil
+	return target, found, nil
 }
+
 func readFlowMetadata(path string) (FlowMetadata, error) {
 	data, err := readBoundedFile(filepath.Join(path, "metadata.json"), maxFlowMetadataBytes)
 	if err != nil {

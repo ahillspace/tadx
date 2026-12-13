@@ -175,9 +175,13 @@ func (v *validation) child(stack []*frame, child *frame) {
 	}
 	if !parent.failed {
 		next, matched := model.step(parent.set, child.name)
-		if omitted := omittedBefore(child.name, model.expected(parent.set)); matched == nil && omitted != "" {
-			if past, edge := model.step(parent.set, omitted); edge != nil {
-				next, matched = model.step(past, child.name)
+		var expected []string
+		if matched == nil {
+			expected = model.expected(parent.set)
+			if omitted := omittedBefore(child.name, expected); omitted != "" {
+				if past, edge := model.step(parent.set, omitted); edge != nil {
+					next, matched = model.step(past, child.name)
+				}
 			}
 		}
 		if matched != nil {
@@ -190,7 +194,7 @@ func (v *validation) child(stack []*frame, child *frame) {
 			return
 		}
 		parent.failed = true
-		v.add(line, append(stack, child), notAllowed(parent.name, child.name, model, parent.set))
+		v.add(line, append(stack, child), notAllowed(parent.name, child.name, model, expected))
 	}
 	if child.decl = model.declFor(child.name); child.decl == nil {
 		child.skip = true
@@ -395,8 +399,7 @@ func attrValue(attrs []xml.Attr, name string) (string, bool) {
 	return "", false
 }
 
-func notAllowed(parent, child string, model *contentModel, set stateSet) string {
-	expected := model.expected(set)
+func notAllowed(parent, child string, model *contentModel, expected []string) string {
 	if len(expected) == 0 {
 		return fmt.Sprintf("<%s> is not allowed here; <%s> takes no more children. <%s> children go in this order: %s",
 			child, parent, parent, model.order())

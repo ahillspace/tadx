@@ -1,9 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,12 +18,13 @@ import (
 )
 
 type fakePATStore struct {
-	mu        sync.Mutex
-	next      coreauth.CredentialReference
-	records   map[coreauth.CredentialReference]coreauth.PATCredentials
-	deleted   []coreauth.CredentialReference
-	deleteErr error
-	sessions  map[coreauth.CredentialReference]coreauth.SavedSession
+	mu         sync.Mutex
+	next       coreauth.CredentialReference
+	records    map[coreauth.CredentialReference]coreauth.PATCredentials
+	deleted    []coreauth.CredentialReference
+	deleteErr  error
+	replaceErr error
+	sessions   map[coreauth.CredentialReference]coreauth.SavedSession
 }
 
 func (s *fakePATStore) StorePAT(_ context.Context, _ coreauth.CredentialTarget, name, secret string) (coreauth.CredentialReference, error) {
@@ -36,6 +40,9 @@ func (s *fakePATStore) StorePAT(_ context.Context, _ coreauth.CredentialTarget, 
 func (s *fakePATStore) ReplacePAT(_ context.Context, reference coreauth.CredentialReference, _ coreauth.CredentialTarget, name, secret string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.replaceErr != nil {
+		return s.replaceErr
+	}
 	if s.records == nil {
 		s.records = make(map[coreauth.CredentialReference]coreauth.PATCredentials)
 	}
@@ -58,6 +65,9 @@ func (s *fakePATStore) DeletePAT(_ context.Context, reference coreauth.Credentia
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.deleteErr != nil {
+		if failure, ok := s.deleteErr.(*coreauth.CredentialStoreError); ok && failure.Kind == coreauth.CredentialStoreNotFound {
+			delete(s.records, reference)
+		}
 		return s.deleteErr
 	}
 	if _, ok := s.records[reference]; !ok {
@@ -213,12 +223,54 @@ func TestAuthCredentialStoreNamesOrphanedEntryWhenDeletionFailsAfterInstall(t *t
 	reference := coreauth.CredentialReference("cred_88888888888888888888888888888888")
 	failed := orphanedCredentialError(&config.InstalledError{Err: errors.New("sync failed"), ExternalErr: errors.New("delete denied")}, reference)
 	_, advice := errs.RetryAdvice(failed)
-	if !strings.Contains(advice, coreauth.CredentialStoreEntry(reference)) {
-		t.Fatalf("corrective action = %q, want the orphaned entry", advice)
+	session := strings.Index(advice, "session:v1:88888888888888888888888888888888")
+	pat := strings.Index(advice, coreauth.CredentialStoreEntry(reference))
+	if session < 0 || pat <= session || !strings.Contains(advice, "if present") {
+		t.Fatalf("corrective action = %q, want the optional session before the PAT", advice)
 	}
 	for _, err := range []error{errors.New("plain failure"), &config.InstalledError{Err: errors.New("sync failed")}} {
 		if got := orphanedCredentialError(err, reference); got != err {
 			t.Fatalf("orphanedCredentialError(%v) = %v, want unchanged", err, got)
 		}
+	}
+}
+
+func TestLogoutRejectsSharedCredential(t *testing.T) {
+	const reference coreauth.CredentialReference = "cred_33333333333333333333333333333333"
+	for _, peer := range []string{"copy", ""} {
+		t.Run(strconv.Quote(peer), func(t *testing.T) {
+			field := "      credential_ref: " + string(reference) + "\n"
+			path := resilienceConfig(t, field)
+			store := &fakePATStore{records: map[coreauth.CredentialReference]coreauth.PATCredentials{reference: {}}}
+			runtime := &runtimeDependencies{configPath: path, patStore: store}
+			target, err := (authLogoutResolver{runtime: runtime}).Resolve(t.Context(), "broken", true)
+			if err != nil || !target.StoredCredentialReferencePresent {
+				t.Fatalf("unique credential resolution: %+v, %v", target, err)
+			}
+			resilienceReplace(t, path, field, field+"  "+strconv.Quote(peer)+":\n    url: https://tableau.example.test\n    auth:\n      type: pat\n"+field)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []string{"--preview", "--preview=false"} {
+				for _, args := range [][]string{
+					{"auth", "logout", "--environment", "broken", mode, "--json"},
+					{"env", "remove", "broken", mode, "--json"},
+					{"env", "update", "broken", "--site", "other", mode, "--json"},
+				} {
+					code, out := resilienceRun(t, Options{ConfigPath: path, PATStore: store}, args...)
+					if code == 0 || !strings.Contains(out, "shared credential_ref") || strings.Contains(out, "auth logout") || strings.Contains(out, string(reference)) {
+						t.Errorf("%v, want safe recovery for a shared reference: %s", args, out)
+					}
+				}
+			}
+			if _, err := (authCredentialStore{runtime: runtime}).Remove(t.Context(), target); err == nil {
+				t.Error("locked logout accepted a reference shared after resolution")
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) || len(store.deleted) != 0 || len(store.records) != 1 {
+				t.Error("blocked command changed the configuration or deleted a shared credential")
+			}
+		})
 	}
 }

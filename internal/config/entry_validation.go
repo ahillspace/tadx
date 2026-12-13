@@ -116,10 +116,13 @@ func classifyConfiguration(candidate Config) (Config, error) {
 	environmentEntries := make(map[string]InvalidEntry)
 	for _, alias := range slices.Sorted(maps.Keys(environmentNodes)) {
 		environment, violations := decodeEnvironment(environmentNodes[alias])
+		for i := range violations {
+			violations[i].decodeFailure = true
+		}
 		if strings.TrimSpace(alias) == "" {
 			violations = append(violations, EntryViolation{Field: "alias", Rule: "must not be empty"})
 		}
-		if validateServerURL(environment.URL) != nil {
+		if _, err := ParseServerURL(environment.URL); err != nil {
 			violations = append(violations, EntryViolation{Field: "url", Rule: "must be an HTTPS server URL without credentials, a query, or a fragment"})
 		}
 		if environment.CacheMaxConcurrency < 0 || environment.CacheMaxConcurrency > 256 {
@@ -142,8 +145,8 @@ func classifyConfiguration(candidate Config) (Config, error) {
 			}
 		}
 		if environment.DefaultWorkspace != "" {
-			if looksLikePath(environment.DefaultWorkspace) {
-				violations = append(violations, EntryViolation{Field: "default_workspace", Rule: "must be a logical name, not a path"})
+			if err := ValidateWorkspaceName(environment.DefaultWorkspace); err != nil {
+				violations = append(violations, EntryViolation{Field: "default_workspace", Rule: err.Error()})
 			}
 		}
 		defaultName, defaultSecret := DefaultPATVariableNames(alias)
@@ -176,7 +179,7 @@ func classifyConfiguration(candidate Config) (Config, error) {
 			entry := environmentEntries[alias]
 			for _, other := range aliases {
 				if other != alias {
-					entry.Violations = append(entry.Violations, EntryViolation{Field: "credential_ref", Rule: "must not be shared by environments", OtherEntry: other})
+					entry.Violations = append(entry.Violations, EntryViolation{Field: "credential_ref", Rule: "must not be shared by environments", OtherEntry: other, sharedCredential: true})
 				}
 			}
 			environmentEntries[alias] = entry

@@ -80,8 +80,8 @@ func TestReadNativeStreamsLargePlainAndPackagedDefinitions(t *testing.T) {
 					if got.ContentURL != "LargeSource" || got.CompositionStatus != CompositionStatusComposed || len(got.ParentDataSourceURLs) != 1 || got.ParentDataSourceURLs[0] != "parent" {
 						t.Fatalf("large datasource metadata = %#v", got)
 					}
-					if contentURL, err := readDatasourceContentURL(t.Context(), path); err != nil || contentURL != "LargeSource" {
-						t.Fatalf("managed datasource content URL = %q, error=%v", contentURL, err)
+					if definition, err := readDatasourceFile(t.Context(), filename, path); err != nil || definition.ContentURL != "LargeSource" {
+						t.Fatalf("managed datasource content URL = %q, error=%v", definition.ContentURL, err)
 					}
 				}
 			})
@@ -181,37 +181,27 @@ func (r nativeCancelAfterRead) Read(data []byte) (int, error) {
 }
 
 func TestNativeDefinitionValidationObservesCancellationDuringRead(t *testing.T) {
-	for _, kind := range []string{"workbook", "datasource", "flow"} {
+	for kind, body := range map[string]string{
+		"workbook":   `<workbook><datasources><datasource caption="Orders"><connection class="sqlproxy" dbname="Orders"/></datasource></datasources></workbook>`,
+		"datasource": "<datasource/>",
+		"flow":       `{"nodes":{}}`,
+	} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			body := "<" + kind + "/>"
-			if kind == "flow" {
-				body = `{"nodes":{}}`
-			}
 			source := nativeCancelAfterRead{Reader: strings.NewReader(body), cancel: cancel}
 			var err error
-			if kind == "flow" {
+			switch kind {
+			case "workbook":
+				_, err = walkWorkbookDefinition(ctx, source, nil, nil)
+			case "flow":
 				err = validateNativeFlow(ctx, source)
-			} else {
-				_, err = validateNativeXML(ctx, source, kind)
+			case "datasource":
+				_, err = validateNativeDatasource(ctx, source)
 			}
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("error=%v, want cancellation during definition read", err)
 			}
 		})
-	}
-}
-
-func TestNativeWorkbookDatasourceScanPreservesCancellation(t *testing.T) {
-	const body = `<workbook><datasources><datasource caption="Orders"><connection class="sqlproxy" dbname="Orders"/></datasource></datasources></workbook>`
-	if _, err := validateNativeXML(t.Context(), strings.NewReader(body), "workbook"); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	definition := io.NopCloser(nativeCancelAfterRead{Reader: strings.NewReader(body), cancel: cancel})
-	if _, err := readNativeWorkbookDatasources(ctx, definition); !errors.Is(err, context.Canceled) {
-		t.Fatalf("error=%v, want cancellation while reading native workbook datasources", err)
 	}
 }

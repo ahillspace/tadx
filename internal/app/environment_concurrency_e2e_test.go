@@ -3,13 +3,17 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/ahillspace/tadx/internal/app"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/lock"
 )
 
 func TestEnvironmentConcurrencyRoundTripThroughCLI(t *testing.T) {
@@ -71,4 +75,33 @@ func TestEnvironmentUpdateUsesOrderedStoreChangesInBothProjections(t *testing.T)
 			t.Fatalf("full=%v result = %#v", full, result)
 		}
 	}
+}
+
+func TestEnvironmentAddCanceledWhileWaitingForConfigurationLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	holder, err := lock.Acquire(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var out strings.Builder
+		done := make(chan int, 1)
+		go func() {
+			done <- app.Run(ctx, []string{"env", "add", "dev", "--url", "https://tableau.example.test"}, &out, app.Options{ConfigPath: path})
+		}()
+		synctest.Wait()
+		cancel()
+		if err := holder.Release(); err != nil {
+			t.Fatal(err)
+		}
+		if code := <-done; code == 0 {
+			t.Errorf("canceled add succeeded: %s", out.String())
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("canceled add should leave configuration absent, stat error = %v", err)
+		}
+	})
 }

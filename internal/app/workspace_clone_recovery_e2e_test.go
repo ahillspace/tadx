@@ -2,8 +2,10 @@ package app_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -50,5 +52,49 @@ func TestWorkspaceClonePreservesUnresolvedFlowReplacementBeforeCreatingDestinati
 	bytes, err := os.ReadFile(filepath.Join(backup, "flow.tfl"))
 	if err != nil || string(bytes) != string(content) {
 		t.Fatalf("unresolved replacement evidence was changed: %s, %v", bytes, err)
+	}
+}
+
+func TestWorkspaceCloneDestinationAndRootVisibilityThroughCLI(t *testing.T) {
+	parent := t.TempDir()
+	opts := app.Options{ConfigPath: filepath.Join(parent, "config.yaml")}
+	if _, err := workspace.NewManager(opts.ConfigPath, nil).Create(t.Context(), "source", filepath.Join(parent, "source")); err != nil {
+		t.Fatal(err)
+	}
+	run := func(name, root string, flags ...string) (int, string) {
+		var output bytes.Buffer
+		args := []string{"workspace", "clone", "source", "--name", name, "--path", root, "--json"}
+		code := app.Run(t.Context(), append(args, flags...), &output, opts)
+		return code, output.String()
+	}
+	occupied := filepath.Join(parent, "occupied")
+	if err := os.Mkdir(occupied, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := run("copy", occupied); code == 0 || !strings.Contains(out, "destination path that does not exist") {
+		t.Fatalf("existing destination: %s", out)
+	}
+	if entries, err := os.ReadDir(occupied); err != nil || len(entries) != 0 {
+		t.Fatalf("existing destination changed: %v, %v", entries, err)
+	}
+	for _, name := range []string{"copy", "expanded"} {
+		root := filepath.Join(parent, name)
+		code, out := run(name, root, "--full="+strconv.FormatBool(name == "expanded"))
+		var result struct {
+			Workspace struct {
+				Root *string `json:"root"`
+				Name string  `json:"name"`
+			} `json:"workspace"`
+		}
+		if err := json.Unmarshal([]byte(out), &result); err != nil || code != 0 || result.Workspace.Name != name {
+			t.Fatalf("clone: %s", out)
+		}
+		if name == "expanded" {
+			if result.Workspace.Root == nil || *result.Workspace.Root != root {
+				t.Fatalf("full root: %s", out)
+			}
+		} else if result.Workspace.Root != nil {
+			t.Fatalf("compact root: %s", out)
+		}
 	}
 }

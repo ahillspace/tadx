@@ -25,10 +25,10 @@ func All() []Definition {
 var canonicalRegistry = sync.OnceValue(func() []Definition {
 	source := append(slices.Clone(canonicalDefinitions), metadataDefinitions...)
 	definitions := make([]Definition, len(source))
-	batchSelectors := BatchSelectors()
+	batchOptions := canonicalBatchOptions()
 	for index, definition := range source {
 		definitions[index] = clone(definition)
-		_, definitions[index].SupportsBatch = batchSelectors[definition.ID]
+		_, definitions[index].SupportsBatch = batchOptions[definition.ID]
 	}
 	slices.SortFunc(definitions, func(left, right Definition) int { return cmp.Compare(left.ID, right.ID) })
 	return definitions
@@ -122,7 +122,11 @@ func Validate(definitions []Definition) error {
 }
 
 // ValidateBindings rejects command bindings that drift from registry metadata.
-func ValidateBindings(definitions []Definition, bindings []Binding) error {
+func ValidateBindings(bindings []Binding) error {
+	return validateBindings(canonicalRegistry(), bindings)
+}
+
+func validateBindings(definitions []Definition, bindings []Binding) error {
 	if err := Validate(definitions); err != nil {
 		return err
 	}

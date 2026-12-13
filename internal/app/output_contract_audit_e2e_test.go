@@ -38,7 +38,7 @@ func decodeAuditOutput(t *testing.T, data []byte, asJSON bool) map[string]any {
 }
 
 func TestCancellationFailurePhasesAndEncoding(t *testing.T) {
-	for _, phase := range []string{"setup", "submission", "verification"} {
+	for phase, outcome := range map[string]string{"setup": "not_attempted", "submission": "not_applied", "verification": "unknown"} {
 		t.Run(phase, func(t *testing.T) {
 			var previous map[string]any
 			for _, full := range []bool{false, true} {
@@ -84,10 +84,6 @@ func TestCancellationFailurePhasesAndEncoding(t *testing.T) {
 					failure, ok := result["error"].(map[string]any)
 					if code == 0 || !ok || failure["phase"] != phase {
 						t.Fatalf("code=%d result=%v", code, result)
-					}
-					outcome := "unknown"
-					if phase == "setup" {
-						outcome = "not_attempted"
 					}
 					if failure["outcome"] != outcome || failure["tableau_job_id"] != "job-1" || failure["operation"] != "job.cancel" {
 						t.Errorf("failure contract: %v", failure)

@@ -25,9 +25,20 @@ func Unfollow(ctx context.Context, reader UnfollowReader, deleter UnfollowDelete
 	relation := input.SubscriptionLUID == "" && input.MetricLUID != "" && (input.UserLUID != "") != (input.GroupLUID != "")
 	plan := UnfollowPlan{Mode: "preview", Operation: "pulse.metric.unfollow", Environment: input.Environment, Site: input.Site, SubscriptionLUID: input.SubscriptionLUID}
 	if relation {
+		expected := input.ExpectedSubscriptionLUID
+		if !preview && expected == "" {
+			initial, err := unfollowResolve(ctx, reader, input)
+			if err != nil {
+				return UnfollowOutput{}, err
+			}
+			expected = initial.LUID
+		}
 		sub, err := unfollowResolve(ctx, reader, input)
 		if err != nil {
 			return UnfollowOutput{}, err
+		}
+		if !preview && sub.LUID != expected {
+			return UnfollowOutput{}, unfollowFail("pulse.metric.unfollow.changed", errs.KindOperation, input, "The Pulse subscription identity changed during revalidation.", errors.New("subscription LUID changed"))
 		}
 		plan.SubscriptionLUID = sub.LUID
 		plan.MetricLUID = input.MetricLUID
@@ -39,18 +50,16 @@ func Unfollow(ctx context.Context, reader UnfollowReader, deleter UnfollowDelete
 		return output, nil
 	}
 	output.Plan.Mode = "execute"
-	if relation {
-		current, err := unfollowResolve(ctx, reader, input)
-		if err != nil {
-			return UnfollowOutput{}, err
-		}
-		if current.LUID != plan.SubscriptionLUID {
-			return UnfollowOutput{}, unfollowFail("pulse.metric.unfollow.changed", errs.KindOperation, input, "The Pulse subscription identity changed during revalidation.", errors.New("subscription LUID changed"))
-		}
-	}
 	if err := deleter.DeleteSubscription(ctx, plan.SubscriptionLUID); err != nil {
-		retryable, corrective := errs.CompleteRetryAdvice(err, "Inspect the remote unfollow outcome before retrying.")
-		return UnfollowOutput{}, &errs.Error{ID: "pulse.metric.unfollow.failed", Kind: errs.KindOperation, Operation: "pulse.metric.unfollow", Resource: plan.SubscriptionLUID, Environment: input.Environment, Site: input.Site, Summary: "Pulse metric unfollow failed.", Cause: err, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(err), Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "pulse.metric.unfollow.failed", Kind: errs.KindOperation, Operation: "pulse.metric.unfollow",
+			Resource: plan.SubscriptionLUID, Environment: input.Environment, Site: input.Site,
+			Summary: "Pulse metric unfollow failed.", Cause: err,
+		}, "")
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.CorrectiveAction = "Inspect the exact Pulse subscription and Tableau request outcome before attempting to unfollow again."
+		}
+		return UnfollowOutput{}, failure
 	}
 	output.Result = &UnfollowResult{Status: "unfollowed", SubscriptionLUID: plan.SubscriptionLUID}
 	if plan.MetricLUID != "" {
@@ -81,6 +90,11 @@ func unfollowResolve(ctx context.Context, reader UnfollowReader, input UnfollowI
 	if matches[0].LUID == "" {
 		return Subscription{}, unfollowFail("pulse.metric.unfollow.invalid_response", errs.KindOperation, input, "Tableau returned a subscription without an exact LUID.", nil)
 	}
+	for _, item := range items {
+		if item.LUID == matches[0].LUID && (item.FollowerType != typeName || item.FollowerLUID != luid) {
+			return Subscription{}, unfollowFail("pulse.metric.unfollow.invalid_response", errs.KindOperation, input, "Tableau returned the same subscription LUID for different followers.", nil)
+		}
+	}
 	return matches[0], nil
 }
 func unfollowFail(id string, kind errs.Kind, input UnfollowInput, summary string, cause error) error {
@@ -96,12 +110,14 @@ func unfollowFirst(values ...string) string {
 }
 
 type UnfollowInput struct {
-	Environment      string
-	Site             string
-	SubscriptionLUID string
-	MetricLUID       string
-	UserLUID         string
-	GroupLUID        string
+	// ExpectedSubscriptionLUID pins the subscription resolved during batch preparation.
+	ExpectedSubscriptionLUID string
+	Environment              string
+	Site                     string
+	SubscriptionLUID         string
+	MetricLUID               string
+	UserLUID                 string
+	GroupLUID                string
 }
 type UnfollowPlan struct {
 	Mode             string `json:"mode"`
@@ -142,7 +158,11 @@ func UnfollowValidateInput(input UnfollowInput) error {
 			if err := pulsecontract.ValidateLUIDShape("user", input.UserLUID); err != nil {
 				return unfollowFail("pulse.metric.unfollow.usage", errs.KindUsage, input, "Pulse metric unfollow requires a well-formed exact user LUID.", err)
 			}
+		} else if err := pulsecontract.ValidateLUIDShape("group", group); err != nil {
+			return unfollowFail("pulse.metric.unfollow.usage", errs.KindUsage, input, "Pulse metric unfollow requires a well-formed exact group LUID.", err)
 		}
+	} else if err := pulsecontract.ValidateLUIDShape("subscription", subscription); err != nil {
+		return unfollowFail("pulse.metric.unfollow.usage", errs.KindUsage, input, "Pulse metric unfollow requires a well-formed exact subscription LUID.", err)
 	}
 	return nil
 }

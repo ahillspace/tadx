@@ -237,6 +237,35 @@ func TestAdapterRejectsConflictingDatasourceRowsAcrossPages(t *testing.T) {
 	}
 }
 
+func TestAdapterRejectsOverlappingDatasourcePagesBeforeFiltering(t *testing.T) {
+	source := tableaudatasource.Datasource{LUID: "ds-1", Name: "Sales, Ops", ProjectLUID: "project-1", ProjectName: "Ops"}
+	other := tableaudatasource.Datasource{LUID: "ds-2", Name: "Other", ProjectLUID: "project-2", ProjectName: "Other"}
+	c := &client{pages: map[int]tableaudatasource.Page{
+		1: {Number: 1, Size: 2, Total: 3, Items: []tableaudatasource.Datasource{source, other}},
+		2: {Number: 2, Size: 2, Total: 3, Items: []tableaudatasource.Datasource{other}},
+	}}
+	adapter := resourcedatasource.NewAdapterWithProjectResolver(c, projectPaths{"project-1": "Ops"})
+	_, occupied, err := adapter.ResolveDatasourceMoveSource(t.Context(), identity.Selector{Name: source.Name, ProjectPath: "Ops"})
+	if err == nil || !strings.Contains(err.Error(), `repeated LUID "ds-2"`) || occupied != nil {
+		t.Errorf("move lookup returned collision check = %t, error = %v", occupied != nil, err)
+	}
+	matches, err := adapter.FindDatasources(t.Context(), source.Name, "destination")
+	if err == nil || !strings.Contains(err.Error(), `repeated LUID "ds-2"`) || matches != nil {
+		t.Errorf("collision lookup returned matches = %v, error = %v", matches, err)
+	}
+}
+
+func TestAdapterResolvesIdenticalDatasourceRowsWithinOnePage(t *testing.T) {
+	source := tableaudatasource.Datasource{LUID: "ds-1", Name: "Sales", ProjectLUID: "project-1", ProjectName: "Ops"}
+	c := &client{pages: map[int]tableaudatasource.Page{
+		1: {Number: 1, Size: 2, Total: 2, Items: []tableaudatasource.Datasource{source, source}},
+	}}
+	got, err := resourcedatasource.NewAdapterWithProjectResolver(c, projectPaths{"project-1": "Ops"}).ResolveDatasource(t.Context(), identity.Selector{Name: source.Name, ProjectPath: "Ops"})
+	if err != nil || got.LUID != source.LUID {
+		t.Fatalf("item = %#v, error = %v", got, err)
+	}
+}
+
 func TestAdapterRejectsChangingDatasourcePagination(t *testing.T) {
 	c := &client{pages: map[int]tableaudatasource.Page{
 		1: {Number: 1, Size: 1, Total: 2, Items: []tableaudatasource.Datasource{{LUID: "ds-1", Name: "Sales", ProjectLUID: "project-1", ProjectName: "Ops"}}},

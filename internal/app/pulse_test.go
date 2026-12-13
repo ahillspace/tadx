@@ -123,6 +123,7 @@ environments:
 	now := time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC)
 	definition := tableaupulse.Definition{LUID: "definition-1", Name: "Revenue", DatasourceLUID: "datasource-1", MeasureField: "[Revenue]", TimeDimension: "[Order Date]", Configuration: json.RawMessage(`{"metadata":{"id":"definition-1","name":"Revenue"},"specification":{"datasource":{"id":"datasource-1"}}}`)}
 	metric := tableaupulse.Metric{LUID: "metric-1", Name: "Revenue this month", DefinitionLUID: definition.LUID, SiteLUID: "site-1", Specification: map[string]any{"measurement_period": map[string]any{"range": "RANGE_CURRENT_PARTIAL"}}}
+	metric.Specification["provider_extension"] = json.Number("9007199254740993")
 	follower := tableaupulse.Subscription{LUID: "subscription-1", MetricLUID: metric.LUID, FollowerType: "USER", FollowerLUID: "user-1", FollowerName: "User One"}
 	entries := []cache.ResourceEntry{
 		pulseCacheEntry(t, now, pulseDefinitionKind, definition.LUID, definition.Name, "", "", definition),
@@ -176,6 +177,12 @@ environments:
 	if gotMetric.Metric.LUID != metric.LUID || gotMetric.Source == nil || gotMetric.Source.Mode != "cache" || gotMetric.RequestID != "" {
 		t.Fatalf("metric = %#v", gotMetric)
 	}
+	for name, specification := range map[string]map[string]any{"list": metrics.Metrics[0].Specification, "inspect": gotMetric.Metric.Specification} {
+		value, err := json.Marshal(specification["provider_extension"])
+		if err != nil || string(value) != "9007199254740993" {
+			t.Errorf("cached %s extension = %s, %v", name, value, err)
+		}
+	}
 	if len(followers.Subscriptions) != 1 || followers.Source == nil || followers.Source.Mode != "cache" || followers.RequestID != "" {
 		t.Fatalf("followers = %#v", followers)
 	}
@@ -197,20 +204,18 @@ func TestPulseDefinitionFieldValidatorUsesExactRawIDsAndAggregationRules(t *test
 	}
 	adapter := resourcedatasource.NewSchemaAdapter(pulseSchemaIdentityStub{}, pulseSchemaStub{schema: schema})
 	validator := &pulseDefinitionFieldValidator{schema: adapter}
-	fields := make(map[string][]fieldcatalog.Field, len(schema.Fields))
-	for _, field := range schema.Fields {
-		fields[field.ID] = append(fields[field.ID], field)
-	}
-
 	valid := pulsedefinition.CreateFieldReferences{DatasourceLUID: schema.DatasourceLUID, MeasureField: "[Revenue]", Aggregation: "AGGREGATION_SUM", TimeDimension: "[Order Date]", AllowedDimensions: []string{"[Region]"}}
-	if err := validator.validateFields(fields, valid); err != nil {
+	if _, err := validator.ResolveDefinitionFields(t.Context(), valid); err != nil {
 		t.Fatal(err)
+	}
+	fields := indexPulseBundleFields(schema.Fields)
+	if _, err := fields.exact("Revenue"); err == nil {
+		t.Fatal("bundle accepted a caption instead of a raw ID")
 	}
 	for name, test := range map[string]struct {
 		input       pulsedefinition.CreateFieldReferences
 		wantMessage string
 	}{
-		"caption instead of raw ID":      {input: pulsedefinition.CreateFieldReferences{DatasourceLUID: schema.DatasourceLUID, MeasureField: "Revenue", Aggregation: "AGGREGATION_SUM", TimeDimension: "[Order Date]"}},
 		"wrong date role":                {input: pulsedefinition.CreateFieldReferences{DatasourceLUID: schema.DatasourceLUID, MeasureField: "[Revenue]", Aggregation: "AGGREGATION_SUM", TimeDimension: "[Region]"}},
 		"excluded dimension":             {input: pulsedefinition.CreateFieldReferences{DatasourceLUID: schema.DatasourceLUID, MeasureField: "[Revenue]", Aggregation: "AGGREGATION_SUM", TimeDimension: "[Order Date]", AllowedDimensions: []string{"[Hidden]"}}},
 		"nested table calculation":       {input: pulsedefinition.CreateFieldReferences{DatasourceLUID: schema.DatasourceLUID, MeasureField: "[Nested Rank]", Aggregation: "AGGREGATION_USER", TimeDimension: "[Order Date]"}, wantMessage: "table calculations cannot be used as Pulse measures"},
@@ -218,7 +223,7 @@ func TestPulseDefinitionFieldValidatorUsesExactRawIDsAndAggregationRules(t *test
 		"unexpected user aggregation":    {input: pulsedefinition.CreateFieldReferences{DatasourceLUID: schema.DatasourceLUID, MeasureField: "[Revenue]", Aggregation: "AGGREGATION_USER", TimeDimension: "[Order Date]"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := validator.validateFields(fields, test.input)
+			_, err := validator.ResolveDefinitionFields(t.Context(), test.input)
 			if err == nil {
 				t.Fatal("expected validation failure")
 			}
@@ -237,7 +242,7 @@ func TestPulseDefinitionFieldValidatorUsesExactRawIDsAndAggregationRules(t *test
 		t.Run(name, func(t *testing.T) {
 			valid.MeasureField = measure.field
 			valid.Aggregation = measure.aggregation
-			if err := validator.validateFields(fields, valid); err != nil {
+			if _, err := validator.ResolveDefinitionFields(t.Context(), valid); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -258,12 +263,12 @@ func TestPulseFieldResolutionAndBundleValidationPreserveCanonicalIdentity(t *tes
 	// A disappeared canonical ID must not be reinterpreted as another field's caption.
 	schema.Fields[0].ID = "[replacement]"
 	schema.Fields[0].Caption = "[count_raw]"
-	fields := make(map[string][]fieldcatalog.Field, len(schema.Fields))
-	for _, field := range schema.Fields {
-		fields[field.ID] = append(fields[field.ID], field)
-	}
-	if err := v.validateFields(fields, refs); err == nil {
+	if _, err := indexPulseBundleFields(schema.Fields).exact(refs.MeasureField); err == nil {
 		t.Fatal("canonical field disappearance silently retargeted to a caption")
+	}
+	schema.Fields = append(schema.Fields, schema.Fields[1])
+	if _, err := indexPulseBundleFields(schema.Fields).exact(refs.TimeDimension); err == nil {
+		t.Fatal("duplicate canonical field identity accepted")
 	}
 }
 

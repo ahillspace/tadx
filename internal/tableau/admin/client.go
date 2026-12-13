@@ -31,22 +31,7 @@ func (c *Client) ListUsers(ctx context.Context, input ListUsersRequest) (UserPag
 	if err != nil {
 		return UserPage{}, err
 	}
-	query, err := pageQuery(input.PageNumber, input.PageSize, filter)
-	if err != nil {
-		return UserPage{}, err
-	}
-	response, err := c.do(ctx, http.MethodGet, "admin.user.list", []string{"users"}, query, nil)
-	if err != nil {
-		return UserPage{}, err
-	}
-	if err := exactStatus("admin.user.list", response, http.StatusOK); err != nil {
-		return UserPage{}, err
-	}
-	var envelope usersEnvelope
-	if err := xml.Unmarshal(response.Body, &envelope); err != nil {
-		return UserPage{}, protocol("admin.user.list", response, err)
-	}
-	return normalizeUserPage("admin.user.list", response, envelope, input.PageNumber, input.PageSize)
+	return c.listUserPage(ctx, "admin.user.list", []string{"users"}, PageRequest{PageNumber: input.PageNumber, PageSize: input.PageSize}, filter)
 }
 
 func (c *Client) GetUser(ctx context.Context, luid string) (User, error) {
@@ -79,10 +64,7 @@ func (c *Client) CreateUser(ctx context.Context, input CreateUserRequest) (User,
 	payload := userWriteXML{Name: optional(input.Name), SiteRole: optional(input.SiteRole), AuthSetting: optional(input.AuthSetting), IdentityPoolName: optional(input.IdentityPoolName), IdPConfigurationID: optional(input.IdPConfigurationID), Email: optional(input.Email), Language: optional(input.Language), Locale: optional(input.Locale)}
 	response, err := c.write(ctx, http.MethodPost, "admin.user.create", []string{"users"}, payload)
 	if err != nil {
-		if tableau.SubmissionAttempted(err) {
-			return User{Name: input.Name, MutationStatus: "unknown", RequestID: tableau.RequestID(err)}, err
-		}
-		return User{}, err
+		return User{Name: input.Name, MutationStatus: tableau.MutationFailureStatus(err), RequestID: tableau.RequestID(err)}, err
 	}
 	unknown := User{MutationStatus: "unknown", RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.user.create", response, http.StatusCreated); err != nil {
@@ -106,10 +88,7 @@ func (c *Client) UpdateUser(ctx context.Context, luid string, input UpdateUserRe
 	}
 	response, err := c.write(ctx, http.MethodPut, "admin.user.update", []string{"users", luid}, payload)
 	if err != nil {
-		if tableau.SubmissionAttempted(err) {
-			return User{LUID: luid, MutationStatus: "unknown", RequestID: tableau.RequestID(err)}, err
-		}
-		return User{}, err
+		return User{LUID: luid, MutationStatus: tableau.MutationFailureStatus(err), RequestID: tableau.RequestID(err)}, err
 	}
 	unknown := User{LUID: luid, MutationStatus: "unknown", RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.user.update", response, http.StatusOK); err != nil {
@@ -165,22 +144,26 @@ func (c *Client) ListGroupUsers(ctx context.Context, groupLUID string, input Pag
 	if strings.TrimSpace(groupLUID) == "" {
 		return UserPage{}, errors.New("group LUID is required")
 	}
-	query, err := pageQuery(input.PageNumber, input.PageSize, "")
+	return c.listUserPage(ctx, "admin.group.members", []string{"groups", groupLUID, "users"}, input, "")
+}
+
+func (c *Client) listUserPage(ctx context.Context, operation string, parts []string, input PageRequest, filter string) (UserPage, error) {
+	query, err := pageQuery(input.PageNumber, input.PageSize, filter)
 	if err != nil {
 		return UserPage{}, err
 	}
-	response, err := c.do(ctx, http.MethodGet, "admin.group.members", []string{"groups", groupLUID, "users"}, query, nil)
+	response, err := c.do(ctx, http.MethodGet, operation, parts, query, nil)
 	if err != nil {
 		return UserPage{}, err
 	}
-	if err := exactStatus("admin.group.members", response, http.StatusOK); err != nil {
+	if err := exactStatus(operation, response, http.StatusOK); err != nil {
 		return UserPage{}, err
 	}
 	var envelope usersEnvelope
 	if err := xml.Unmarshal(response.Body, &envelope); err != nil {
-		return UserPage{}, protocol("admin.group.members", response, err)
+		return UserPage{}, protocol(operation, response, err)
 	}
-	return normalizeUserPage("admin.group.members", response, envelope, input.PageNumber, input.PageSize)
+	return normalizeUserPage(operation, response, envelope, input.PageNumber, input.PageSize)
 }
 
 func (c *Client) CreateGroup(ctx context.Context, input CreateGroupRequest) (Group, error) {
@@ -190,10 +173,7 @@ func (c *Client) CreateGroup(ctx context.Context, input CreateGroupRequest) (Gro
 	payload := groupWriteXML{Name: optional(input.Name), MinimumSiteRole: optional(input.MinimumSiteRole), ExternalUserEnabled: boolAttr(input.ExternalUserEnabled)}
 	response, err := c.write(ctx, http.MethodPost, "admin.group.create", []string{"groups"}, payload)
 	if err != nil {
-		if tableau.SubmissionAttempted(err) {
-			return Group{Name: input.Name, MutationStatus: "unknown", RequestID: tableau.RequestID(err)}, err
-		}
-		return Group{}, err
+		return Group{Name: input.Name, MutationStatus: tableau.MutationFailureStatus(err), RequestID: tableau.RequestID(err)}, err
 	}
 	unknown := Group{MutationStatus: "unknown", RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.group.create", response, http.StatusCreated); err != nil {
@@ -217,9 +197,9 @@ func (c *Client) UpdateGroup(ctx context.Context, luid string, input UpdateGroup
 	}
 	response, err := c.write(ctx, http.MethodPut, "admin.group.update", []string{"groups", luid}, payload)
 	if err != nil {
-		return Group{}, err
+		return Group{MutationStatus: tableau.MutationFailureStatus(err), RequestID: tableau.RequestID(err)}, err
 	}
-	unknown := Group{LUID: luid, MutationStatus: "unknown", RequestID: response.TableauRequestID}
+	unknown := Group{MutationStatus: "unknown", RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.group.update", response, http.StatusOK); err != nil {
 		return unknown, err
 	}
@@ -242,7 +222,7 @@ func (c *Client) AddGroupUser(ctx context.Context, groupLUID, userLUID string) (
 	payload := userReferenceXML{ID: userLUID}
 	response, err := c.write(ctx, http.MethodPost, "admin.group.member.add", []string{"groups", groupLUID, "users"}, payload)
 	if err != nil {
-		return MutationResult{}, err
+		return mutationWriteFailure(userLUID, err)
 	}
 	unknown := MutationResult{Status: "unknown", ResourceLUID: userLUID, RequestID: response.TableauRequestID}
 	if err := exactStatus("admin.group.member.add", response, http.StatusOK); err != nil {
@@ -325,13 +305,21 @@ func (c *Client) delete(ctx context.Context, operation string, parts []string, l
 	}
 	response, err := c.do(ctx, http.MethodDelete, operation, parts, nil, nil)
 	if err != nil {
-		return MutationResult{}, err
+		return mutationWriteFailure(luid, err)
 	}
 	unknown := MutationResult{Status: "unknown", ResourceLUID: luid, RequestID: response.TableauRequestID}
 	if response.StatusCode != http.StatusNoContent || len(response.Body) != 0 {
 		return unknown, tableau.NewProtocolError(operation, response, fmt.Errorf("%s returned HTTP %d with %d response bytes, expected empty HTTP 204", operation, response.StatusCode, len(response.Body)), false)
 	}
 	return MutationResult{Status: "deleted", ResourceLUID: luid, RequestID: response.TableauRequestID}, nil
+}
+
+func mutationWriteFailure(luid string, err error) (MutationResult, error) {
+	status := tableau.MutationFailureStatus(err)
+	if status != "unknown" {
+		return MutationResult{Status: status}, err
+	}
+	return MutationResult{Status: status, ResourceLUID: luid, RequestID: tableau.RequestID(err)}, err
 }
 
 func exactStatus(operation string, response tableau.Response, expected int) error {
@@ -384,7 +372,7 @@ func normalizePage(value paginationXML, expectedNumber, expectedSize, count int)
 		return page{}, errors.New("response omitted pagination attributes")
 	}
 	number, size, total := *value.Number, *value.Size, *value.Total
-	if number != expectedNumber || size <= 0 || size > expectedSize || total < 0 || count > size || (number-1)*size+count > total {
+	if number != expectedNumber || size <= 0 || size > expectedSize || total < 0 || count != min(size, total-(number-1)*size) {
 		return page{}, fmt.Errorf("inconsistent pagination number=%d size=%d total=%d count=%d", number, size, total, count)
 	}
 	return page{Number: number, Size: size, Total: total}, nil
@@ -472,9 +460,6 @@ func decodeGroup(operation string, response tableau.Response, expected string) (
 		return Group{}, mutationProtocol(operation, response, err)
 	}
 	group := normalizeGroup(envelope.Group)
-	if expected != "" && group.LUID == "" {
-		group.LUID = expected
-	}
 	if group.LUID == "" || group.Name == "" || (expected != "" && group.LUID != expected) {
 		return Group{}, mutationProtocol(operation, response, errors.New("group mutation response omitted authoritative identity"))
 	}

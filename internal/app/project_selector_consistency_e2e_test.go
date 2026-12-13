@@ -103,6 +103,8 @@ func projectSelectorFixture(t *testing.T) http.HandlerFunc {
 			writeProjectSelectorDatasources(writer, request)
 		case request.Method == http.MethodGet && request.URL.Path == "/api/3.29/sites/site-1/flows":
 			writeProjectSelectorFlows(writer, request)
+		case request.Method == http.MethodGet && request.URL.Path == "/api/3.29/sites/site-1/flows/flow-1":
+			_, _ = io.WriteString(writer, `<tsResponse><flow id="flow-1" name="Shared Flow" fileType="tflx"><project id="project-1" name="Operations"/><owner id="user-1"/></flow><flowOutputSteps><flowOutputStep id="step-1" name="Output"/></flowOutputSteps></tsResponse>`)
 		default:
 			http.NotFound(writer, request)
 		}

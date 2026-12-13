@@ -96,8 +96,8 @@ type Renderer interface {
 type RenderOptions struct {
 	Full bool
 	JSON bool
-	// HintConfig returns explicitly selected non-secret configuration context.
-	HintConfig func() string
+	// HintConfig holds the explicitly selected non-secret configuration path.
+	HintConfig string
 }
 
 // Dependencies contains the explicitly wired Phase 0 command dependencies.
@@ -108,18 +108,17 @@ type Dependencies struct {
 	Catalog               *catalogcli.Dependencies
 	ContentLabels         *contentcli.LabelDependencies
 	AdminLabels           *admincli.LabelDependencies
-	BatchSelectors        map[string]string
 	BatchOptions          map[string]batchspec.Options
 	BatchTargets          batchinput.Resolver
 	Lister                Lister
 	Getter                Getter
 	Renderer              Renderer
 	RenderOptions         *RenderOptions
-	ConfigPath            *string
 	MutationsEnabled      bool
 	MutationPolicy        MutationPolicy
 	ResolveWriteTarget    func(string) (string, error)
 	ResolveMutationPolicy func(string) (bool, string, error)
+	DiscoveryPolicy       func(string) (bool, error)
 	MutationStatus        mutationcli.Status
 	MutationSetter        mutationcli.Setter
 	LastReader            lastcli.Reader
@@ -201,10 +200,6 @@ func newRoot(deps Dependencies, withBatches bool, selected ...string) *cobra.Com
 	if renderOptions == nil {
 		renderOptions = &RenderOptions{}
 	}
-	configPath := deps.ConfigPath
-	if configPath == nil {
-		configPath = new(string)
-	}
 	root := &cobra.Command{
 		Use:   "tadx",
 		Short: "Deterministic Tableau lifecycle and development CLI",
@@ -252,18 +247,9 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 	root.PersistentFlags().BoolVar(&renderOptions.JSON, "json", renderOptions.JSON, "render machine-readable JSON instead of TOON")
 	// Early error rendering may seed JSON=true, but the public CLI default is false.
 	root.PersistentFlags().Lookup("json").DefValue = "false"
-	root.PersistentFlags().StringVar(configPath, "config", *configPath, "path to the non-secret TADX configuration file")
-	root.PersistentFlags().Lookup("config").DefValue = ""
-	priorHintConfig := renderOptions.HintConfig
-	renderOptions.HintConfig = func() string {
-		if root.PersistentFlags().Changed("config") {
-			return *configPath
-		}
-		if priorHintConfig != nil {
-			return priorHintConfig()
-		}
-		return ""
-	}
+	// StartupConfigPath already selected the path. A partial flag parse must
+	// not redirect saved results or recovery hints.
+	root.PersistentFlags().String("config", "", "path to the non-secret TADX configuration file")
 	if deps.LastReader != nil && selection.Wants("last") {
 		root.AddCommand(lastcli.New(deps.LastReader, deps.Renderer))
 	}
@@ -282,15 +268,15 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 	}
 	if selection.Wants("capability") {
 		root.AddCommand(capabilitycli.New(capabilitycli.Dependencies{
-			Lister:                deps.Lister,
-			Getter:                deps.Getter,
-			Renderer:              deps.Renderer,
-			MutationsEnabled:      deps.MutationsEnabled,
-			ResolveMutationPolicy: deps.ResolveMutationPolicy,
-			ListUse:               deps.ListUse,
-			ListShort:             deps.ListShort,
-			GetUse:                deps.GetUse,
-			GetShort:              deps.GetShort,
+			Lister:           deps.Lister,
+			Getter:           deps.Getter,
+			Renderer:         deps.Renderer,
+			MutationsEnabled: deps.MutationsEnabled,
+			DiscoveryPolicy:  deps.DiscoveryPolicy,
+			ListUse:          deps.ListUse,
+			ListShort:        deps.ListShort,
+			GetUse:           deps.GetUse,
+			GetShort:         deps.GetShort,
 		}))
 	}
 	if deps.EnvironmentProfiles != nil && selection.Wants("env") {
@@ -324,6 +310,7 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 	if deps.Pulse != nil && selection.Wants("pulse") {
 		pulse := *deps.Pulse
 		pulse.Renderer = deps.Renderer
+		pulse.BatchTargets = deps.BatchTargets
 		root.AddCommand(pulsecli.New(pulse, selected...))
 	}
 	if deps.Version != nil && selection.Wants("version") {
@@ -622,6 +609,9 @@ func RegisteredCommands(root *cobra.Command) ([]RegisteredCommand, error) {
 func setFlagErrorHandlers(command *cobra.Command) {
 	originalArgs := command.Args
 	command.Args = func(current *cobra.Command, args []string) error {
+		if config := current.Flags().Lookup("config"); config != nil && config.Changed && config.Value.String() == "" {
+			return CommandUsageError(current, errors.New("--config requires a non-empty path"))
+		}
 		if limit := current.Flags().Lookup("limit"); limit != nil && limit.Changed && limit.Value.Type() == "int" {
 			value, err := current.Flags().GetInt("limit")
 			if err == nil && value == 0 {

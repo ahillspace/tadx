@@ -168,7 +168,7 @@ func (a *Action) checkCache(ctx context.Context, scope Scope) Check {
 		return fail(id, "Cache status could not be read.", "Repair or refresh the local cache.")
 	}
 	if !state.Present {
-		return Check{ID: id, Status: StatusInfo, Summary: "No optional cache is present; live operations do not require it.", CorrectiveAction: "No action required for live operations. Refresh explicitly only when cached discovery is needed."}
+		return Check{ID: id, Status: StatusInfo, Summary: "No current cache generation exists for this environment. Live operations do not require one.", CorrectiveAction: "No action required for live operations. Refresh explicitly only when cached discovery is needed."}
 	}
 	if !state.Complete {
 		return warn(id, "The current cache generation is incomplete.", "Run "+commandhint.Environment(scope.Environment, "cache", "refresh")+" and review any reported scope failures.")

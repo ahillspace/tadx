@@ -1,6 +1,8 @@
 package definition
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -37,17 +39,19 @@ type CreateCandidate struct {
 	FixedFiltersKnown                                                 bool
 }
 
-// equivalent reports whether Tableau rejects the request as a duplicate of the
-// candidate; name, dimensions, and presentation options do not distinguish them.
-func (c CreateCandidate) equivalent(spec CreateSpecification) bool {
-	basic := spec.BasicSpecification
-	switch c.Temporality {
-	case "", "TEMPORALITY_UNSPECIFIED":
-		c.Temporality = "TEMPORALITY_OVER_TIME"
+func definitionTemporality(value string) string {
+	if value == "" || value == "TEMPORALITY_UNSPECIFIED" {
+		return "TEMPORALITY_OVER_TIME"
 	}
+	return value
+}
+
+// Names, dimensions and presentation options do not distinguish equivalent definitions.
+func (c CreateCandidate) matchesSettings(spec CreateSpecification) bool {
+	basic := spec.BasicSpecification
 	return c.MeasureField == basic.Measure.Field && c.Aggregation == basic.Measure.Aggregation && c.TimeDimension == basic.TimeDimension.Field &&
-		c.RunningTotal == spec.RunningTotal && c.Temporality == spec.Temporality &&
-		c.FixedFiltersKnown && equivalentFixedFilters(c.FixedFilters, basic.Filters)
+		c.RunningTotal == spec.RunningTotal && definitionTemporality(c.Temporality) == spec.Temporality &&
+		c.FixedFiltersKnown && len(c.FixedFilters) == len(basic.Filters)
 }
 
 // Creator creates one definition and performs bounded default-metric resolution.
@@ -110,33 +114,42 @@ func createValidated(ctx context.Context, creator CreateCreator, input CreateInp
 		if result.DefinitionLUID != "" {
 			result.Status = "created"
 			result.DefaultMetricStatus = "unresolved"
-			return result, &errs.Error{ID: "pulse.definition.create.verification_failed", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: result.DefinitionLUID, Environment: input.Environment, Site: input.Site, Summary: "The Pulse definition was created, but its default metric could not be resolved.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", result.DefinitionLUID) + "; do not repeat the confirmed create.", TableauRequestID: result.TableauRequestID, Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed}
+			return result, &errs.Error{ID: "pulse.definition.create.verification_failed", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: result.DefinitionLUID, Environment: input.Environment, Site: input.Site, Summary: "The Pulse definition was created, but its default metric could not be resolved.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", result.DefinitionLUID) + "; do not repeat the confirmed create.", TableauRequestID: cmp.Or(errs.TableauRequestID(err), result.PollRequestID, result.TableauRequestID), Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed}
 		}
-		return CreateResult{}, &errs.Error{ID: "pulse.definition.create.failed", Kind: errs.KindOperation, Operation: "pulse.definition.create", Environment: input.Environment, Site: input.Site, Summary: "Pulse definition creation failed.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: createFailureAdvice(input, err), TableauRequestID: errs.TableauRequestID(err), Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
+		failure := errs.MutationFailure(errs.Error{
+			ID: "pulse.definition.create.failed", Kind: errs.KindOperation, Operation: "pulse.definition.create",
+			Environment: input.Environment, Site: input.Site, Summary: "Pulse definition creation failed.", Cause: err,
+		}, "")
+		failure.CorrectiveAction = createFailureAdvice(input, failure)
+		return CreateResult{}, failure
 	}
 	if result.DefinitionLUID == "" || result.DefaultMetricLUID == "" {
 		if result.DefinitionLUID != "" {
 			result.Status = "created"
 			result.DefaultMetricStatus = "unresolved"
-			return result, &errs.Error{ID: "pulse.definition.create.verification_failed", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: result.DefinitionLUID, Environment: input.Environment, Site: input.Site, Summary: "The Pulse definition was created, but its default metric was not identified.", Retryable: errs.Bool(false), CorrectiveAction: commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", result.DefinitionLUID) + "; do not repeat the confirmed create.", TableauRequestID: result.TableauRequestID, Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed}
+			return result, &errs.Error{ID: "pulse.definition.create.verification_failed", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: result.DefinitionLUID, Environment: input.Environment, Site: input.Site, Summary: "The Pulse definition was created, but its default metric was not identified.", Retryable: errs.Bool(false), CorrectiveAction: commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", result.DefinitionLUID) + "; do not repeat the confirmed create.", TableauRequestID: cmp.Or(result.PollRequestID, result.TableauRequestID), Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed}
 		}
 		return CreateResult{}, &errs.Error{ID: "pulse.definition.create.invalid_response", Kind: errs.KindOperation, Operation: "pulse.definition.create", Environment: input.Environment, Site: input.Site, Summary: "Tableau returned an incomplete Pulse definition creation result.", Cause: errors.New("definition and default metric LUIDs are required"), Retryable: errs.Bool(false), CorrectiveAction: "Reconcile the remote definition outcome before retrying; no complete authoritative identity was returned.", Phase: errs.PhaseSubmission, Outcome: errs.OutcomeUnknown}
 	}
 	return result, nil
 }
 
-func createFailureAdvice(input CreateInput, cause error) string {
+func createFailureAdvice(input CreateInput, failure *errs.Error) string {
 	lookup := "Run " + commandhint.Environment(input.Environment, "pulse", "definition", "list", "--datasource-id", input.Intent.DatasourceLUID, "--full") + ", then inspect candidate definitions by exact LUID in that environment. Compare datasource, measure, aggregation, date field, filters, and dimensions before another create."
 	var status interface{ HTTPStatus() int }
-	if errors.As(cause, &status) {
+	if failure.Outcome == errs.OutcomeNotApplied && errors.As(failure.Cause, &status) {
 		switch status.HTTPStatus() {
 		case 400:
 			return "Review the Tableau error details and the same create command with --preview --full. " + lookup
+		case 404:
+			return "On the selected site, check whether you can select the exact published datasource for a new metric definition in Tableau Pulse, even if field discovery succeeded. " + lookup
 		case 409:
 			return "Tableau rejects an equivalent definition, one with the same datasource, measure, aggregation, time dimension, running total, temporality, and filters whatever its name; check whether one was created since the preview. " + lookup
 		case 401, 403:
-			_, advice := errs.CompleteRetryAdvice(cause, "Verify authentication and access in the selected environment.")
+			_, advice := errs.CompleteRetryAdvice(failure.Cause, "Verify authentication and access in the selected environment.")
 			return advice + " " + lookup
+		default:
+			return "Review the Tableau rejection and correct its cause before creating the definition. " + lookup
 		}
 	}
 	return "Reconcile the remote outcome before attempting another create. " + lookup
@@ -181,10 +194,35 @@ func createCheckCollision(ctx context.Context, finder CreateCollisionFinder, inp
 			return &errs.Error{ID: "pulse.definition.create.conflict", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: item.LUID, Environment: input.Environment, Site: input.Site, Summary: "A Pulse definition with this name already exists for the datasource.", Retryable: errs.Bool(false), CorrectiveAction: commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", item.LUID) + "; inspect the existing definition or choose a different name.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 		}
 	}
-	for _, item := range items {
-		if item.equivalent(request.Specification) {
-			inspect := commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", item.LUID)
-			return &errs.Error{ID: "pulse.definition.create.equivalent", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: item.LUID, Environment: input.Environment, Site: input.Site, Summary: fmt.Sprintf("Pulse definition %q already uses this datasource, measure, aggregation, time dimension, running total, temporality, and filters. Tableau rejects equivalent definitions regardless of name or dimensions.", item.Name), Retryable: errs.Bool(false), CorrectiveAction: "Inspect the existing definition with " + inspect + " before deciding whether to reuse it or revise the requested settings, including fixed filters.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
+	if item := findEquivalentCandidate(items, request.Specification); item != nil {
+		inspect := commandhint.Environment(input.Environment, "pulse", "definition", "inspect", "--id", item.LUID)
+		return &errs.Error{ID: "pulse.definition.create.equivalent", Kind: errs.KindOperation, Operation: "pulse.definition.create", Resource: item.LUID, Environment: input.Environment, Site: input.Site, Summary: fmt.Sprintf("Pulse definition %q already uses this datasource, measure, aggregation, time dimension, running total, temporality, and filters. Tableau rejects equivalent definitions regardless of name or dimensions.", item.Name), Retryable: errs.Bool(false), CorrectiveAction: "Inspect the existing definition with " + inspect + " before deciding whether to reuse it or revise the requested settings, including fixed filters.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
+	}
+	return nil
+}
+
+func findEquivalentCandidate(items []CreateCandidate, spec CreateSpecification) *CreateCandidate {
+	filters := spec.BasicSpecification.Filters
+	var requestedJSON []byte
+	for i := range items {
+		item := &items[i]
+		if !item.matchesSettings(spec) {
+			continue
+		}
+		if len(filters) == 0 {
+			return item
+		}
+		// Normalize the request once, only if a candidate needs a filter comparison.
+		if requestedJSON == nil {
+			var err error
+			requestedJSON, err = canonicalDefinitionFilters(filters)
+			if err != nil {
+				return nil
+			}
+		}
+		savedJSON, err := canonicalDefinitionFilters(item.FixedFilters)
+		if err == nil && bytes.Equal(savedJSON, requestedJSON) {
+			return item
 		}
 	}
 	return nil
@@ -350,4 +388,11 @@ func CreateValidateInput(input *CreateInput) error {
 	}
 	input.request = request
 	return nil
+}
+
+// CollisionIdentity returns the validated name and specification before live
+// field resolution. Presentation options and adjustable dimensions do not
+// distinguish otherwise equivalent definitions.
+func (input CreateInput) CollisionIdentity() (string, CreateSpecification) {
+	return input.request.Name, input.request.Specification
 }

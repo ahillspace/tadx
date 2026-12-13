@@ -34,6 +34,36 @@ test('busy and selection updates reuse projected rows while a new inventory repl
   inventory.dispose();
 });
 
+test('panel sources distinguish a pending replacement from a completed empty or failed read', async () => {
+  const original = deferred<SiteInventory>();
+  const replacement = deferred<SiteInventory>();
+  const scan = deferred<WorkspaceInventory>();
+  const started = deferred<void>();
+  let reads = 0;
+  const inventory = new Inventory(client({
+    siteInventory: () => ++reads === 1 ? original.promise : replacement.promise,
+    workspaceInventory: () => { started.resolve(); return scan.promise; },
+  }));
+  const refresh = inventory.refresh();
+  await started.promise;
+  const reload = inventory.loadSite('dev', true);
+  original.resolve(site());
+  assert.equal(inventory.snapshot().sources.workspaces[0]?.pending, true);
+  scan.resolve({ ...local(), artifacts: [] });
+  await refresh;
+  const waiting = inventory.snapshot();
+  assert.equal(waiting.busy, false);
+  assert.equal(waiting.sources.sites[0]?.pending, true);
+  assert.equal(waiting.sources.workspaces[0]?.pending, false);
+  const restarted = inventory.refresh();
+  assert.equal(inventory.snapshot().sources.sites[0]?.pending, true);
+  replacement.reject(new Error('Cache read failed.'));
+  assert.equal(await reload, false);
+  await restarted;
+  assert.equal(inventory.snapshot().sources.sites[0]?.status, 'Unavailable');
+  assert.equal(inventory.snapshot(true).sources.sites[0]?.pending, false);
+});
+
 test('a previous refresh cannot overwrite the current generation after resolving late', async () => {
   const oldRead = deferred<SiteInventory>();
   const firstStarted = deferred<void>();
@@ -65,12 +95,85 @@ test('list failures remain visible while independent inventory still loads', asy
   assert.equal(inventory.busy, false);
 });
 
+test('a failed environment list preserves the preferred site while workspace removal selects the default', async () => {
+  const review = { alias: 'review', default: false };
+  let failed = true;
+  const reads: string[] = [];
+  const inventory = new Inventory(client({
+    environments: async () => {
+      if (failed) throw new Error('Listing failed.');
+      return [environment, review];
+    },
+    siteInventory: async alias => { reads.push(alias); return { ...site(), environment: alias }; },
+  }), { site: 'review', workspace: 'removed' });
+  await inventory.refresh();
+  assert.deepEqual(reads, []);
+  assert.equal(inventory.selectedWorkspace, 'work');
+  assert.equal(inventory.locals.has('work'), true);
+  failed = false;
+  await inventory.refresh();
+  assert.deepEqual(reads, ['review']);
+  assert.equal(inventory.errors.size, 0);
+});
+
 test('a failed site read is not represented as an empty successful site', async () => {
   const inventory = new Inventory(client({ siteInventory: async () => { throw new Error('Cache generation cannot be read.'); } }));
   await inventory.refresh();
   assert.equal(inventory.sites.has('dev'), false);
   assert.equal(inventory.snapshot().sources.sites[0]?.status, 'Unavailable');
   assert.match(inventory.snapshot().errors?.join(' ') ?? '', /Cache generation/);
+});
+
+test('a failed site reread removes stale downloads until ordinary selection retries', async () => {
+  let reads = 0;
+  const inventory = new Inventory(client({ siteInventory: async () => {
+    if (++reads === 2) throw new Error('Cache read failed.');
+    return site(reads === 1 ? 'Original' : 'Recovered');
+  } }));
+  await inventory.refresh();
+  const key = remoteArtifactKey('dev', site().artifacts[0]!);
+  assert.equal(inventory.transferSelection([key], 'remote')[0]?.artifact.name, 'Original');
+
+  await assert.rejects(inventory.reloadSite('dev'), /Cache read failed/);
+  const failed = inventory.snapshot();
+  assert.equal(failed.sources.sites[0]?.status, 'Unavailable');
+  assert.deepEqual(failed.artifacts.map(row => row.sourceKind), ['workspaces']);
+  assert.equal(inventory.selection(key), undefined);
+  assert.throws(() => inventory.transferSelection([key], 'remote'), /unavailable/);
+
+  assert.equal(await inventory.selectSite('dev'), true);
+  assert.deepEqual(inventory.snapshot().errors, []);
+  assert.equal(inventory.transferSelection([key], 'remote')[0]?.artifact.name, 'Recovered');
+});
+
+test('a failed workspace rescan invalidates its rows until ordinary selection retries', async () => {
+  let scans = 0;
+  const inventory = new Inventory(client({ workspaceInventory: async () => {
+    if (++scans === 2) throw new Error('Workspace scan failed.');
+    const result = local();
+    if (scans > 2) result.artifacts[0]!.state = 'dirty';
+    return result;
+  } }));
+  await inventory.refresh();
+  const key = localArtifactKey('work', local().artifacts[0]!);
+  assert.equal(inventory.snapshot().artifacts.find(row => row.key === key)?.state, 'Unchanged locally');
+  assert.equal(inventory.transferSelection([key], 'local').length, 1);
+
+  await inventory.loadWorkspace('work', true);
+  const failed = inventory.snapshot();
+  assert.equal(failed.sources.workspaces[0]?.status, 'Unavailable');
+  assert.equal(failed.sources.workspaces[0]?.complete, undefined);
+  assert.deepEqual(failed.errors, ['Workspace scan failed.']);
+  assert.deepEqual(failed.artifacts.map(row => row.sourceKind), ['sites']);
+  assert.throws(() => inventory.transferSelection([key], 'local'), /unavailable/);
+
+  await inventory.selectWorkspace('work');
+  const recovered = inventory.snapshot();
+  assert.equal(scans, 3);
+  assert.deepEqual(recovered.errors, []);
+  assert.equal(recovered.sources.workspaces[0]?.status, 'Scanned');
+  assert.equal(recovered.artifacts.find(row => row.key === key)?.state, 'Changed locally');
+  assert.equal(inventory.transferSelection([key], 'local')[0]?.artifact.state, 'dirty');
 });
 
 test('duplicate site loads share one request and source switching preserves explicit selection', async () => {
@@ -85,7 +188,8 @@ test('duplicate site loads share one request and source switching preserves expl
   await Promise.all([first, second]);
   assert.equal(inventory.selectedSite, 'review');
   assert.equal(inventory.sites.has('review'), true);
-  await assert.rejects(inventory.selectSite('missing'), /no longer configured/);
+  assert.throws(() => inventory.selectSite('missing'), /no longer configured/);
+  assert.throws(() => inventory.selectWorkspace('missing'), /no longer registered/);
 });
 
 test('project hierarchy names cycles and unknown parents instead of hiding them', () => {

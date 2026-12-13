@@ -133,15 +133,66 @@ test('mixed batch errors retain accepted identity and both successful and failed
   assert.match(h.displayed.at(-1)?.details ?? '', /Permission denied/);
 });
 
+for (const action of ['move', 'delete'] as const) {
+  test(`unknown local ${action} keeps the target and recovery when reopened from Activity`, async () => {
+    const calls: string[] = [];
+    const client = new TadxClient('synthetic-cli', { runner: async (_executable, args) => {
+      calls.push(args.includes('--preview') ? 'preview' : 'execute');
+      if (args.includes('--preview')) return { stdout: '{"status":"preview"}', stderr: '', exitCode: 0 };
+      if (action === 'move') throw new TadxError('Timed out.', 'timeout');
+      return { stdout: '{', stderr: '', exitCode: 0 };
+    } });
+    const displayed: Parameters<OperationUI['display']>[0][] = [];
+    const operations = new Operations(client, { confirm: async () => true, display: entry => displayed.push(entry), changed() {} });
+    const target = { workspace: 'alpha', artifact: 'artifacts/workbook/Sales' };
+    await assert.rejects(action === 'move' ? operations.move({ ...target, destination: 'beta' }) : operations.delete(target), TadxError);
+    const entry = operations.entries[0]!;
+    assert.equal(entry.state, 'unknown');
+    assert.deepEqual(operations.receipts(), []);
+    assert.ok(entry.summary.includes(target.artifact));
+    assert.match(entry.summary, /alpha/);
+    if (action === 'move') assert.match(entry.summary, /beta/);
+    assert.match(entry.summary, action === 'move' ? /Timed out/ : /valid JSON/);
+    assert.match(entry.summary, /Reload Inventory.*check.*workspace.*before retrying/);
+    assert.doesNotMatch(entry.summary, /Activity/);
+    operations.display(entry);
+    assert.deepEqual(displayed.map(item => item.state), ['preview', 'unknown', 'unknown']);
+    assert.equal(displayed[1]?.summary, entry.summary);
+    assert.deepEqual(displayed[2], displayed[1]);
+    assert.deepEqual(calls, ['preview', 'execute']);
+  });
+}
+
+test('a local preview timeout is a failed preview with no execution to reconcile', async () => {
+  const h = harness({ previewDelete: async () => { throw new TadxError('Timed out.', 'timeout'); } });
+  await assert.rejects(h.operations.delete({ workspace: 'alpha', artifact: 'artifacts/workbook/Sales' }), TadxError);
+  assert.equal(h.confirmations(), 0);
+  assert.deepEqual(h.calls, []);
+  const entry = h.operations.entries[0]!;
+  assert.equal(entry.state, 'failed');
+  assert.match(entry.title, /preview/);
+  assert.doesNotMatch(entry.summary, /unknown|retrying/);
+});
+
 test('unknown execution outcome preserves an accepted receipt and avoids automatic retry', async () => {
   let executions = 0;
   const receipt = { operation_id: 'op-unknown', status: 'started' };
-  const h = harness({ download: async () => { executions++; throw new TadxError('Timed out.', 'timeout', receipt); } });
+  const h = harness({
+    download: async () => { executions++; throw new TadxError('Timed out.', 'timeout', receipt); },
+    inspectOperation: async operationId => ({ operation_id: operationId, status: 'succeeded' }),
+  });
   await assert.rejects(h.operations.download(download), TadxError);
   assert.equal(executions, 1);
   assert.equal(h.operations.entries[0]?.operationId, 'op-unknown');
   assert.equal(h.operations.entries[0]?.state, 'unknown');
   assert.deepEqual(h.operations.entries[0]?.result, receipt);
+  const entry = h.operations.entries[0]!;
+  assert.match(entry.summary, /Timed out/);
+  await h.operations.inspect(entry.key);
+  assert.equal(executions, 1);
+  assert.equal(entry.state, 'succeeded');
+  assert.match(entry.summary, /source → work/);
+  assert.doesNotMatch(entry.summary, /Timed out|outcome is unknown|retrying/);
 });
 
 for (const action of ['download', 'upload'] as const) {
@@ -205,9 +256,47 @@ test('mixed CLI startup uncertainty keeps earlier receipts and never submits lat
   assert.match(h.operations.entries[0]?.summary ?? '', /outcome is unknown/);
 });
 
+test('upload inspection keeps the operation failure and the confirmed write receipt', async () => {
+  const document = { operation_id: 'op-1', operation: 'datasource.publish', status: 'failed',
+    error: { summary: 'Destination mismatch.', outcome: 'confirmed' },
+    output: { plan: { mode: 'create' }, result: { status: 'succeeded', verification: 'destination_mismatch' } } };
+  const client = new TadxClient('tadx', { runner: async () => ({ stdout: JSON.stringify(document), stderr: '', exitCode: 0 }) });
+  const h = harness({ inspectOperation: id => client.inspectOperation(id) });
+  await h.operations.upload(upload, 'Department/Ops');
+  const entry = h.operations.entries[0]!;
+  assert.equal(await h.operations.inspect(entry.key), 'failed');
+  assert.equal(entry.state, 'failed');
+  assert.equal(h.displayed.at(-1)?.state, 'failed');
+  assert.deepEqual(entry.result, document);
+});
+
+test('upload inspection reports partial completion and displays both item outcomes', async () => {
+  const document = { operation_id: 'op-1', operation: 'workbook.publish', status: 'partial_failure',
+    error: { summary: 'One upload failed.', outcome: 'partial' },
+    output: { status: 'partial_failure', items: [
+      { selector: 'Revenue', status: 'succeeded' },
+      { selector: 'Costs', status: 'failed', error: { summary: 'Permission denied.' } },
+    ] } };
+  const client = new TadxClient('tadx', { runner: async () => ({ stdout: JSON.stringify(document), stderr: '', exitCode: 0 }) });
+  const h = harness({ inspectOperation: id => client.inspectOperation(id) });
+  await h.operations.upload(upload, 'Department/Ops');
+  const entry = h.operations.entries[0]!;
+  assert.equal(await h.operations.inspect(entry.key), 'partial');
+  assert.equal(entry.state, 'partial');
+  assert.deepEqual(entry.result, document);
+  assert.deepEqual(h.displayed.at(-1)?.items, [
+    { name: 'Revenue', state: 'succeeded', message: undefined },
+    { name: 'Costs', state: 'failed', message: 'Permission denied.' },
+  ]);
+});
+
 test('failed status inspection preserves the prior receipt, identity, and state', async () => {
   let inspected: string | undefined;
-  const h = harness({ inspectOperation: async operationId => { inspected = operationId; throw new Error('Status service unavailable.'); } });
+  const h = harness({ inspectOperation: async operationId => {
+    if (inspected) return { operation_id: operationId, status: 'succeeded' };
+    inspected = operationId;
+    throw new Error('Status service unavailable.');
+  } });
   await h.operations.download(download);
   const entry = h.operations.entries[0]!;
   const priorResult = structuredClone(entry.result);
@@ -217,6 +306,45 @@ test('failed status inspection preserves the prior receipt, identity, and state'
   assert.equal(entry.state, 'pending');
   assert.deepEqual(entry.result, priorResult);
   assert.match(entry.summary, /Status check failed/);
+  await h.operations.inspect(entry.key);
+  assert.equal(entry.state, 'succeeded');
+  assert.match(entry.summary, /source → work/);
+  assert.match(entry.summary, /op-1/);
+  assert.doesNotMatch(entry.summary, /failed|unavailable|pending|Check Operation/);
+  assert.equal(h.displayed.at(-1)?.summary, entry.summary);
+});
+
+test('a fresh status replaces restore instructions and any failed check', async () => {
+  for (const failFirst of [false, true]) {
+    let attempts = 0;
+    const h = harness({ inspectOperation: async operationId => {
+      if (failFirst && attempts++ === 0) throw new Error('Temporary error');
+      return { operation_id: operationId, status: 'partial' };
+    } });
+    h.operations.restore([{ operationId: 'op-2', title: 'Upload', startedAt: '2026-01-01' }]);
+    const entry = h.operations.entries[0]!;
+    if (failFirst) await assert.rejects(h.operations.inspect(entry.key), /Temporary error/);
+    await h.operations.inspect(entry.key);
+    assert.equal(entry.state, 'partial');
+    assert.match(entry.summary, /partial/);
+    assert.match(entry.summary, /op-2/);
+    assert.doesNotMatch(entry.summary, /restored|check|error|unknown/i);
+    assert.equal(h.displayed.at(-1)?.summary, entry.summary);
+    assert.equal(h.displayed.at(-1)?.state, 'partial');
+  }
+});
+
+test('a late inspection result after cancellation cannot replace the receipt', async () => {
+  const h = harness();
+  await h.operations.download(download);
+  const entry = h.operations.entries[0]!;
+  const before = structuredClone(entry);
+  const cancel = new AbortController();
+  const pending = h.operations.inspect(entry.key, cancel.signal);
+  cancel.abort();
+  await pending;
+  assert.deepEqual(entry, before);
+  assert.equal(h.displayed.length, 2);
 });
 
 test('concurrent operations cannot preview or mutate twice', async () => {

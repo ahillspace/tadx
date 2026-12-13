@@ -10,6 +10,33 @@ import (
 	"github.com/spf13/pflag"
 )
 
+// StartupConfigPath selects the configuration before default path resolution
+// and before Cobra parses flags, so early failures use the same result store.
+func StartupConfigPath(args []string, path string) string {
+	for i, token := range args {
+		if token == "--" {
+			break
+		}
+		name, value, attached := strings.Cut(token, "=")
+		if name != "--config" && name != "--"+flagLongAliases["config"] {
+			continue
+		}
+		if !attached {
+			if i+1 == len(args) {
+				continue
+			}
+			value = args[i+1]
+			if len(value) > 1 && strings.HasPrefix(value, "-") {
+				continue // ValidateArguments rejects ambiguous separate values.
+			}
+		}
+		if value != "" {
+			path = value
+		}
+	}
+	return path
+}
+
 // ValidateArguments rejects ambiguous separate flag values before Cobra can
 // consume a following option as data. Explicit --flag=value remains available
 // when a value intentionally starts with a dash.
@@ -45,22 +72,22 @@ func argumentFlag(command *cobra.Command, token string) (*pflag.Flag, bool) {
 		if name == "" {
 			return nil, false
 		}
-		if flag := command.Flags().Lookup(name); flag != nil {
-			return flag, !attached
-		}
-		return command.InheritedFlags().Lookup(name), !attached
+		return command.Flag(name), !attached
 	}
 	if len(token) > 1 && token[0] == '-' {
 		for index := 1; index < len(token); index++ {
 			name := token[index : index+1]
 			flag := command.Flags().ShorthandLookup(name)
 			if flag == nil {
+				flag = command.PersistentFlags().ShorthandLookup(name)
+			}
+			if flag == nil {
 				flag = command.InheritedFlags().ShorthandLookup(name)
 			}
 			if flag == nil {
 				return nil, false // Cobra reports unknown shorthand flags.
 			}
-			if flag.NoOptDefVal == "" {
+			if flag.NoOptDefVal == "" || index == len(token)-1 || token[index+1] == '=' {
 				return flag, index == len(token)-1
 			}
 		}

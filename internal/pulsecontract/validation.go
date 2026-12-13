@@ -57,17 +57,16 @@ func ValidateMetric(raw json.RawMessage) error {
 }
 
 func definitionSpecification(raw json.RawMessage, path string) error {
-	if err := object(fields{
+	spec, err := validatedObject(raw, path, fields{
 		"datasource": datasource, "basic_specification": basicSpecification,
 		"is_running_total":             boolean,
 		"temporality":                  enum("TEMPORALITY_UNSPECIFIED", "TEMPORALITY_OVER_TIME", "TEMPORALITY_LATEST_POINT_IN_TIME"),
 		"viz_state_specification":      vizState,
 		"abstract_query_specification": object(fields{"abstract_query_string": textValue}),
-	}, "datasource", "basic_specification")(raw, path); err != nil {
+	}, "datasource", "basic_specification")
+	if err != nil {
 		return err
 	}
-	var spec map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &spec)
 	var running bool
 	_ = json.Unmarshal(spec["is_running_total"], &running)
 	if running {
@@ -99,18 +98,57 @@ func basicSpecification(raw json.RawMessage, path string) error {
 }
 
 func filter(raw json.RawMessage, path string) error {
-	return object(fields{
+	entry, err := validatedObject(raw, path, fields{
 		"field": nonblank, "operator": enum("OPERATOR_UNSPECIFIED", "OPERATOR_EQUAL", "OPERATOR_NOT_EQUAL"),
 		"categorical_values": array(categoricalValue), "include_null": boolean, "values": array(textValue),
-	}, "field", "operator", "categorical_values")(raw, path)
+	}, "field", "operator", "categorical_values")
+	if err != nil || entry["values"] == nil {
+		return err
+	}
+	var typed []map[string]json.RawMessage
+	if err := json.Unmarshal(entry["categorical_values"], &typed); err != nil {
+		return fmt.Errorf("%s.categorical_values: %w", path, err)
+	}
+	var text []string
+	if err := json.Unmarshal(entry["values"], &text); err != nil {
+		return fmt.Errorf("%s.values: %w", path, err)
+	}
+	if !matchesCategoricalValues(typed, text, bytes.Equal(entry["include_null"], []byte("true"))) {
+		return fmt.Errorf("%s.values conflicts with categorical_values", path)
+	}
+	return nil
+}
+
+// A legacy mirror must account for every typed member, including duplicates.
+// Only a bare included null can be omitted from the text representation.
+func matchesCategoricalValues(typed []map[string]json.RawMessage, text []string, includeNull bool) bool {
+	counts := make(map[string]int, len(text))
+	for _, s := range text {
+		counts[s]++
+	}
+	remaining := len(text)
+	for _, member := range typed {
+		if len(member) != 1 {
+			return false
+		}
+		if includeNull && member["null_value"] != nil {
+			continue
+		}
+		var s string
+		if json.Unmarshal(member["string_value"], &s) != nil || counts[s] == 0 {
+			return false
+		}
+		counts[s]--
+		remaining--
+	}
+	return remaining == 0
 }
 
 func categoricalValue(raw json.RawMessage, path string) error {
-	if err := object(fields{"string_value": textValue, "bool_value": boolean, "null_value": enum("NULL_VALUE")})(raw, path); err != nil {
+	values, err := validatedObject(raw, path, fields{"string_value": textValue, "bool_value": boolean, "null_value": enum("NULL_VALUE")})
+	if err != nil {
 		return err
 	}
-	var values map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &values)
 	count := 0
 	for _, key := range []string{"string_value", "bool_value", "null_value"} {
 		if _, ok := values[key]; ok {
@@ -124,16 +162,15 @@ func categoricalValue(raw json.RawMessage, path string) error {
 }
 
 func measurementPeriod(raw json.RawMessage, path string) error {
-	if err := object(fields{
+	period, err := validatedObject(raw, path, fields{
 		"granularity":   granularity,
 		"range":         enum("RANGE_UNSPECIFIED", "RANGE_CURRENT_PARTIAL", "RANGE_LAST_COMPLETE", "RANGE_BY_CONFIG", "RANGE_LAST_N"),
 		"last_x_period": object(fields{"period": positiveInteger, "period_type": granularity, "include_current_period": boolean}, "period", "period_type"),
 		"last_n":        positiveInteger, "offset": integer,
-	}, "granularity", "range")(raw, path); err != nil {
+	}, "granularity", "range")
+	if err != nil {
 		return err
 	}
-	var period map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &period)
 	var rangeName string
 	_ = json.Unmarshal(period["range"], &rangeName)
 	if rangeName == "RANGE_LAST_N" && len(period["last_n"]) == 0 {
@@ -208,29 +245,34 @@ func representation(raw json.RawMessage, path string) error {
 
 func object(schema fields, required ...string) check {
 	return func(raw json.RawMessage, path string) error {
-		var value map[string]json.RawMessage
-		if json.Unmarshal(raw, &value) != nil || value == nil {
-			return fmt.Errorf("%s must be a JSON object", path)
-		}
-		for _, name := range required {
-			if _, exists := value[name]; !exists {
-				return fmt.Errorf("%s.%s is required", path, name)
-			}
-		}
-		keys := make([]string, 0, len(value))
-		for name := range value {
-			keys = append(keys, name)
-		}
-		sort.Strings(keys)
-		for _, name := range keys {
-			if validate, known := schema[name]; known {
-				if err := validate(value[name], path+"."+name); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		_, err := validatedObject(raw, path, schema, required...)
+		return err
 	}
+}
+
+func validatedObject(raw json.RawMessage, path string, schema fields, required ...string) (map[string]json.RawMessage, error) {
+	var value map[string]json.RawMessage
+	if json.Unmarshal(raw, &value) != nil || value == nil {
+		return nil, fmt.Errorf("%s must be a JSON object", path)
+	}
+	for _, name := range required {
+		if _, exists := value[name]; !exists {
+			return nil, fmt.Errorf("%s.%s is required", path, name)
+		}
+	}
+	keys := make([]string, 0, len(value))
+	for name := range value {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	for _, name := range keys {
+		if validate, known := schema[name]; known {
+			if err := validate(value[name], path+"."+name); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return value, nil
 }
 
 func array(element check) check {

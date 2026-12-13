@@ -50,3 +50,18 @@ func TestRequestedMissingSettingsAreUnverifiedNotEchoed(t *testing.T) {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
 }
+
+func TestValidateCreateInputRequiresNonblankIdPConfigurationID(t *testing.T) {
+	in := action.CreateInput{Environment: "dev", Name: "alex", SiteRole: "Viewer", IdPConfigurationID: " \t "}
+	for _, auth := range []string{"", "SAML"} {
+		in.AuthSetting = auth
+		if err := action.ValidateCreateInput(in); err == nil {
+			t.Errorf("accepted whitespace-only IdP configuration ID with auth setting %q", auth)
+		}
+	}
+	in.AuthSetting = ""
+	in.IdPConfigurationID = "idp-1"
+	if err := action.ValidateCreateInput(in); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { access, lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { MaintenanceError } from './cli.js';
@@ -264,7 +264,7 @@ export class SetupService {
       || !document.version.trim() || 'error' in document) throw new SetupError('The selected executable did not return a valid TADX version.');
     if (before !== await fingerprint(path)) throw new SetupError('The selected executable changed during inspection. Inspect it again.');
     let managed = false;
-    try { managed = samePath(candidate, path) && samePath(path, await this.standardTarget()); }
+    try { managed = samePath(resolve(candidate), path) && samePath(path, await this.standardTarget()); }
     catch (error) { if (!(error instanceof SetupError)) throw error; }
     return { installation: { executablePath: path, version: document.version, managed }, fingerprint: before };
   }
@@ -308,19 +308,21 @@ export class SetupService {
       if (windows) command.executable = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     }
     this.plans.delete(plan);
-    let installerReturned = false;
+    let result: SetupCommandResult;
     try {
-      const result = await this.run(command.executable, command.args, { environment: this.environment, signal, timeoutMs: 300_000, maxOutputBytes: 1024 * 1024 });
-      installerReturned = true;
-      if (result.exitCode !== 0) throw new Error('The installer returned a failure.');
-      const installed = await this.inspect(plan.executablePath, signal);
-      if (installed.version.replace(/^v/, '') !== plan.release.version) throw new Error('The installed version does not match the selected release.');
-      return installed;
+      result = await this.run(command.executable, command.args, { environment: this.environment, signal, timeoutMs: 300_000, maxOutputBytes: 1024 * 1024 });
     } catch (error) {
-      if (!installerReturned && error instanceof SetupError && error.outcome === 'not_attempted') throw error;
-      if (error instanceof SetupError && error.retainExclusion) throw error;
-      throw new SetupError('TADX setup did not complete or could not be verified. Installation state may be partial; rollback is not confirmed. Inspect the installed CLI and Guidance before retrying.', 'unknown');
+      if (error instanceof SetupError && (error.outcome === 'not_attempted' || error.retainExclusion)) throw error;
+      throw unverifiedSetup();
     }
+    if (result.exitCode !== 0) throw unverifiedSetup(result.stderr);
+    try {
+      const installed = await this.inspect(plan.executablePath, signal);
+      if (installed.version.replace(/^v/, '') === plan.release.version) return installed;
+    } catch (error) {
+      if (error instanceof SetupError && error.retainExclusion) throw error;
+    }
+    throw unverifiedSetup();
   }
 
   private remember(plan: SetupPlan, value: string | undefined): SetupPlan {
@@ -347,15 +349,45 @@ export class SetupService {
 
   private async findExecutable(value: string): Promise<string> {
     if (!value.trim() || value.includes('\0')) throw new SetupError('Choose a TADX executable.');
-    const candidates = isAbsolute(value) || value.includes('/') || value.includes('\\') ? [resolve(value)]
-      : (Object.entries(this.environment).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '').split(delimiter)
-        .filter(directory => isAbsolute(directory)).map(directory => join(directory, process.platform === 'win32' && !value.toLowerCase().endsWith('.exe') ? `${value}.exe` : value));
+    const explicit = isAbsolute(value) || value.includes('/') || value.includes('\\');
+    const searchPosixPath = !explicit && process.platform !== 'win32';
+    let candidates: string[];
+    if (explicit) candidates = [resolve(value)];
+    else if (searchPosixPath) {
+      const path = this.environment.PATH;
+      if (path === undefined) throw new SetupError('PATH is unset on this workspace host. Choose a TADX executable.');
+      // Like the client spawn, use the host working directory for relative and empty entries.
+      // Leave '..' for the filesystem to resolve through any directory links.
+      candidates = path.split(delimiter).map(directory => directory ? `${directory}/${value}` : value);
+    } else {
+      const path = Object.entries(this.environment).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
+      candidates = path.split(delimiter).filter(directory => isAbsolute(directory))
+        .map(directory => join(directory, value.toLowerCase().endsWith('.exe') ? value : `${value}.exe`));
+    }
     for (const candidate of candidates) {
-      try { if ((await lstat(await realpath(candidate))).isFile()) return candidate; }
-      catch (error) { if (!missing(error)) throw error; }
+      try {
+        if (searchPosixPath) await access(candidate, constants.X_OK);
+        if ((await stat(candidate)).isFile()) return candidate;
+      } catch (error) {
+        if (searchPosixPath && error instanceof Error && 'code' in error && error.code === 'EACCES') continue;
+        if (!missing(error)) throw error;
+      }
     }
     throw new SetupError('TADX was not found on this workspace host. Install it or choose an existing executable.');
   }
+}
+
+function unverifiedSetup(stderr = ''): SetupError {
+  // Bundled installer messages can suggest recovery, but subprocess output cannot prove rollback.
+  let hint = '';
+  if (stderr.includes('Another installer is using this directory.')) {
+    hint = 'Wait for the other installer to finish. ';
+  } else if (stderr.includes('A previous installer exited without releasing this directory.')) {
+    hint = 'An installation lock may remain. Confirm no installer is running before removing .tadx-install.lock from the installation directory. ';
+  } else if (stderr.includes('The installation target changed after preview.')) {
+    hint = 'The installer reported a changed target. Create a new setup preview. ';
+  }
+  return new SetupError(`${hint}TADX setup did not complete or could not be verified. Installation state may be partial. A rollback is not confirmed. Inspect the installed CLI and Guidance before retrying.`, 'unknown');
 }
 
 function validateRelease(release: VerifiedCliRelease): void {

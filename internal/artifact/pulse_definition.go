@@ -72,6 +72,13 @@ type PulseDefinitionManager struct {
 	operations directoryOperations
 }
 
+func (m PulseDefinitionMetadata) bundleSidecar() string {
+	if m.BundleFingerprint != "" {
+		return "bundle.json"
+	}
+	return ""
+}
+
 // NewPulseDefinitionManager creates a definition artifact manager.
 func NewPulseDefinitionManager(now func() time.Time) *PulseDefinitionManager {
 	if now == nil {
@@ -158,6 +165,7 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 		return PulseDefinitionPullResult{}, err
 	}
 	warnings := []string{}
+	var original string
 	if existing == nil {
 		if err := requireVacantPullDestination(target); err != nil {
 			return PulseDefinitionPullResult{}, err
@@ -167,11 +175,12 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 		if err != nil {
 			return PulseDefinitionPullResult{}, err
 		}
-		current, err := fingerprintFile(ctx, canonical)
+		var dirty bool
+		original, dirty, err = pullSnapshot(ctx, canonical, existing.bundleSidecar(), existing.LocalBaselineFingerprint)
 		if err != nil {
 			return PulseDefinitionPullResult{}, err
 		}
-		if current != existing.LocalBaselineFingerprint && !input.Overwrite {
+		if dirty && !input.Overwrite {
 			return PulseDefinitionPullResult{}, errors.New("Pulse definition artifact is dirty; use --overwrite to replace local edits")
 		}
 		if existing.BundleFingerprint != "" {
@@ -180,17 +189,17 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 			if err != nil {
 				return PulseDefinitionPullResult{}, err
 			}
-			if fingerprint(bundle) != existing.BundleFingerprint && !input.Overwrite {
-				return PulseDefinitionPullResult{}, errors.New("Pulse bundle is dirty; use --overwrite to replace local edits")
-			}
 			if fingerprint(bundle) != existing.BundleFingerprint {
+				if !input.Overwrite {
+					return PulseDefinitionPullResult{}, errors.New("Pulse bundle is dirty; use --overwrite to replace local edits")
+				}
 				warnings = append(warnings, "Local Pulse bundle edits were replaced because --overwrite was set.")
 			}
 			if len(input.Bundle) == 0 {
 				return PulseDefinitionPullResult{}, errors.New("a complete Pulse bundle cannot be replaced with a definition-only snapshot")
 			}
 		}
-		if current != existing.LocalBaselineFingerprint {
+		if dirty {
 			warnings = append(warnings, "Local Pulse definition edits were replaced because --overwrite was set.")
 		}
 	}
@@ -227,7 +236,7 @@ func (m *PulseDefinitionManager) Pull(ctx context.Context, input PulseDefinition
 	if err := writeStagedArtifact(staging, files, m.operations); err != nil {
 		return PulseDefinitionPullResult{}, err
 	}
-	replaceWarnings, err := replaceDirectoryWithOperations(staging, target, m.operations)
+	replaceWarnings, err := replaceDirectory(ctx, workspace, staging, target, original, m.operations)
 	if err != nil {
 		return PulseDefinitionPullResult{}, err
 	}
@@ -330,6 +339,8 @@ func findPulseDefinition(root, origin, site, luid string) (string, *PulseDefinit
 	if err != nil {
 		return "", nil, err
 	}
+	var target string
+	var found *PulseDefinitionMetadata
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || hiddenArtifactEntry(entry.Name()) {
 			continue
@@ -340,10 +351,13 @@ func findPulseDefinition(root, origin, site, luid string) (string, *PulseDefinit
 			return "", nil, err
 		}
 		if metadata.SourceServerOrigin == origin && metadata.SourceSiteLUID == site && metadata.TableauID == luid {
-			return path, &metadata, nil
+			if found != nil {
+				return "", nil, errors.New("multiple local Pulse definition artifacts claim one Tableau source identity")
+			}
+			target, found = path, &metadata
 		}
 	}
-	return "", nil, nil
+	return target, found, nil
 }
 
 func readPulseDefinitionMetadata(path string) (PulseDefinitionMetadata, error) {

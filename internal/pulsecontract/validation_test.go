@@ -44,6 +44,13 @@ func TestRejectsInvalidKnownDefinitionFields(t *testing.T) {
 func TestRejectsMalformedMetricFiltersAndPeriods(t *testing.T) {
 	for _, tc := range []struct{ old, replacement, path string }{
 		{`"categorical_values":[{"string_value":"West"}]`, `"categorical_values":"West"`, "categorical_values"},
+		{`"include_null":true`, `"values":["East"]`, "filters[0].values"},
+		{`"include_null":true`, `"values":[null]`, "filters[0].values[0]"},
+		{`"categorical_values":[{"string_value":"West"}]`, `"values":[],"categorical_values":[{"string_value":false}]`, "filters[0].categorical_values[0].string_value"},
+		{`"include_null":true`, `"values":["West","West"]`, "filters[0]"},
+		{`"include_null":true`, `"values":[]`, "filters[0]"},
+		{`{"string_value":"West"}]`, `{"bool_value":true}],"values":["true"]`, "filters[0]"},
+		{`{"string_value":"West"}]`, `{"string_value":"West","extension":true}],"values":["West"]`, "filters[0]"},
 		{`"include_null":true`, `"include_null":"true"`, "include_null"},
 		{`"string_value":"West"`, `"string_value":false`, "string_value"},
 		{`"string_value":"West"`, `"bool_value":"true"`, "bool_value"},
@@ -86,6 +93,7 @@ func TestValidSavedShapesRemainUnchanged(t *testing.T) {
 	}
 	for _, raw := range []string{
 		metric,
+		strings.Replace(metric, `{"string_value":"West"}]`, `{"string_value":"West"},{"null_value":"NULL_VALUE"},{"string_value":"West"},{"string_value":"East"}],"values":["East","West","West"]`, 1),
 		`{"measurement_period":{"granularity":"GRANULARITY_BY_DAY","range":"RANGE_UNSPECIFIED"},"filters":[]}`,
 		`{"measurement_period":{"granularity":"GRANULARITY_BY_MONTH","range":"RANGE_CURRENT_PARTIAL"},"filters":[]}`,
 		`{"measurement_period":{"granularity":"GRANULARITY_BY_FISCAL_YEAR","range":"RANGE_LAST_COMPLETE"},"filters":[]}`,

@@ -51,8 +51,8 @@ type fieldsGraphQLEnvelope struct {
 		PublishedDatasources []struct {
 			LUID             string `json:"luid"`
 			Name             string `json:"name"`
-			FieldsConnection struct {
-				TotalCount int `json:"totalCount"`
+			FieldsConnection *struct {
+				TotalCount *int `json:"totalCount"`
 				PageInfo   struct {
 					HasNextPage bool   `json:"hasNextPage"`
 					EndCursor   string `json:"endCursor"`
@@ -100,13 +100,20 @@ func (c *Client) readMetadataGraphQL(ctx context.Context, luid, datasourceName s
 			datasourceName = datasource.Name
 		}
 		connection := datasource.FieldsConnection
-		if connection.TotalCount < 0 {
-			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API returned negative field total %d", connection.TotalCount), true)
+		if connection == nil {
+			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API omitted the field connection"), true)
+		}
+		if connection.TotalCount == nil {
+			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API omitted the field total"), true)
+		}
+		reportedTotal := *connection.TotalCount
+		if reportedTotal < 0 {
+			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API returned negative field total %d", reportedTotal), true)
 		}
 		if total < 0 {
-			total = connection.TotalCount
-		} else if total != connection.TotalCount {
-			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API field total changed from %d to %d", total, connection.TotalCount), true)
+			total = reportedTotal
+		} else if total != reportedTotal {
+			return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API field total changed from %d to %d", total, reportedTotal), true)
 		}
 		for _, node := range connection.Nodes {
 			identity := strings.TrimSpace(node.ID)
@@ -134,6 +141,9 @@ func (c *Client) readMetadataGraphQL(ctx context.Context, luid, datasourceName s
 			fields, dependencies := classifyGraphQLFields(nodes)
 			result := normalizeSchema(luid, datasourceName, map[string]string{}, fields, "metadata_graphql")
 			result.DependencyFields = normalizeSchema(luid, datasourceName, map[string]string{}, dependencies, "metadata_graphql").Fields
+			if len(result.Fields)+len(result.DependencyFields) != total {
+				return Schema{}, tableau.NewProtocolError("datasource.schema.metadata", response, fmt.Errorf("Metadata API returned fields without usable names"), true)
+			}
 			result.RequestID = requestID
 			return result, nil
 		}
@@ -152,16 +162,19 @@ func (c *Client) readMetadataGraphQL(ctx context.Context, luid, datasourceName s
 
 var (
 	tableCalcPattern = regexp.MustCompile(`(?i)\b(?:FIRST|INDEX|LAST|LOOKUP|MODEL_EXTENSION_BOOL|MODEL_EXTENSION_INT|MODEL_EXTENSION_REAL|MODEL_EXTENSION_STR|MODEL_PERCENTILE|MODEL_QUANTILE|PREVIOUS_VALUE|RANK|RANK_DENSE|RANK_MODIFIED|RANK_PERCENTILE|RANK_UNIQUE|RUNNING_AVG|RUNNING_COUNT|RUNNING_MAX|RUNNING_MIN|RUNNING_SUM|SCRIPT_BOOL|SCRIPT_INT|SCRIPT_REAL|SCRIPT_STR|SIZE|TOTAL|WINDOW_AVG|WINDOW_CORR|WINDOW_COUNT|WINDOW_COVAR|WINDOW_COVARP|WINDOW_MAX|WINDOW_MEDIAN|WINDOW_MIN|WINDOW_PERCENTILE|WINDOW_STDEV|WINDOW_STDEVP|WINDOW_SUM|WINDOW_VAR|WINDOW_VARP)\s*\(`)
-	userAggPattern   = regexp.MustCompile(`(?i)\b(?:SUM|AVG|MIN|MAX|COUNT|COUNTD|MEDIAN|ATTR|STDEV|STDEVP|VAR|VARP)\s*\(`)
-	calcIDPattern    = regexp.MustCompile(`(?i)^\[(Calculation_\d+)\]$`)
+	aggTokenPattern  = regexp.MustCompile(`(?i)\b(?:SUM|AVG|MIN|MAX|COUNT|COUNTD|MEDIAN|PERCENTILE|CORR|COVAR|COVARP|ATTR|STDEV|STDEVP|VAR|VARP|RAWSQLAGG_(?:BOOL|DATE|DATETIME|INT|REAL|STR))\s*\(|[(){},]`)
 	singleFQNPattern = regexp.MustCompile(`^\[([^\]]+)\]$`)
-	bracketPattern   = regexp.MustCompile(`\[([^\]]+)\]`)
 )
+
+type formulaReference struct {
+	name  string
+	inLOD bool
+}
 
 type analyzedField struct {
 	node          graphQLNode
 	name          string
-	references    []string
+	references    []formulaReference
 	exclusion     string
 	requiresUser  bool
 	directUserAgg bool
@@ -186,10 +199,9 @@ func classifyFields(nodes []graphQLNode, sourceFields map[string]Field) []rawFie
 	byName := make(map[string][]*analyzedField)
 	for _, node := range nodes {
 		name := canonicalFieldID(node)
-		formula := value(node.Formula)
-		prepared := prepareFormula(formula)
+		prepared, references := prepareFormula(value(node.Formula))
 		aggregation := strings.ToUpper(strings.TrimSpace(value(node.Aggregation)))
-		entry := &analyzedField{node: node, name: name, references: formulaReferences(prepared), directUserAgg: aggregation == "AGG" || aggregation == "USER" || userAggPattern.MatchString(stripCurlyBlocks(prepared))}
+		entry := &analyzedField{node: node, name: name, references: references, directUserAgg: aggregation == "AGG" || aggregation == "USER" || hasUserAggregation(prepared)}
 		fqn := strings.ToLower(strings.TrimSpace(node.FullyQualifiedName))
 		switch {
 		case strings.Contains(fqn, "__tableau_internal_object_id__") || strings.EqualFold(node.DataType, "TABLE") || strings.Contains(fqn, "[__"):
@@ -221,7 +233,7 @@ func classifyFields(nodes []graphQLNode, sourceFields map[string]Field) []rawFie
 				continue
 			}
 			for _, reference := range entry.references {
-				for _, dependency := range byName[reference] {
+				for _, dependency := range byName[reference.name] {
 					if dependency.exclusion != "" {
 						entry.exclusion = dependency.exclusion
 						changed = true
@@ -247,7 +259,11 @@ func classifyFields(nodes []graphQLNode, sourceFields map[string]Field) []rawFie
 				continue
 			}
 			for _, reference := range entry.references {
-				for _, dependency := range byName[reference] {
+				// Level-of-detail expressions contain aggregation, but still inherit exclusions.
+				if reference.inLOD {
+					continue
+				}
+				for _, dependency := range byName[reference.name] {
 					if dependency.exclusion == "" && dependency.requiresUser {
 						entry.requiresUser = true
 						changed = true
@@ -295,7 +311,8 @@ func NormalizeMetadataFields(fields []sharedvalue.FieldDescription, remoteFields
 				}
 			}
 		}
-		byID[canonicalFieldID(nodes[i])] = append(byID[canonicalFieldID(nodes[i])], i)
+		id := canonicalFieldID(nodes[i])
+		byID[id] = append(byID[id], i)
 	}
 	result := normalizeSchema("", "", map[string]string{}, classifyFields(nodes, confirmedSources), "metadata_graphql").Fields
 	for i := range result {
@@ -327,11 +344,6 @@ func NormalizeMetadataFields(fields []sharedvalue.FieldDescription, remoteFields
 
 func canonicalFieldID(node graphQLNode) string {
 	fqn := strings.TrimSpace(node.FullyQualifiedName)
-	if strings.EqualFold(node.Type, "CalculatedField") {
-		if match := calcIDPattern.FindStringSubmatch(fqn); len(match) == 2 {
-			return match[1]
-		}
-	}
 	if match := singleFQNPattern.FindStringSubmatch(fqn); len(match) == 2 {
 		return match[1]
 	}
@@ -341,9 +353,25 @@ func canonicalFieldID(node graphQLNode) string {
 	return strings.TrimSpace(node.Name)
 }
 
-func prepareFormula(value string) string {
+func prepareFormula(value string) (string, []formulaReference) {
+	var references []formulaReference
+	lodDepth := 0
 	var builder strings.Builder
 	for index := 0; index < len(value); {
+		if value[index] == '[' {
+			// Keep the brackets for blend detection, but treat the caption as data.
+			end := strings.IndexByte(value[index:], ']')
+			if end < 0 {
+				builder.WriteString(value[index:])
+				break
+			}
+			if end > 1 {
+				references = append(references, formulaReference{name: value[index+1 : index+end], inLOD: lodDepth > 0})
+			}
+			builder.WriteString("[]")
+			index += end + 1
+			continue
+		}
 		if index+1 < len(value) && value[index:index+2] == "//" {
 			for index < len(value) && value[index] != '\n' {
 				index++
@@ -377,43 +405,60 @@ func prepareFormula(value string) string {
 			}
 			continue
 		}
+		switch value[index] {
+		case '{':
+			lodDepth++
+		case '}':
+			lodDepth = max(0, lodDepth-1)
+		}
 		builder.WriteByte(value[index])
 		index++
 	}
-	return builder.String()
+	return builder.String(), references
 }
 
-func stripCurlyBlocks(value string) string {
-	var builder strings.Builder
-	depth := 0
-	for _, character := range value {
-		switch character {
-		case '{':
-			depth++
-		case '}':
-			if depth > 0 {
-				depth--
+func hasUserAggregation(prepared string) bool {
+	// MIN and MAX aggregate only with one argument. Track each opening
+	// parenthesis so commas in nested calls affect only their own arguments.
+	var singleArgMinMax []bool
+	lodDepth := 0
+	for _, token := range aggTokenPattern.FindAllString(prepared, -1) {
+		switch token {
+		case "{":
+			lodDepth++
+			continue
+		case "}":
+			if lodDepth > 0 {
+				lodDepth--
+			}
+			continue
+		}
+		if lodDepth > 0 {
+			continue
+		}
+		switch token {
+		case "(":
+			singleArgMinMax = append(singleArgMinMax, false)
+		case ",":
+			if n := len(singleArgMinMax); n > 0 {
+				singleArgMinMax[n-1] = false
+			}
+		case ")":
+			if n := len(singleArgMinMax); n > 0 {
+				if singleArgMinMax[n-1] {
+					return true
+				}
+				singleArgMinMax = singleArgMinMax[:n-1]
 			}
 		default:
-			if depth == 0 {
-				builder.WriteRune(character)
-			} else {
-				builder.WriteRune(' ')
+			name := strings.TrimSpace(strings.TrimSuffix(token, "("))
+			if !strings.EqualFold(name, "MIN") && !strings.EqualFold(name, "MAX") {
+				return true
 			}
+			singleArgMinMax = append(singleArgMinMax, true)
 		}
 	}
-	return builder.String()
-}
-
-func formulaReferences(value string) []string {
-	matches := bracketPattern.FindAllStringSubmatch(value, -1)
-	result := make([]string, 0, len(matches))
-	for _, match := range matches {
-		if len(match) == 2 {
-			result = append(result, match[1])
-		}
-	}
-	return result
+	return false
 }
 
 func hasBlendedReference(value string) bool {

@@ -123,11 +123,14 @@
     const secondaryActions = ['openMetadata', 'reveal', 'move', 'delete'].filter(action => row.actions.includes(action));
     if (secondaryActions.length) add(app, add(element('details', undefined, 'secondary-actions'), element('summary', 'Local file actions'), add(element('div', undefined, 'action-bar'), ...secondaryActions.map(action => actionFor(row, action)))));
   }
+  function preferredSourceId(sourceKind) {
+    const choices = snapshot.sources[sourceKind];
+    return choices.find(item => item.selected)?.id ?? choices[0]?.id ?? '';
+  }
   function changeSource(sourceKind, sourceId) {
-    const nextSourceId = sourceId || (sourceKind === state.sourceKind ? state.sourceId : '') || snapshot.sources[sourceKind][0]?.id || '';
-    if (sourceKind === state.sourceKind && nextSourceId === state.sourceId) return;
+    if (sourceKind === state.sourceKind && (!sourceId || sourceId === state.sourceId)) return;
     state.sourceKind = sourceKind;
-    state.sourceId = nextSourceId;
+    state.sourceId = sourceId || preferredSourceId(sourceKind);
     state.selected.clear();
     state.kind = '';
     state.page = 0;
@@ -135,6 +138,7 @@
     persist();
     render();
     if (state.sourceId) request('selectSource', { sourceKind, sourceId: state.sourceId });
+    else vscode.postMessage({ type: 'selectMode', sourceKind });
   }
   function labeledSelect(labelText, id, entries, value, changed) {
     const field = element('div', undefined, 'field');
@@ -296,6 +300,13 @@
     else renderInventory();
     if (activeId) document.getElementById(activeId)?.focus();
   }
+  function reconcileSelection() {
+    if (source()?.pending) return;
+    const validRows = sourceRows();
+    const action = state.sourceKind === 'sites' ? 'download' : 'upload';
+    state.selected = new Set([...state.selected].filter(key => validRows.some(row => row.key === key && canTransfer(row, action))).slice(0, 100));
+    if (state.kind && !validRows.some(row => row.kind === state.kind)) state.kind = '';
+  }
   window.addEventListener('message', event => {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
@@ -310,20 +321,18 @@
     operation = message.operation;
     state.artifactKey = message.artifactKey || '';
     const previousSource = `${state.sourceKind}:${state.sourceId}`;
-    if ((!initialized || message.reveal) && message.inventorySource) {
+    if (message.inventorySource && (!initialized || message.reveal || (message.inventorySource.sourceKind === state.sourceKind && !source()))) {
       state.sourceKind = message.inventorySource.sourceKind;
       state.sourceId = message.inventorySource.sourceId || '';
     }
-    if (!snapshot.sources[state.sourceKind].some(item => item.id === state.sourceId)) state.sourceId = snapshot.sources[state.sourceKind][0]?.id || '';
+    // While a mode switch is in flight, the previous mode's projection cannot supply a fallback.
+    if (!source()) state.sourceId = message.inventorySource ? '' : preferredSourceId(state.sourceKind);
     if (previousSource !== `${state.sourceKind}:${state.sourceId}`) {
       state.selected.clear();
       state.kind = '';
       state.page = 0;
     }
-    const validRows = sourceRows();
-    const action = state.sourceKind === 'sites' ? 'download' : 'upload';
-    state.selected = new Set([...state.selected].filter(key => validRows.some(row => row.key === key && canTransfer(row, action))).slice(0, 100));
-    if (state.kind && !validRows.some(row => row.kind === state.kind)) state.kind = '';
+    reconcileSelection();
     initialized = true;
     persist();
     render();

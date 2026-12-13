@@ -143,7 +143,8 @@ func (a *Publisher) Plan(ctx context.Context, input PublishInput) (PublishPlan, 
 	if expected := input.ExpectedDestination; expected != nil && *expected != destination {
 		return PublishPlan{}, &errs.Error{ID: "workbook.publish.destination_changed", Kind: errs.KindOperation, Operation: "workbook.publish", Environment: input.Environment, Site: input.Site, Resource: expected.ExistingLUID, Summary: "The workbook publish destination changed after batch preparation.", Retryable: new(false), CorrectiveAction: "Review a new batch plan before publishing.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
 	}
-	contentURLs, datasourceBindings, err := a.readDatasourceBindings(ctx, input, artifact.Datasources, bindings)
+	target := PublishTarget{Origin: origin, Environment: input.Environment, Site: input.Site, ProjectLUID: project.LUID, ProjectPath: project.Path, ExistingLUID: existingLUID}
+	contentURLs, err := a.readDatasourceURLs(ctx, target, bindings)
 	if err != nil {
 		return PublishPlan{}, err
 	}
@@ -158,8 +159,8 @@ func (a *Publisher) Plan(ctx context.Context, input PublishInput) (PublishPlan, 
 		Workspace: input.WorkspaceName, SourceLUID: artifact.TableauID,
 		Mode: "preview", Operation: "workbook.publish", ArtifactPath: artifact.Path, SourceKind: sourceKind,
 		ArtifactFingerprint: artifact.Fingerprint, Filename: artifact.Filename, WorkbookName: name,
-		Target:    PublishTarget{Origin: origin, Environment: input.Environment, Site: input.Site, ProjectLUID: project.LUID, ProjectPath: project.Path, ExistingLUID: existingLUID},
-		Overwrite: overwrite, DatasourceBindings: datasourceBindings,
+		Target:    target,
+		Overwrite: overwrite, DatasourceBindings: describeDatasourceBindings(artifact.Datasources, bindings, contentURLs),
 		Substeps: []string{"resolve exact destination", "check workbook collision", "upload workbook", "publish workbook", "confirm destination"},
 		request:  request, planned: true, selection: selection, datasources: artifact.Datasources, bindings: bindings,
 	}, nil
@@ -191,6 +192,22 @@ func (a *Publisher) Apply(ctx context.Context, plan PublishPlan) (PublishResult,
 	}
 	defer func() { _ = prepared.Close() }()
 	ctx = beginProjectResolution(ctx, a.resolver)
+	// Tableau resolves the staged content URLs at submission.
+	current, err := a.readDatasourceURLs(ctx, plan.Target, plan.bindings)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	for _, binding := range plan.bindings {
+		if current[binding.Source] != plan.request.DatasourceContentURLs[binding.Source] {
+			return PublishResult{}, &errs.Error{
+				ID: "workbook.publish.datasource_binding", Kind: errs.KindOperation, Operation: "workbook.publish",
+				Resource: binding.TargetLUID, Environment: plan.Target.Environment, Site: plan.Target.Site,
+				Summary:   fmt.Sprintf("The target datasource content URL for %q changed after planning.", binding.Source),
+				Retryable: new(false), CorrectiveAction: "Review a new preview before publishing.",
+				Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
+			}
+		}
+	}
 	if plan.request.Overwrite {
 		if err := a.verifyOverwriteTarget(ctx, plan); err != nil {
 			return PublishResult{}, err
@@ -198,41 +215,34 @@ func (a *Publisher) Apply(ctx context.Context, plan PublishPlan) (PublishResult,
 	}
 	result, err := prepared.Commit(ctx)
 	if err != nil {
-		if denied, ok := errors.AsType[interface {
-			error
-			NotAttempted() bool
-		}](err); ok && denied.NotAttempted() {
-			return result, &errs.Error{ID: "workbook.publish.not_attempted", Kind: errs.KindOperation, Operation: "workbook.publish", Environment: plan.Target.Environment, Site: plan.Target.Site, Summary: "Publication was not submitted.", Cause: err, Retryable: new(false), Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted}
-		}
-		requestID := result.TableauRequestID
-		if requestID == "" {
-			requestID = errs.TableauRequestID(err)
-		}
-		// Only a definitive Tableau rejection of the publish request itself
-		// proves nothing was applied; transport failures stay unknown.
-		outcome := errs.OutcomeUnknown
+		failure := errs.MutationFailure(errs.Error{
+			ID: "workbook.publish.failed", Kind: errs.KindOperation, Operation: "workbook.publish",
+			Resource: plan.Target.ExistingLUID, Environment: plan.Target.Environment, Site: plan.Target.Site,
+			Summary: "Workbook publish failed.", Cause: err, TableauRequestID: result.TableauRequestID,
+			CorrectiveAction: "Review the upstream error before publishing again.",
+		}, result.Status)
 		lookupNote := ""
-		var status interface{ HTTPStatus() int }
-		if result.Status == "" && errors.As(err, &status) && status.HTTPStatus() >= 400 && status.HTTPStatus() < 500 {
-			outcome = errs.OutcomeNotApplied
+		switch failure.Outcome {
+		case errs.OutcomeNotAttempted:
+			failure.ID = "workbook.publish.not_attempted"
+			failure.Summary = "Publication was not submitted."
+			failure.CorrectiveAction = ""
+			return result, failure
+		case errs.OutcomeNotApplied:
 			var rejection error
 			if lookupNote, rejection = a.unmappedDatasourceRejection(ctx, plan, err); rejection != nil {
 				return result, rejection
 			}
-		}
-		errorID := "workbook.publish.failed"
-		summary := "Workbook publish failed."
-		correctiveAction := "Review the upstream error before publishing again."
-		if result.Status == "unknown" {
-			errorID = "workbook.publish.outcome_unknown"
-			summary = "The workbook publish outcome could not be determined."
-			correctiveAction = "Inspect the target site and Tableau request before attempting another publish."
+		case errs.OutcomeUnknown:
+			failure.ID = "workbook.publish.outcome_unknown"
+			failure.Summary = "The workbook publish outcome could not be determined."
+			failure.CorrectiveAction = "Inspect the target site and Tableau request before attempting another publish."
 		}
 		if hint := publishInspectionHint(plan, result); hint != "" {
-			correctiveAction += " Run " + hint + "."
+			failure.CorrectiveAction += " Run " + hint + "."
 		}
-		correctiveAction += lookupNote
-		return result, &errs.Error{ID: errorID, Kind: errs.KindOperation, Operation: "workbook.publish", Resource: plan.Target.ExistingLUID, Environment: plan.Target.Environment, Site: plan.Target.Site, Summary: summary, Cause: err, Retryable: new(false), CorrectiveAction: correctiveAction, TableauRequestID: requestID, Phase: errs.PhaseSubmission, Outcome: outcome}
+		failure.CorrectiveAction += lookupNote
+		return result, failure
 	}
 	return result, nil
 }
@@ -283,12 +293,25 @@ func (a *Publisher) Complete(output PublishOutput) (PublishOutput, error) {
 		return output, nil
 	}
 	result, plan := output.Result, output.Plan
-	if result.WorkbookName != plan.WorkbookName || result.ProjectLUID != plan.Target.ProjectLUID {
+	var summary string
+	switch {
+	case (result.WorkbookName != "" && result.WorkbookName != plan.WorkbookName) ||
+		(result.ProjectLUID != "" && result.ProjectLUID != plan.Target.ProjectLUID):
 		result.Verification = "destination_mismatch"
-		return output, &errs.Error{ID: "workbook.publish.destination_mismatch", Kind: errs.KindOperation, Operation: "workbook.publish", Resource: result.WorkbookLUID, Environment: plan.Target.Environment, Site: plan.Target.Site, Summary: "Workbook publication succeeded, but its returned destination differs from the requested target.", Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed, Retryable: new(false), CorrectiveAction: "Inspect the returned exact identity before any further write. Do not repeat publication."}
+		summary = "Workbook publication succeeded, but its returned destination differs from the requested target."
+	case result.WorkbookName == "" || result.ProjectLUID == "":
+		result.Verification = "destination_unavailable"
+		summary = "Workbook publication succeeded, but Tableau omitted the workbook name or project ID needed to verify its destination."
+	default:
+		result.Verification = "confirmed"
+		return output, nil
 	}
-	result.Verification = "confirmed"
-	return output, nil
+	return output, &errs.Error{
+		ID: "workbook.publish." + result.Verification, Kind: errs.KindOperation, Operation: "workbook.publish",
+		Resource: result.WorkbookLUID, Environment: plan.Target.Environment, Site: plan.Target.Site,
+		Summary: summary, Phase: errs.PhaseVerification, Outcome: errs.OutcomeConfirmed, Retryable: new(false),
+		CorrectiveAction: "Inspect the returned exact identity before any further write. Do not repeat publication.",
+	}
 }
 
 func publishUsage(field, message string) error {

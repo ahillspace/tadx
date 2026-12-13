@@ -17,7 +17,7 @@ func newTable(d Dependencies, selected ...string) *cobra.Command {
 }
 func newTableList(d Dependencies) *cobra.Command {
 	var in catalogread.TableListInput
-	c := &cobra.Command{Use: "list", Short: "List bounded upstream table identities.", Annotations: map[string]string{"tadx.capability": "catalog.table.list"}, Args: noArgs("catalog.table.list", func() error { return catalogread.ValidateTableListInput(in) }), RunE: func(c *cobra.Command, _ []string) error {
+	c := &cobra.Command{Use: "list", Short: "List bounded upstream table identities.", Annotations: map[string]string{"tadx.capability": "catalog.table.list"}, Args: noArgs("catalog.table.list", func() error { return catalogread.ValidateTableListInput(in) }, "name", "database-id"), RunE: func(c *cobra.Command, _ []string) error {
 		if d.TableLister == nil {
 			return missing("catalog.table.list")
 		}

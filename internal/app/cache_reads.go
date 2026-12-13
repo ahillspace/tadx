@@ -147,6 +147,8 @@ func resourceEntry(environment, site, kind, luid, name, projectPath, owner, cove
 	switch item := payload.(type) {
 	case workbookops.Record:
 		projectLUID = item.ProjectLUID
+	case datasourceops.Record:
+		projectLUID = item.ProjectLUID
 	case datasourceops.InspectDatasource:
 		projectLUID = item.ProjectLUID
 	case flowops.InspectFlow:
@@ -164,12 +166,14 @@ func writeThrough(store *cache.Store, entries []cache.ResourceEntry) {
 	_ = store.UpsertResources(ctx, entries)
 }
 
-type cacheWorkbookListReader struct {
+type cacheReadState struct {
 	store       *cache.Store
 	environment string
 	site        string
 	source      *readsource.Metadata
 }
+
+type cacheWorkbookListReader cacheReadState
 
 func (r *cacheWorkbookListReader) ListWorkbooks(ctx context.Context, input workbookops.ListPageRequest) (workbookops.ListPage, error) {
 	if input.OwnerName != "" || input.ProjectName != "" || input.Tag != "" {
@@ -190,12 +194,7 @@ func (r *cacheWorkbookListReader) ListWorkbooks(ctx context.Context, input workb
 	return workbookops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: result.Total, Workbooks: items, SnapshotCursor: result.NextCursor}, nil
 }
 
-type cacheWorkbookGetResolver struct {
-	store       *cache.Store
-	environment string
-	site        string
-	source      *readsource.Metadata
-}
+type cacheWorkbookGetResolver cacheReadState
 
 func (r *cacheWorkbookGetResolver) ResolveWorkbook(ctx context.Context, selector identity.Selector) (workbookops.Record, error) {
 	result, err := r.store.ReadResources(ctx, cache.ResourceQuery{Environment: r.environment, Site: r.site, Kind: "workbook", LUID: string(selector.LUID), Name: selector.Name, ProjectLUID: string(selector.ProjectLUID), ProjectPath: selector.ProjectPath, Limit: 2, ExactlyOne: true})
@@ -206,17 +205,15 @@ func (r *cacheWorkbookGetResolver) ResolveWorkbook(ctx context.Context, selector
 	r.source = cacheRecordSource(result, entry)
 	var item workbookops.Record
 	if len(entry.Payload) != 0 && json.Unmarshal(entry.Payload, &item) == nil {
+		if selector.ProjectPath != "" {
+			item.ProjectPath = entry.ProjectPath
+		}
 		return item, nil
 	}
 	return workbookops.Record{LUID: entry.LUID, Name: entry.Name, ProjectPath: entry.ProjectPath, OwnerLUID: entry.Owner}, nil
 }
 
-type cacheDatasourceListReader struct {
-	store       *cache.Store
-	environment string
-	site        string
-	source      *readsource.Metadata
-}
+type cacheDatasourceListReader cacheReadState
 
 func (r *cacheDatasourceListReader) ListDatasources(ctx context.Context, input datasourceops.ListPageRequest) (datasourceops.ListPage, error) {
 	if input.OwnerName != "" || input.Type != "" || input.Tag != "" || input.UpdatedAfter != "" || input.UpdatedBefore != "" {
@@ -240,12 +237,7 @@ func (r *cacheDatasourceListReader) ListDatasources(ctx context.Context, input d
 	return datasourceops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: result.Total, Datasources: items, SnapshotCursor: result.NextCursor}, nil
 }
 
-type cacheDatasourceGetResolver struct {
-	store       *cache.Store
-	environment string
-	site        string
-	source      *readsource.Metadata
-}
+type cacheDatasourceGetResolver cacheReadState
 
 func (r *cacheDatasourceGetResolver) ResolveDatasource(ctx context.Context, selector identity.Selector) (datasourceops.Record, error) {
 	result, err := r.store.ReadResources(ctx, cache.ResourceQuery{Environment: r.environment, Site: r.site, Kind: "datasource", LUID: string(selector.LUID), Name: selector.Name, ProjectLUID: string(selector.ProjectLUID), ProjectPath: selector.ProjectPath, Limit: 2, ExactlyOne: true})
@@ -256,17 +248,15 @@ func (r *cacheDatasourceGetResolver) ResolveDatasource(ctx context.Context, sele
 	r.source = cacheRecordSource(result, entry)
 	var item datasourceops.Record
 	if len(entry.Payload) != 0 && json.Unmarshal(entry.Payload, &item) == nil {
+		if selector.ProjectPath != "" {
+			item.ProjectPath = entry.ProjectPath
+		}
 		return item, nil
 	}
 	return datasourceops.Record{LUID: entry.LUID, Name: entry.Name, ProjectPath: entry.ProjectPath, OwnerLUID: entry.Owner}, nil
 }
 
-type cacheFlowListReader struct {
-	store       *cache.Store
-	environment string
-	site        string
-	source      *readsource.Metadata
-}
+type cacheFlowListReader cacheReadState
 
 func (r *cacheFlowListReader) ListFlows(ctx context.Context, input flowops.ListPageRequest) (flowops.ListPage, error) {
 	if input.OwnerName != "" || input.ProjectLUID != "" || input.ProjectName != "" {
@@ -287,12 +277,7 @@ func (r *cacheFlowListReader) ListFlows(ctx context.Context, input flowops.ListP
 	return flowops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: result.Total, Flows: items, SnapshotCursor: result.NextCursor}, nil
 }
 
-type cacheFlowGetResolver struct {
-	store       *cache.Store
-	environment string
-	site        string
-	source      *readsource.Metadata
-}
+type cacheFlowGetResolver cacheReadState
 
 func (r *cacheFlowGetResolver) ResolveFlow(ctx context.Context, selector identity.Selector) (flowops.Record, error) {
 	result, err := r.store.ReadResources(ctx, cache.ResourceQuery{Environment: r.environment, Site: r.site, Kind: "flow", LUID: string(selector.LUID), Name: selector.Name, ProjectPath: selector.ProjectPath, ProjectLUID: string(selector.ProjectLUID), Limit: 2, ExactlyOne: true})
@@ -303,17 +288,15 @@ func (r *cacheFlowGetResolver) ResolveFlow(ctx context.Context, selector identit
 	r.source = cacheRecordSource(result, entry)
 	var item flowops.Record
 	if len(entry.Payload) != 0 && json.Unmarshal(entry.Payload, &item) == nil {
+		if selector.ProjectPath != "" {
+			item.ProjectPath = entry.ProjectPath
+		}
 		return item, nil
 	}
 	return flowops.Record{LUID: entry.LUID, Name: entry.Name, ProjectLUID: entry.ProjectLUID, ProjectPath: entry.ProjectPath, OwnerLUID: entry.Owner}, nil
 }
 
-type cacheProjectListReader struct {
-	store       *cache.Store
-	environment string
-	site        string
-	source      *readsource.Metadata
-}
+type cacheProjectListReader cacheReadState
 
 func (r *cacheProjectListReader) ListProjects(ctx context.Context, input projectops.PageRequest) (projectops.Page, error) {
 	if input.ParentLUID != "" || input.OwnerName != "" || input.TopLevel != nil {
@@ -341,12 +324,7 @@ func snapshotOffset(pageNumber, pageSize int, cursor string) int {
 	return (pageNumber - 1) * pageSize
 }
 
-type cacheProjectGetResolver struct {
-	store       *cache.Store
-	environment string
-	site        string
-	source      *readsource.Metadata
-}
+type cacheProjectGetResolver cacheReadState
 
 func (r *cacheProjectGetResolver) ResolveProject(ctx context.Context, selector identity.Selector) (projectops.InspectProject, error) {
 	path := selector.ProjectPath

@@ -188,6 +188,9 @@ func ValidatePublishInput(input PublishInput) error {
 	if strings.TrimSpace(input.ArtifactPath) == "" && strings.TrimSpace(input.File) == "" && strings.TrimSpace(input.ArtifactID) == "" && strings.TrimSpace(input.ArtifactName) == "" {
 		return publishUsage("artifact", "an explicit flow artifact is required")
 	}
+	if strings.TrimSpace(string(input.ProjectSelector.LUID)) == "" && strings.TrimSpace(input.ProjectSelector.ProjectPath) == "" {
+		return publishUsage("project", "flow publish requires a destination project via --project-id or --project")
+	}
 	if input.ProjectSelector.LUID != "" && input.ProjectSelector.ProjectPath != "" {
 		return publishUsage("project", "a project LUID cannot be combined with a project path")
 	}

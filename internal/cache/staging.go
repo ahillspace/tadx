@@ -2,6 +2,8 @@ package cache
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -42,6 +44,15 @@ func (staged *GenerationWriter) publishStaged(ctx context.Context, count int, fi
 		return ReplaceResult{}, err
 	}
 	defer writer.Rollback()
+	// Check after the destination write acquires the lock so another refresh
+	// cannot advance the current generation between this check and publication.
+	current, err := currentGeneration(ctx, writer.tx, writer.metadata.Environment, writer.metadata.Site)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return ReplaceResult{}, err
+	}
+	if err == nil && current.generatedAt.After(writer.metadata.GeneratedAt) {
+		return ReplaceResult{}, errors.New("cache refresh superseded by a newer generation")
+	}
 	// ATTACH is connection-local; every copy uses the same transaction connection.
 	if _, err := writer.tx.ExecContext(ctx, "ATTACH DATABASE ? AS refresh_stage", staged.store.databasePath()); err != nil {
 		return ReplaceResult{}, fmt.Errorf("attach cache staging database: %w", err)

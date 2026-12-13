@@ -280,22 +280,12 @@ func (c *Client) ListUserSubscriptions(ctx context.Context, userLUID string, inp
 	}
 	items := make([]Subscription, len(envelope.Subscriptions))
 	for i, raw := range envelope.Subscriptions {
-		var record struct {
-			MetricLUID   string `json:"metric_id"`
-			Subscription struct {
-				MetricLUID string `json:"metric_id"`
-			} `json:"subscription"`
-		}
-		if err := json.Unmarshal(raw, &record); err != nil {
+		item, err := decodeSubscription(raw, "", response.TableauRequestID)
+		if err != nil {
 			return SubscriptionPage{}, protocol("pulse.subscription.list", response, err, true)
 		}
-		metricLUID := first(record.MetricLUID, record.Subscription.MetricLUID)
-		if metricLUID == "" {
-			return SubscriptionPage{}, protocol("pulse.subscription.list", response, errors.New("Pulse subscription omitted metric identity"), true)
-		}
-		item, err := decodeSubscription(raw, metricLUID, response.TableauRequestID)
-		if err != nil || item.LUID == "" {
-			return SubscriptionPage{}, protocol("pulse.subscription.list", response, errors.New("Pulse subscription omitted subscription or follower identity"), true)
+		if item.LUID == "" {
+			return SubscriptionPage{}, protocol("pulse.subscription.list", response, errors.New("Pulse subscription omitted subscription identity"), true)
 		}
 		items[i] = item
 	}
@@ -401,9 +391,11 @@ func (c *Client) CreateSubscription(ctx context.Context, input CreateSubscriptio
 		}
 		return CreateSubscriptionResult{}, err
 	}
-	var data any
-	_ = json.Unmarshal(response.Body, &data)
-	return CreateSubscriptionResult{Status: "followed", SubscriptionLUID: findID(data), TableauRequestID: response.TableauRequestID}, nil
+	id, err := decodeFollowReceipt(response, input)
+	if err != nil {
+		return CreateSubscriptionResult{}, protocol("pulse.metric.follow", response, err, false)
+	}
+	return CreateSubscriptionResult{Status: "followed", SubscriptionLUID: id, TableauRequestID: response.TableauRequestID}, nil
 }
 
 // DeleteSubscription removes one exact subscription.
@@ -471,20 +463,23 @@ func (c *Client) createDefinitionDocument(ctx context.Context, body []byte) (Cre
 		page, pollErr := c.ListMetrics(pollCtx, result.DefinitionLUID, PageRequest{PageSize: 100})
 		if pollErr == nil {
 			result.PollRequestID = page.TableauRequestID
-			for _, metric := range page.Metrics {
-				if metric.IsDefault {
-					result.DefaultMetricLUID = metric.LUID
-					result.DefaultMetricStatus = "resolved"
-					return result, nil
-				}
+			luid, err := defaultMetricLUID(page, result.DefinitionLUID, strings.TrimSpace(c.session.SiteLUID()))
+			if err != nil {
+				return result, err
 			}
-			if len(page.Metrics) == 1 && !page.Metrics[0].DefaultKnown {
-				result.DefaultMetricLUID = page.Metrics[0].LUID
+			if luid != "" {
+				result.DefaultMetricLUID = luid
 				result.DefaultMetricStatus = "resolved"
 				return result, nil
 			}
-		} else if code := statusCode(pollErr); code == http.StatusUnauthorized || code == http.StatusForbidden {
-			return result, pollErr
+		} else {
+			if id := tableau.RequestID(pollErr); id != "" {
+				result.PollRequestID = id
+			}
+			// Only a not-yet-visible definition can justify another read.
+			if delay, _ := tableau.RetryAfter(pollErr); statusCode(pollErr) != http.StatusNotFound || delay > c.pollInterval {
+				return result, pollErr
+			}
 		}
 		select {
 		case <-pollCtx.Done():
@@ -492,6 +487,32 @@ func (c *Client) createDefinitionDocument(ctx context.Context, body []byte) (Cre
 		case <-time.After(c.pollInterval):
 		}
 	}
+}
+
+func defaultMetricLUID(page MetricPage, definition, site string) (string, error) {
+	soleMetric := len(page.Metrics) == 1 && page.NextPageToken == ""
+	var candidate string
+	for _, metric := range page.Metrics {
+		if metric.DefinitionLUID != definition {
+			continue
+		}
+		if metric.SiteLUID != "" && metric.SiteLUID != site {
+			return "", errors.New("Pulse metric site ownership mismatch")
+		}
+		if metric.IsDefault || (soleMetric && !metric.DefaultKnown) {
+			if candidate != "" && candidate != metric.LUID {
+				return "", errors.New("multiple default Pulse metrics for the created definition")
+			}
+			candidate = metric.LUID
+		}
+	}
+	// A repeated LUID must not contradict the selected metric in either order.
+	for _, metric := range page.Metrics {
+		if metric.LUID == candidate && (metric.DefinitionLUID != definition || (metric.DefaultKnown && !metric.IsDefault)) {
+			return "", errors.New("conflicting default Pulse metric records")
+		}
+	}
+	return candidate, nil
 }
 
 func (c *Client) do(ctx context.Context, request tableau.Request) (tableau.Response, error) {
@@ -556,6 +577,21 @@ func decodeDefinition(raw json.RawMessage, requestID string) (Definition, error)
 	return Definition{LUID: value.Metadata.ID, Name: value.Metadata.Name, Description: value.Metadata.Description, DatasourceLUID: value.Specification.Datasource.ID, MeasureField: value.Specification.Basic.Measure.Field, Aggregation: value.Specification.Basic.Measure.Aggregation, TimeDimension: value.Specification.Basic.Time.Field, RunningTotal: value.Specification.RunningTotal, Temporality: value.Specification.Temporality, AllowedDimensions: value.Extension.Dimensions, AllowedGranularities: value.Extension.Granularities, FixedFilters: fixedFilters, FixedFiltersKnown: known, Configuration: configuration, TableauRequestID: requestID}, nil
 }
 
+func metricIdentity(field string, aliases ...string) (string, error) {
+	var luid string
+	for _, alias := range aliases {
+		id := strings.TrimSpace(alias)
+		if id == "" {
+			continue
+		}
+		if luid != "" && luid != id {
+			return "", fmt.Errorf("conflicting Pulse metric %s IDs", field)
+		}
+		luid = id
+	}
+	return luid, nil
+}
+
 func decodeMetric(raw json.RawMessage, requestID string) (Metric, error) {
 	var value struct {
 		ID, Name               string
@@ -585,15 +621,26 @@ func decodeMetric(raw json.RawMessage, requestID string) (Metric, error) {
 	if err := decoder.Decode(&value); err != nil {
 		return Metric{}, fmt.Errorf("decode Pulse metric: %w", err)
 	}
-	luid := first(value.Metadata.ID, value.ID)
+	luid, err := metricIdentity("object", value.Metadata.ID, value.ID)
+	if err != nil {
+		return Metric{}, err
+	}
 	if luid == "" {
 		return Metric{}, errors.New("Pulse metric omitted identity")
+	}
+	definition, err := metricIdentity("definition", value.DefinitionLUID, value.SpecificationReference.DefinitionLUID, value.Definition.Metadata.ID)
+	if err != nil {
+		return Metric{}, err
+	}
+	site, err := metricIdentity("site", value.SiteLUID, value.Site.ID)
+	if err != nil {
+		return Metric{}, err
 	}
 	specification := value.Specification
 	if specification == nil {
 		specification = value.MetricSpecification
 	}
-	return Metric{LUID: luid, Name: first(value.Metadata.Name, value.Name), DefinitionLUID: first(value.DefinitionLUID, value.SpecificationReference.DefinitionLUID, value.Definition.Metadata.ID), SiteLUID: first(value.SiteLUID, value.Site.ID), IsDefault: value.IsDefault != nil && *value.IsDefault, DefaultKnown: value.IsDefault != nil, Specification: specification, Configuration: append(json.RawMessage(nil), raw...), TableauRequestID: requestID}, nil
+	return Metric{LUID: luid, Name: first(value.Metadata.Name, value.Name), DefinitionLUID: definition, SiteLUID: site, IsDefault: value.IsDefault != nil && *value.IsDefault, DefaultKnown: value.IsDefault != nil, Specification: specification, Configuration: append(json.RawMessage(nil), raw...), TableauRequestID: requestID}, nil
 }
 
 func subscriptionRecords(body []byte) ([]json.RawMessage, error) {
@@ -606,37 +653,29 @@ func subscriptionRecords(body []byte) ([]json.RawMessage, error) {
 			return nil, errors.New("Pulse subscriptions response is incomplete; continuation is not supported by the verified full-snapshot endpoint")
 		}
 	}
-	raw, ok := data["subscriptions"]
-	_, plural := data["subscriptions"]
-	if !ok {
-		raw, ok = data["subscription"]
+	raw, plural := data["subscriptions"]
+	if !plural {
+		raw = data["subscription"]
+	} else if bytes.HasPrefix(raw, []byte("{")) {
+		var nested struct {
+			Subscription json.RawMessage `json:"subscription"`
+		}
+		if err := json.Unmarshal(raw, &nested); err != nil {
+			return nil, err
+		}
+		raw = nested.Subscription
 	}
-	if !ok {
+	if raw == nil {
 		return nil, errors.New("Pulse subscriptions response omitted records")
 	}
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, errors.New("Pulse subscriptions response requires an explicit array")
+	if bytes.HasPrefix(raw, []byte("{")) {
+		return []json.RawMessage{raw}, nil
 	}
 	var records []json.RawMessage
-	if json.Unmarshal(raw, &records) == nil {
-		return records, nil
+	if json.Unmarshal(raw, &records) != nil || records == nil {
+		return nil, errors.New("Pulse subscriptions response requires an explicit array or record")
 	}
-	if !plural {
-		var record map[string]any
-		if json.Unmarshal(raw, &record) == nil {
-			return []json.RawMessage{raw}, nil
-		}
-	}
-	var nested map[string]json.RawMessage
-	if json.Unmarshal(raw, &nested) == nil {
-		if leaf, exists := nested["subscription"]; exists {
-			if json.Unmarshal(leaf, &records) == nil {
-				return records, nil
-			}
-			return []json.RawMessage{leaf}, nil
-		}
-	}
-	return nil, errors.New("unsupported Pulse subscriptions response shape")
+	return records, nil
 }
 
 func decodeSubscription(raw json.RawMessage, metricLUID, requestID string) (Subscription, error) {
@@ -644,41 +683,152 @@ func decodeSubscription(raw json.RawMessage, metricLUID, requestID string) (Subs
 	if json.Unmarshal(raw, &data) != nil {
 		return Subscription{}, errors.New("invalid Pulse subscription record")
 	}
-	follower := asMap(data["follower"])
-	nested := asMap(data["subscription"])
-	if follower == nil {
-		follower = asMap(nested["follower"])
+	sub, err := mergeSubscriptionIdentity(Subscription{MetricLUID: metricLUID, TableauRequestID: requestID}, data)
+	if err != nil {
+		return Subscription{}, err
 	}
-	if follower == nil {
+	if sub.MetricLUID == "" {
+		return Subscription{}, errors.New("Pulse subscription omitted metric identity")
+	}
+	if sub.FollowerLUID == "" {
 		return Subscription{}, errors.New("Pulse subscription omitted follower")
 	}
-	user := asMap(follower["user"])
-	group := asMap(follower["group"])
-	userID := first(stringValue(follower["user_id"]), stringValue(follower["userId"]), stringValue(user["id"]), stringValue(user["luid"]))
-	groupID := first(stringValue(follower["group_id"]), stringValue(follower["groupId"]), stringValue(group["id"]), stringValue(group["luid"]))
-	typeName, luid := "UNKNOWN", first(groupID, userID, stringValue(follower["id"]), stringValue(follower["luid"]))
-	if groupID != "" {
-		typeName = "GROUP"
-	} else if userID != "" {
-		typeName = "USER"
-	} else {
-		explicit := strings.ToUpper(stringValue(follower["type"]))
-		if explicit == "GROUP" || explicit == "USER" {
-			typeName = explicit
+	return sub, nil
+}
+
+func mergeSubscriptionIdentity(sub Subscription, data map[string]any) (Subscription, error) {
+	nested := asMap(data["subscription"])
+	if data["subscription"] != nil && nested == nil {
+		return Subscription{}, errors.New("invalid nested Pulse subscription record")
+	}
+	sub.LUID = first(sub.LUID, stringValue(data["id"]), stringValue(data["subscription_id"]), stringValue(nested["id"]))
+	for _, record := range []map[string]any{data, nested} {
+		if rawID, ok := record["metric_id"]; ok {
+			id := stringValue(rawID)
+			if id == "" || (sub.MetricLUID != "" && sub.MetricLUID != id) {
+				return Subscription{}, errors.New("invalid or conflicting Pulse subscription metric identity")
+			}
+			sub.MetricLUID = id
+		}
+		for _, key := range []string{"id", "subscription_id"} {
+			if rawID, ok := record[key]; ok && (sub.LUID == "" || stringValue(rawID) != sub.LUID) {
+				return Subscription{}, errors.New("invalid or conflicting Pulse subscription identity")
+			}
+		}
+		if rawFollower, ok := record["follower"]; ok {
+			kind, luid, name := decodeFollower(asMap(rawFollower))
+			if luid == "" || (sub.FollowerLUID != "" && (sub.FollowerLUID != luid || sub.FollowerType != kind)) {
+				return Subscription{}, errors.New("invalid or conflicting Pulse subscription follower identity")
+			}
+			if sub.FollowerLUID == "" {
+				sub.FollowerType, sub.FollowerLUID, sub.FollowerName = kind, luid, name
+			}
 		}
 	}
-	if luid == "" {
-		return Subscription{}, errors.New("Pulse subscription follower omitted identity")
+	return sub, nil
+}
+
+func decodeFollower(follower map[string]any) (string, string, string) {
+	user := asMap(follower["user"])
+	group := asMap(follower["group"])
+	typeName := strings.ToUpper(stringValue(follower["type"]))
+	if typeName != "USER" && typeName != "GROUP" {
+		typeName = "UNKNOWN"
 	}
-	return Subscription{LUID: first(stringValue(data["id"]), stringValue(data["subscription_id"]), stringValue(nested["id"])), MetricLUID: metricLUID, FollowerType: typeName, FollowerLUID: luid, FollowerName: first(stringValue(follower["name"]), stringValue(user["name"]), stringValue(group["name"])), TableauRequestID: requestID}, nil
+	var luid string
+	for _, source := range []struct {
+		kind string
+		ids  []any
+	}{
+		{"USER", []any{follower["user_id"], follower["userId"], user["id"], user["luid"]}},
+		{"GROUP", []any{follower["group_id"], follower["groupId"], group["id"], group["luid"]}},
+		{"UNKNOWN", []any{follower["id"], follower["luid"]}},
+	} {
+		for _, raw := range source.ids {
+			id := stringValue(raw)
+			if id == "" {
+				continue
+			}
+			if luid != "" && id != luid {
+				return "", "", ""
+			}
+			if source.kind != "UNKNOWN" {
+				if typeName != "UNKNOWN" && source.kind != typeName {
+					return "", "", ""
+				}
+				typeName = source.kind
+			}
+			luid = id
+		}
+	}
+	return typeName, luid, first(stringValue(follower["name"]), stringValue(user["name"]), stringValue(group["name"]))
+}
+
+// Follow receipts can omit optional identities with nulls or empty IDs.
+// Leave malformed values in place for the shared subscription checks.
+func normalizeFollowReceipt(record map[string]any) {
+	for _, fields := range []map[string]any{record, asMap(record["subscription"])} {
+		for _, key := range []string{"id", "subscription_id", "metric_id", "follower"} {
+			if fields[key] == nil {
+				delete(fields, key)
+			}
+		}
+		if id, ok := fields["id"].(string); ok && strings.TrimSpace(id) == "" {
+			delete(fields, "id")
+		}
+		if fields["subscription_id"] == "" {
+			delete(fields, "subscription_id")
+		}
+	}
+}
+
+func decodeFollowReceipt(response tableau.Response, input CreateSubscriptionRequest) (string, error) {
+	var receipt map[string]any
+	if json.Unmarshal(response.Body, &receipt) != nil {
+		return "", errors.New("invalid Pulse follow response")
+	}
+	normalizeFollowReceipt(receipt)
+	sub := Subscription{MetricLUID: input.MetricLUID, FollowerType: input.FollowerType, FollowerLUID: input.FollowerLUID}
+	switch response.StatusCode {
+	case http.StatusOK:
+		sub.LUID = stringValue(receipt["subscription_id"])
+		if receipt["subscriptions"] != nil || sub.LUID == "" {
+			return "", errors.New("Pulse follow response requires a subscription ID")
+		}
+	case http.StatusCreated:
+		rows, _ := receipt["subscriptions"].([]any)
+		if len(rows) != 1 || receipt["subscription_id"] != nil {
+			return "", errors.New("Pulse follow response requires a single subscription")
+		}
+		row := asMap(rows[0])
+		normalizeFollowReceipt(row)
+		if metric, ok := row["metric_id"].(string); ok && metric != strings.TrimSpace(metric) {
+			return "", errors.New("invalid Pulse follow metric identity")
+		}
+		if stringValue(row["id"]) == "" && row["follower"] == nil {
+			return "", errors.New("Pulse follow response omitted subscription and follower identities")
+		}
+		var err error
+		sub, err = mergeSubscriptionIdentity(sub, row)
+		if err != nil {
+			return "", err
+		}
+	default:
+		return "", errors.New("unexpected Pulse follow response status")
+	}
+	if _, err := mergeSubscriptionIdentity(sub, receipt); err != nil {
+		return "", err
+	}
+	return sub.LUID, nil
 }
 
 func protocol(operation string, response tableau.Response, cause error, retryable bool) error {
 	return tableau.NewProtocolError(operation, response, cause, retryable)
 }
 func alreadyFollowing(err error) bool {
-	var status interface{ HTTPStatus() int }
-	return errors.As(err, &status) && status.HTTPStatus() == http.StatusConflict && strings.Contains(strings.ToLower(err.Error()), "already exists")
+	upstream, ok := errors.AsType[*tableau.UpstreamError](err)
+	return ok && upstream.StatusCode == http.StatusConflict && upstream.Code == "ALREADY_EXISTS" &&
+		strings.EqualFold(upstream.Summary, "Subscription already exists for this follower")
 }
 func asMap(value any) map[string]any { result, _ := value.(map[string]any); return result }
 func stringValue(value any) string   { result, _ := value.(string); return strings.TrimSpace(result) }
@@ -686,28 +836,6 @@ func first(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {
 			return strings.TrimSpace(value)
-		}
-	}
-	return ""
-}
-func findID(value any) string {
-	if data, ok := value.(map[string]any); ok {
-		for _, key := range []string{"id", "subscription_id"} {
-			if id := stringValue(data[key]); id != "" {
-				return id
-			}
-		}
-		for _, child := range data {
-			if id := findID(child); id != "" {
-				return id
-			}
-		}
-	}
-	if values, ok := value.([]any); ok {
-		for _, child := range values {
-			if id := findID(child); id != "" {
-				return id
-			}
 		}
 	}
 	return ""

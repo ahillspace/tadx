@@ -11,7 +11,7 @@ func TestMutationConsentReadsFreshPolicyForPinnedInvocationTarget(t *testing.T) 
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	original := config.Environment{URL: "https://tableau.example.test", SiteContentURL: "original", Auth: config.Auth{Type: "pat"}}
 	cfg := config.Config{Version: config.CurrentVersion, DefaultEnvironment: "test", Environments: map[string]config.Environment{"test": original}}
-	if err := cfg.SetMutationSetting(original, true); err != nil {
+	if _, err := cfg.SetMutationSetting(original, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.Save(path, cfg); err != nil {
@@ -22,14 +22,15 @@ func TestMutationConsentReadsFreshPolicyForPinnedInvocationTarget(t *testing.T) 
 		t.Fatalf("initial consent = %+v, %v", setting, err)
 	}
 	_, err := config.Update(path, false, func(current config.Config) (config.Config, error) {
-		if err := current.SetMutationSetting(original, false); err != nil {
+		if _, err := current.SetMutationSetting(original, false); err != nil {
 			return current, err
 		}
 		replacement := original
 		replacement.URL = "https://replacement.example.test"
 		replacement.SiteContentURL = "replacement"
 		current.Environments["test"] = replacement
-		return current, current.SetMutationSetting(replacement, true)
+		_, err := current.SetMutationSetting(replacement, true)
+		return current, err
 	})
 	if err != nil {
 		t.Fatal(err)

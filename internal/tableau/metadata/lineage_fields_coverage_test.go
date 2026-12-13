@@ -218,3 +218,44 @@ func TestCaptureLineageEmbeddedFieldContinuationUsesSingletonIDLists(t *testing.
 		t.Fatalf("owner and field selectors changed: %+v", *requests)
 	}
 }
+
+func TestCaptureLineageRetainsInlineReferencesAtNodeLimit(t *testing.T) {
+	responses := fieldPagingAssets(t)
+	fields := make([]string, MaxLineageNodes)
+	for i := range fields {
+		fields[i] = fmt.Sprintf(`{"id":"field-%d","datasource":{"id":"ds-meta"},"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}`, i)
+	}
+	// Profit is already known when margin fills the graph. A new field
+	// separates margin from profit's own row on the final page.
+	fields[2] = `{"__typename":"CalculatedField","id":"field-2","datasource":{"id":"ds-meta"},
+		"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},
+		"fieldsConnection":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"profit","datasource":{"id":"ds-meta"}}]}}`
+	fields[len(fields)-1] = `{"__typename":"CalculatedField","id":"profit","datasource":{"id":"ds-meta"},
+		"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},
+		"fieldsConnection":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"field-0","datasource":{"id":"ds-meta"}}]}}`
+	fields[len(fields)-3] = `{"__typename":"CalculatedField","id":"margin","datasource":{"id":"ds-meta"},
+		"upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]},
+		"fieldsConnection":{"totalCount":4,"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[
+			{"id":"field-0","datasource":{"id":"ds-meta"}},
+			{"id":"extra","datasource":{"id":"ds-meta"}},
+			{"id":"field-1","datasource":{"id":"ds-meta"}}]}}`
+	for start := 0; start < len(fields); start += LineagePageSize {
+		end := min(start+LineagePageSize, len(fields))
+		responses = append(responses, fieldPagingOwnerResponse("["+strings.Join(fields[start:end], ",")+"]", len(fields), end < len(fields), fmt.Sprint(end)))
+	}
+	server, requests := lineageTestServer(t, responses)
+	defer server.Close()
+	client := NewClient(tableau.NewTransport(server.Client(), "3.29", nil), testSession{token: "session-token", siteLUID: "site-1"}, server.URL)
+	capture, err := client.CaptureLineage(t.Context(), CaptureRequest{Kind: KindPublishedDatasource, RESTLUID: "ds-rest", Direction: DirectionUpstream, Fields: true})
+	if err != nil || capture.Complete || len(*requests) != len(responses) || len(capture.Nodes) != MaxLineageNodes || !slices.Contains(capture.Warnings, lineageNodeBoundWarning) {
+		t.Fatalf("requests=%d, nodes=%d, complete=%t, warnings=%v, err=%v", len(*requests), len(capture.Nodes), capture.Complete, capture.Warnings, err)
+	}
+	for _, id := range []string{"field-0", "field-1"} {
+		if !slices.Contains(capture.Edges, Edge{FromMetadataID: id, ToMetadataID: "margin", Relationship: "references"}) {
+			t.Errorf("missing reference from %s to margin", id)
+		}
+	}
+	if !slices.Contains(capture.Edges, Edge{FromMetadataID: "field-0", ToMetadataID: "profit", Relationship: "references"}) {
+		t.Error("missing reference from field-0 to profit")
+	}
+}

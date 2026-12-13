@@ -23,7 +23,7 @@ func Install(ctx context.Context, options InstallOptions, definitions []capabili
 }
 
 func runUnixInstall(ctx context.Context, options InstallOptions, definitions []capability.Definition, root bool, elevate func(context.Context, InstallResult) (InstallResult, error), locator, defaultPath string) (InstallResult, error) {
-	out, data, err := prepareUnixInstall(options, definitions, defaultPath)
+	out, err := prepareUnixInstall(options, defaultPath)
 	if err != nil {
 		return out, err
 	}
@@ -33,28 +33,23 @@ func runUnixInstall(ctx context.Context, options InstallOptions, definitions []c
 	if !root {
 		return elevate(ctx, out)
 	}
-	return installWith(ctx, out, data, &unixInstaller{locator: locator, defaultPath: defaultPath, definitions: definitions, directory: -1})
+	return installWith(ctx, out, definitions, &unixInstaller{locator: locator, defaultPath: defaultPath, definitions: definitions, directory: -1})
 }
 
-func prepareUnixInstall(options InstallOptions, definitions []capability.Definition, defaultPath string) (InstallResult, []byte, error) {
-	out := InstallResult{Template: options.Template, Phase: "validation"}
-	if out.Template == "" || out.Template == "admin" {
-		out.Template = "superuser"
-	}
-	doc, err := Template(out.Template, definitions)
+func prepareUnixInstall(options InstallOptions, defaultPath string) (InstallResult, error) {
+	out, err := installRequest(options.Template)
 	if err != nil {
-		return out, nil, err
+		return out, err
 	}
 	dir := options.Directory
 	if dir == "" {
 		dir = filepath.Dir(defaultPath)
 	}
 	if err := validateUnixDirectory(dir); err != nil {
-		return out, nil, err
+		return out, err
 	}
 	out.Path = filepath.Join(dir, "managed-policy.json")
-	data, err := json.MarshalIndent(doc, "", "  ")
-	return out, append(data, '\n'), err
+	return out, nil
 }
 
 func validateUnixDirectory(dir string) error {

@@ -11,6 +11,29 @@ import (
 	"github.com/ahillspace/tadx/internal/config"
 )
 
+func TestCreateCancellationBeforeMutation(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "config.yaml")
+	manager := NewManager(path, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	manager.updateWithRollback = func(path string, create bool, mutate func(config.Config) (config.Config, func() error, error)) (config.Config, error) {
+		return config.UpdateWithRollback(path, create, func(cfg config.Config) (config.Config, func() error, error) {
+			cancel()
+			return mutate(cfg)
+		})
+	}
+	parent := filepath.Join(base, "new-parent")
+	if _, err := manager.Create(ctx, "first", filepath.Join(parent, "first")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	for _, target := range []string{parent, path} {
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Errorf("canceled creation left %q: %v", target, err)
+		}
+	}
+}
+
 func TestCreateRollbackPreservesOriginalRoot(t *testing.T) {
 	for _, existed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "missing", true: "empty"}[existed], func(t *testing.T) {
@@ -21,12 +44,10 @@ func TestCreateRollbackPreservesOriginalRoot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			path := filepath.Join(directory, "config.yaml")
-			if err := os.WriteFile(path, []byte("version: [invalid\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := NewManager(path, nil).Create(context.Background(), "test", root); err == nil {
-				t.Fatal("malformed configuration accepted")
+			manager, _ := installedTestManager(t)
+			restoredUpdates(manager)
+			if _, err := manager.Create(t.Context(), "test", root); err == nil || !strings.Contains(err.Error(), "prior configuration was reinstalled") {
+				t.Fatalf("expected registration failure after creating root, got %v", err)
 			}
 			entries, err := os.ReadDir(root)
 			if existed && (err != nil || len(entries) != 0) {
@@ -41,7 +62,7 @@ func TestCreateRollbackPreservesOriginalRoot(t *testing.T) {
 
 func TestCreateRollbackPreservesConcurrentUnrelatedFiles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "workspace")
-	finish, err := createRoot(root, Manifest{Version: 1, Workspace: ManifestWorkspace{ID: "ws_test", Name: "test"}})
+	finish, err := createRoot(root, nil, Manifest{Version: 1, Workspace: ManifestWorkspace{ID: "ws_test", Name: "test"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +104,7 @@ func TestReplacementGuidanceIsBoundedAndUsable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := manager.Unregister(context.Background(), "target")
+	_, err := manager.Unregister(context.Background(), "target", nil)
 	var recovery *RecoveryError
 	if !errors.As(err, &recovery) || !strings.Contains(recovery.CorrectiveAction(), "tadx workspace set-default a") || !strings.Contains(recovery.CorrectiveAction(), "a, b, c, d, e;") {
 		t.Fatalf("replacement advice: %v", err)
@@ -96,7 +117,7 @@ func TestReplacementGuidanceIsBoundedAndUsable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = manager.Unregister(context.Background(), "target")
+	_, err = manager.Unregister(context.Background(), "target", nil)
 	if !errors.As(err, &recovery) || !strings.Contains(recovery.CorrectiveAction(), "tadx env update dev --default-workspace a") {
 		t.Fatalf("environment replacement advice: %v", err)
 	}

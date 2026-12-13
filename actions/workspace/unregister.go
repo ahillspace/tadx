@@ -1,19 +1,30 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/commandhint"
+	"github.com/ahillspace/tadx/internal/config"
 	"github.com/ahillspace/tadx/internal/errs"
 )
 
 type UnregisterInput struct {
-	Name    string
-	NameSet bool `json:"-"`
-	Preview bool
+	Name     string
+	NameSet  bool `json:"-"`
+	Preview  bool
+	Prepared *UnregisterTarget `json:"-"`
+}
+
+// UnregisterTarget binds a batch row to its starting registry entry. Selection
+// failures belong to this row and must not abort unrelated removals.
+type UnregisterTarget struct {
+	Workspace
+	Expected config.WorkspaceRegistration `json:"-"`
+	Err      error                        `json:"-"`
 }
 
 type UnregisterOutput struct {
@@ -43,6 +54,9 @@ func (a *Service) Unregister(ctx context.Context, input UnregisterInput) (Unregi
 		return UnregisterOutput{}, unregisterUsage("workspace name is required")
 	}
 	item, err := a.Registry.Unregister(ctx, input)
+	if configurationInstalled(err) {
+		return UnregisterOutput{}, installedConfigurationError("workspace.unregister.failed", "workspace.unregister", cmp.Or(item.ID, item.Name), "The workspace was unregistered, but the configuration could not be made durable.", err)
+	}
 	if err != nil {
 		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Review the exact registered workspace name, then retry.")
 		return UnregisterOutput{}, &errs.Error{ID: "workspace.unregister.failed", Kind: errs.KindOperation, Operation: "workspace.unregister", Resource: input.Name, Summary: "Workspace unregister failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction}
@@ -55,18 +69,18 @@ func (a *Service) Unregister(ctx context.Context, input UnregisterInput) (Unregi
 	if input.Preview {
 		status = "preview"
 	}
-	help := commandhint.Command("workspace", "register", "--path", item.Root)
+	name, path := item.Name, item.Root
 	if invalid {
-		name := item.Name
+		path = "<path>"
 		if strings.TrimSpace(name) == "" || slices.Contains(item.Violations, "name") {
 			name = "<name>"
 		}
-		args := []string{"workspace", "register", "--path", "<path>"}
-		if strings.HasPrefix(name, "-") {
-			args = append(args, "--")
-		}
-		help = commandhint.Command(append(args, name)...)
 	}
+	args := []string{"workspace", "register", "--path", path}
+	if strings.HasPrefix(name, "-") {
+		args = append(args, "--")
+	}
+	help := commandhint.Command(append(args, name)...)
 	return UnregisterOutput{Status: status, Workspace: item, FilesPreserved: true, Help: []string{help}}, nil
 }
 func unregisterUsage(message string) error {

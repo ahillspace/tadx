@@ -3,6 +3,7 @@ package metric_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -67,7 +68,7 @@ func TestInspectOutputGolden(t *testing.T) {
 	output := pulsemetric.InspectOutput{
 		Status: "found", Environment: "dev", Site: "sandbox",
 		Metric: pulsemetric.Metric{
-			LUID: "metric-1", Name: "Revenue", DefinitionLUID: "definition-1", SiteLUID: "site-1", IsDefault: true,
+			LUID: "metric-1", Name: "Revenue", DefinitionLUID: "definition-1", SiteLUID: "site-1", IsDefault: true, DefaultKnown: true,
 			Specification: map[string]any{"measurement_period": map[string]any{"granularity": "GRANULARITY_BY_DAY"}},
 		},
 		RequestID: "request-1",
@@ -90,5 +91,29 @@ func inspectAssertGolden(t *testing.T, name string, value any, full bool) {
 	}
 	if !bytes.Equal(bytes.TrimSpace(buffer.Bytes()), bytes.TrimSpace(want)) {
 		t.Fatalf("%s mismatch\nwant:\n%s\ngot:\n%s", name, want, buffer.Bytes())
+	}
+}
+
+func TestInspectProjectsOnlyObservedDefaultStatus(t *testing.T) {
+	for _, tc := range []struct {
+		known, value bool
+		want         string
+	}{
+		{false, false, ""}, {true, false, "false"}, {true, true, "true"},
+	} {
+		output := pulsemetric.InspectOutput{Metric: pulsemetric.Metric{DefaultKnown: tc.known, IsDefault: tc.value}}
+		for _, view := range []any{output.CompactOutput(), output.FullOutput()} {
+			data, err := json.Marshal(view)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded struct{ Metric map[string]json.RawMessage }
+			if err := json.Unmarshal(data, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(decoded.Metric["is_default"]); got != tc.want {
+				t.Errorf("%T is_default = %q, want %q", view, got, tc.want)
+			}
+		}
 	}
 }

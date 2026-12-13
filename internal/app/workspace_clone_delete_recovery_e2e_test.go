@@ -47,37 +47,40 @@ func TestWorkspaceCloneRejectsDeleteRecoveryEntryThroughCLI(t *testing.T) {
 	}
 	before := acquisitionSnapshot(t, retained)
 	destination := filepath.Join(parent, "clone")
-	var output bytes.Buffer
-	code := app.Run(t.Context(), []string{"workspace", "clone", "source", "--name", "clone", "--path", destination, "--full", "--json"}, &output, app.Options{ConfigPath: configPath})
-	var document struct {
-		Error struct {
-			ID               string `json:"id"`
-			UpstreamCause    string `json:"upstream_cause"`
-			CorrectiveAction string `json:"corrective_action"`
-			Phase            string `json:"phase"`
-			Outcome          string `json:"outcome"`
-			Retryable        *bool  `json:"retryable"`
+	args := []string{"workspace", "clone", "source", "--name", "clone", "--path", destination, "--full", "--json"}
+	for _, flags := range [][]string{{"--preview"}, nil} {
+		var output bytes.Buffer
+		code := app.Run(t.Context(), append(args, flags...), &output, app.Options{ConfigPath: configPath})
+		var document struct {
+			Error struct {
+				ID               string `json:"id"`
+				UpstreamCause    string `json:"upstream_cause"`
+				CorrectiveAction string `json:"corrective_action"`
+				Phase            string `json:"phase"`
+				Outcome          string `json:"outcome"`
+				Retryable        *bool  `json:"retryable"`
+			}
 		}
-	}
-	if err := json.Unmarshal(output.Bytes(), &document); err != nil {
-		t.Fatal(err)
-	}
-	if code == 0 || document.Error.ID != "workspace.clone.failed" || !strings.Contains(document.Error.UpstreamCause, "unresolved artifact recovery evidence") || !strings.Contains(document.Error.UpstreamCause, "artifacts/workbook/.tadx-delete-fixture") || document.Error.Phase != "validation" || document.Error.Outcome != "not_attempted" || document.Error.Retryable == nil || *document.Error.Retryable {
-		t.Fatalf("clone did not reject ambiguous Delete recovery evidence: code=%d output=%s", code, &output)
-	}
-	for _, guidance := range []string{"Preserve the deletion recovery entry", "confirm whether deletion completed or was rejected", "do not infer the outcome from its name"} {
-		if !strings.Contains(document.Error.CorrectiveAction, guidance) {
-			t.Errorf("recovery guidance omitted %q: %s", guidance, document.Error.CorrectiveAction)
+		if err := json.Unmarshal(output.Bytes(), &document); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
-		t.Fatalf("rejected Delete snapshot created a destination: %v", err)
-	}
-	current, err := config.Load(configPath)
-	if err != nil || len(current.Workspaces) != 1 || current.Workspaces["source"].ID != source.ID {
-		t.Fatalf("rejected Delete snapshot changed registrations: %+v, %v", current.Workspaces, err)
-	}
-	if after := acquisitionSnapshot(t, retained); !maps.Equal(before, after) {
-		t.Fatal("clone changed retained Delete recovery contents")
+		if code == 0 || document.Error.ID != "workspace.clone.failed" || !strings.Contains(document.Error.UpstreamCause, "unresolved artifact recovery evidence") || !strings.Contains(document.Error.UpstreamCause, "artifacts/workbook/.tadx-delete-fixture") || document.Error.Phase != "validation" || document.Error.Outcome != "not_attempted" || document.Error.Retryable == nil || *document.Error.Retryable {
+			t.Fatalf("clone did not reject ambiguous Delete recovery evidence: code=%d output=%s", code, &output)
+		}
+		for _, guidance := range []string{"Preserve the deletion recovery entry", "confirm whether deletion completed or was rejected", "do not infer the outcome from its name"} {
+			if !strings.Contains(document.Error.CorrectiveAction, guidance) {
+				t.Errorf("recovery guidance omitted %q: %s", guidance, document.Error.CorrectiveAction)
+			}
+		}
+		if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+			t.Fatalf("rejected Delete snapshot created a destination: %v", err)
+		}
+		current, err := config.Load(configPath)
+		if err != nil || len(current.Workspaces) != 1 || current.Workspaces["source"].ID != source.ID {
+			t.Fatalf("rejected Delete snapshot changed registrations: %+v, %v", current.Workspaces, err)
+		}
+		if after := acquisitionSnapshot(t, retained); !maps.Equal(before, after) {
+			t.Fatal("clone changed retained Delete recovery contents")
+		}
 	}
 }

@@ -159,3 +159,38 @@ func TestPolicySamplesInstructionsNameDeploymentTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyValidationGuidance(t *testing.T) {
+	candidate := filepath.Join(t.TempDir(), "managed-policy.json")
+	if err := os.WriteFile(candidate, []byte(`{"version":1,"allowed_capabilities":[],"remote_mutations":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{managedpolicy.StateActive, managedpolicy.StateUnmanaged} {
+		t.Run(state, func(t *testing.T) {
+			options := overviewOptions(t, t.TempDir())
+			policy := fixtureManagedPolicy{state: state}
+			options.managedPolicy = policy
+			if state == managedpolicy.StateActive {
+				options.managedPolicy = recoveryHintPolicy{fixtureManagedPolicy: policy, status: managedpolicy.Status{
+					State: state, Path: candidate, CandidateValid: true, Protected: true, PathProtected: true,
+				}}
+			}
+			var out bytes.Buffer
+			if code := Run(t.Context(), []string{"policy", "validate", candidate, "--json"}, &out, options); code != 0 {
+				t.Fatalf("validate code=%d output=%s", code, &out)
+			}
+			var result policyops.ValidationOutput
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			const guidance = "Schema and capability IDs are valid. Validation does not activate the file or check whether it is active or protected."
+			if result.Status != "valid" || result.ProtectionChecked || len(result.Help) != 2 || result.Help[0] != guidance {
+				t.Fatalf("unexpected validation result: %s", &out)
+			}
+			want := []string{"--config", options.ConfigPath, "policy", "status"}
+			if args := recoveryHintArguments(t, result.Help[1]); !slices.Equal(args, want) {
+				t.Fatalf("status hint arguments = %q, want %q", args, want)
+			}
+		})
+	}
+}

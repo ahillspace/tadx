@@ -114,6 +114,9 @@ func TestExactReconciliationRetriesOnlyUnreadyObjectsAndFailsClosed(t *testing.T
 			if tc.definition404 > 0 && metricReads != 1 {
 				t.Fatalf("ready metric unnecessarily read %d times", metricReads)
 			}
+			if tc.mismatch == "datasource" && (!result.SpecificationVerified || result.Metric.LUID != "metric-1" || result.OwnershipVerified || result.Definition.LUID != "") {
+				t.Fatalf("incorrect evidence after definition mismatch: %#v", result)
+			}
 			if tc.wantStatus == "verified" && (metricReads != tc.metric404+1 || definitionReads != tc.definition404+1 || result.Metric.LUID != "metric-1" || result.Definition.LUID != "definition-1") {
 				t.Fatalf("reads=%d/%d evidence=%#v", metricReads, definitionReads, result)
 			}

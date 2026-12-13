@@ -71,21 +71,6 @@ func resolveFixedFilters(filters []CreateFilter, fields []string) ([]CreateFilte
 	return result, nil
 }
 
-func equivalentFixedFilters(saved []any, requested []CreateFilter) bool {
-	if len(saved) != len(requested) {
-		return false
-	}
-	if len(saved) == 0 {
-		return true
-	}
-	savedJSON, err := canonicalDefinitionFilters(saved)
-	if err != nil {
-		return false
-	}
-	requestedJSON, err := canonicalDefinitionFilters(requested)
-	return err == nil && bytes.Equal(savedJSON, requestedJSON)
-}
-
 func canonicalDefinitionFilters(filters any) ([]byte, error) {
 	data, err := json.Marshal(filters)
 	if err != nil {
@@ -98,13 +83,17 @@ func canonicalDefinitionFilters(filters any) ([]byte, error) {
 	if err := decoder.Decode(&comparison); err != nil {
 		return nil, err
 	}
+	if err := normalizeDefinitionFilters(comparison); err != nil {
+		return nil, err
+	}
+	return json.Marshal(comparison)
+}
+
+func normalizeDefinitionFilters(comparison []any) error {
 	for _, raw := range comparison {
 		if filter, ok := raw.(map[string]any); ok && filter["include_null"] == false {
 			delete(filter, "include_null")
 		}
 	}
-	if err := value.NormalizePulseFilterArray(comparison); err != nil {
-		return nil, err
-	}
-	return json.Marshal(comparison)
+	return value.NormalizePulseFilterArray(comparison)
 }

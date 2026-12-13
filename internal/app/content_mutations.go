@@ -24,7 +24,7 @@ const literalSlashProjectPathUnavailable = "project name contains a literal slas
 
 func normalizeProjectMutation(ctx context.Context, projects *resourceproject.Adapter, resolved map[string]resourceproject.Project, item tableauproject.Project) resourceproject.Project {
 	result := resourceproject.Project{LUID: item.LUID, Name: item.Name, ParentLUID: item.ParentLUID, Description: item.Description, ContentPermissions: item.ContentPermissions, ControllingPermissionsProjectID: item.ControllingPermissionsProjectID}
-	if item.Name == "" {
+	if item.Name == "" || item.MissingParent() {
 		return result
 	}
 	if strings.Contains(item.Name, "/") {
@@ -101,7 +101,7 @@ func (c *remoteContentCommands) UpdateDatasource(ctx context.Context, input data
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	adapter := datasourceMutationAdapter{Adapter: connection.datasources, changes: connection.datasourceChanges}
+	adapter := datasourceMutationAdapter{Adapter: connection.datasources, projects: connection.projects, changes: connection.datasourceChanges}
 	return datasourceops.Update(ctx, adapter, adapter, input, preview)
 }
 
@@ -115,8 +115,8 @@ func (c *remoteContentCommands) UpdateFlow(ctx context.Context, input flowops.Up
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 	input.TargetResolved = true
-	adapter := &flowUpdateAdapter{flows: connection.flows, changes: connection.flowChanges}
-	return flowops.Update(ctx, adapter, adapter, input, preview)
+	resolver := flowMutationAdapter{Adapter: connection.flows, projects: connection.projects}
+	return flowops.Update(ctx, resolver, flowUpdateAdapter{changes: connection.flowChanges}, input, preview)
 }
 
 func (c *remoteContentCommands) MoveProject(ctx context.Context, input projectops.MoveInput, preview bool) (projectops.MoveOutput, error) {
@@ -145,7 +145,7 @@ func (a workbookMutationAdapter) MoveWorkbook(ctx context.Context, luid, project
 }
 
 func (a workbookMutationAdapter) UpdateWorkbook(ctx context.Context, input workbookops.UpdateRequest) (workbookops.UpdateResult, error) {
-	result, err := a.workbooks.UpdateWorkbook(ctx, tableauworkbook.UpdateRequest{LUID: input.LUID, Name: input.Name, OwnerLUID: input.OwnerLUID, Description: input.Description})
+	result, err := a.workbooks.UpdateWorkbook(ctx, tableauworkbook.UpdateRequest{LUID: input.LUID, Name: input.Name, OwnerLUID: input.OwnerLUID, Description: input.Description, ReturnDescription: true})
 	return workbookops.UpdateResult{Status: result.Status, WorkbookLUID: result.WorkbookLUID, WorkbookName: result.WorkbookName, ProjectLUID: result.ProjectLUID, OwnerLUID: result.OwnerLUID, Description: result.Description, EvidenceSource: result.EvidenceSource, TableauRequestID: result.TableauRequestID}, err
 }
 
@@ -171,27 +171,12 @@ func (a datasourceMutationAdapter) UpdateDatasource(ctx context.Context, input d
 }
 
 type flowUpdateAdapter struct {
-	flows    *resourceflow.Adapter
-	changes  *resourceflow.MutationAdapter
-	resolved *flowops.Record
+	changes *resourceflow.MutationAdapter
 }
 
-func (a *flowUpdateAdapter) ResolveFlow(ctx context.Context, selector identity.Selector) (flowops.Record, error) {
-	item, err := a.flows.ResolveFlow(ctx, selector)
-	if err == nil {
-		a.resolved = &item
-	}
-	return item, err
-}
-
-func (a *flowUpdateAdapter) UpdateFlow(ctx context.Context, input flowops.UpdateRequest) (flowops.UpdateResult, error) {
+func (a flowUpdateAdapter) UpdateFlow(ctx context.Context, input flowops.UpdateRequest) (flowops.UpdateResult, error) {
 	result, err := a.changes.UpdateFlow(ctx, tableauflow.UpdateRequest{LUID: input.LUID, OwnerLUID: input.OwnerLUID})
-	output := flowops.UpdateResult{Status: result.Status, FlowLUID: result.FlowLUID, OwnerLUID: result.OwnerLUID, TableauRequestID: result.TableauRequestID}
-	if a.resolved != nil && a.resolved.LUID == result.FlowLUID {
-		output.FlowName = a.resolved.Name
-		output.ProjectLUID = a.resolved.ProjectLUID
-	}
-	return output, err
+	return flowops.UpdateResult{Status: result.Status, FlowLUID: result.FlowLUID, FlowName: result.FlowName, ProjectLUID: result.ProjectLUID, OwnerLUID: result.OwnerLUID, TableauRequestID: result.TableauRequestID}, err
 }
 
 type projectMoveAdapter struct {

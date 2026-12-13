@@ -24,6 +24,7 @@ func TestClientReportsOnlyDescriptionConfirmedByCompleteUpdateResponse(t *testin
 	}{
 		{name: "matching", description: new("Confirmed"), responseDescription: ` description="Confirmed"`, responseName: "Finance", responseLUID: "wb-1", wantDescription: new("Confirmed"), wantEvidence: "tableau_update_response"},
 		{name: "cleared", description: new(""), responseDescription: ` description=""`, responseName: "Finance", responseLUID: "wb-1", wantDescription: new(""), wantEvidence: "tableau_update_response"},
+		{name: "missing on clear", description: new(""), responseName: "Finance", responseLUID: "wb-1", wantError: true},
 		{name: "missing", description: new("Confirmed"), responseName: "Finance", responseLUID: "wb-1", wantError: true},
 		{name: "mismatched", description: new("Confirmed"), responseDescription: ` description="Other"`, responseName: "Finance", responseLUID: "wb-1", wantError: true},
 		{name: "identity mismatch after matching description", description: new("Confirmed"), responseDescription: ` description="Confirmed"`, responseName: "Finance", responseLUID: "wb-2", wantError: true},
@@ -48,7 +49,7 @@ func TestClientReportsOnlyDescriptionConfirmedByCompleteUpdateResponse(t *testin
 			if requests != 1 {
 				t.Fatalf("requests=%d", requests)
 			}
-			if (err != nil) != test.wantError {
+			if (err != nil) != test.wantError || (test.wantError && result.Status != "unknown") {
 				t.Fatalf("result=%#v err=%v", result, err)
 			}
 			if result.WorkbookLUID != "wb-1" || result.TableauRequestID != "request-update" {

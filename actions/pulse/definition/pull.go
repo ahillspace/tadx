@@ -2,7 +2,9 @@ package definition
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/ahillspace/tadx/internal/errs"
@@ -35,7 +37,7 @@ func Pull(ctx context.Context, reader PullReader, writer PullWriter, input PullI
 	if err := PullValidateDefinition(input, definition); err != nil {
 		return PullOutput{}, err
 	}
-	if !definition.MetricsComplete || len(definition.Metrics) == 0 || len(definition.Metrics) > 10000 {
+	if !completeMetricInventory(definition) {
 		return PullOutput{}, pullError("pulse.definition.pull.incomplete", errs.KindOperation, input, "A complete Pulse metric inventory is required for a portable bundle.", nil)
 	}
 	if input.Preview {
@@ -59,6 +61,37 @@ func Pull(ctx context.Context, reader PullReader, writer PullWriter, input PullI
 		return PullOutput{}, pullError("pulse.definition.pull.normalize", errs.KindOperation, input, "Pulse definition artifact path normalization failed.", err)
 	}
 	return PullOutput{Status: "pulled", Definition: definition, Artifact: artifact, Provenance: PullProvenance{Environment: input.Environment, Site: input.Site, ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID, Workspace: input.WorkspaceName, DatasourceLUID: definition.DatasourceLUID}, MetricCount: len(definition.Metrics), RequestID: definition.RequestID, Help: []string{"The bundle preserves saved definition and metric specifications. Publish creates new objects and requires explicit datasource mapping."}}, nil
+}
+
+func completeMetricInventory(definition PullDefinition) bool {
+	count := len(definition.Metrics)
+	if !definition.MetricsComplete || count == 0 || count > 10000 {
+		return false
+	}
+	var source struct {
+		Total json.RawMessage `json:"total_metrics"`
+	}
+	if json.Unmarshal(definition.Configuration, &source) != nil || !metricTotalMatches(source.Total, count) {
+		return false
+	}
+	defaultSeen := false
+	for _, metric := range definition.Metrics {
+		if metric.IsDefault {
+			if defaultSeen {
+				return false
+			}
+			defaultSeen = true
+		}
+	}
+	return true
+}
+
+func metricTotalMatches(raw json.RawMessage, count int) bool {
+	if raw == nil {
+		return true
+	}
+	var total string
+	return json.Unmarshal(raw, &total) == nil && total == strconv.Itoa(count)
 }
 
 func pullNormalizeArtifactPaths(result *PullArtifactResult) error {
@@ -138,9 +171,10 @@ type PullArtifact struct {
 
 // ArtifactResult identifies one managed definition artifact.
 type PullArtifactResult struct {
-	Path                string `json:"path"`
-	CanonicalPath       string `json:"canonical_path,omitempty"`
-	BaselineFingerprint string `json:"baseline_fingerprint,omitempty"`
+	Path                string   `json:"path"`
+	CanonicalPath       string   `json:"canonical_path,omitempty"`
+	BaselineFingerprint string   `json:"baseline_fingerprint,omitempty"`
+	Warnings            []string `json:"-"`
 }
 
 // Provenance identifies the source environment without embedding credentials.
@@ -184,6 +218,7 @@ type PullCompactResult struct {
 	MetricCount int                   `json:"metric_count"`
 	Provenance  PullProvenance        `json:"provenance"`
 	Details     string                `json:"details"`
+	Warnings    []string              `json:"warnings,omitempty"`
 	Help        []string              `json:"help"`
 }
 
@@ -195,6 +230,7 @@ type PullFullResult struct {
 	MetricCount int                   `json:"metric_count"`
 	Provenance  PullProvenance        `json:"provenance"`
 	RequestID   string                `json:"tableau_request_id,omitempty"`
+	Warnings    []string              `json:"warnings,omitempty"`
 	Help        []string              `json:"help"`
 }
 
@@ -203,7 +239,7 @@ func (o PullOutput) CompactOutput() any {
 	if o.Preview != nil {
 		return *o.Preview
 	}
-	return PullCompactResult{Status: o.Status, Definition: PullCompactDefinition{LUID: o.Definition.LUID, Name: o.Definition.Name}, Artifact: PullCompactArtifact{Path: o.Artifact.Path}, MetricCount: o.MetricCount, Provenance: o.Provenance, Details: "--full", Help: o.Help}
+	return PullCompactResult{Status: o.Status, Definition: PullCompactDefinition{LUID: o.Definition.LUID, Name: o.Definition.Name}, Artifact: PullCompactArtifact{Path: o.Artifact.Path}, MetricCount: o.MetricCount, Provenance: o.Provenance, Details: "--full", Warnings: o.Artifact.Warnings, Help: o.Help}
 }
 
 // FullOutput returns artifact provenance without embedding the full resource document.
@@ -211,7 +247,7 @@ func (o PullOutput) FullOutput() any {
 	if o.Preview != nil {
 		return *o.Preview
 	}
-	return PullFullResult{Status: o.Status, Definition: PullCompactDefinition{LUID: o.Definition.LUID, Name: o.Definition.Name}, Artifact: o.Artifact, MetricCount: o.MetricCount, Provenance: o.Provenance, RequestID: o.RequestID, Help: o.Help}
+	return PullFullResult{Status: o.Status, Definition: PullCompactDefinition{LUID: o.Definition.LUID, Name: o.Definition.Name}, Artifact: o.Artifact, MetricCount: o.MetricCount, Provenance: o.Provenance, RequestID: o.RequestID, Warnings: o.Artifact.Warnings, Help: o.Help}
 }
 
 // ValidateInput checks local selectors without resolving a site or contacting Tableau.

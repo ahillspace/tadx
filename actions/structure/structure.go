@@ -51,7 +51,7 @@ func (a *Structure) Operation() string { return string(a.document) + ".structure
 func (a *Structure) Execute(ctx context.Context, input Input) (Report, error) {
 	operation := a.Operation()
 	if strings.TrimSpace(input.Element) == "" {
-		const message = "name an element, such as table, or a chain such as worksheet > table"
+		const message = "name an element or a chain of names separated by > or /"
 		return Report{}, &errs.Error{ID: operation + ".usage", Kind: errs.KindUsage, Operation: operation, Summary: message, Retryable: new(false), CorrectiveAction: "Pass the element to look up, then retry.", Validation: []errs.ValidationDetail{{Field: "element", Code: "required", Message: message}}}
 	}
 	if a.describer == nil {
@@ -91,8 +91,9 @@ func (r Report) CompactOutput() any {
 func (r Report) FullOutput() any { return r }
 
 // Element is what the schema allows for one element declaration.
-// Children uses the order notation of the schema validator's messages; OpenContent and
-// OpenAttributes mean the schema leaves that part unchecked.
+// Children uses the order notation of the schema validator's messages.
+// OpenContent means the schema leaves content unchecked.
+// OpenAttributes allows undeclared attributes, which may be limited to unqualified names.
 type Element struct {
 	Name           string      `json:"name"`
 	Paths          []string    `json:"paths"`

@@ -230,7 +230,10 @@ func newUserCreate(deps Dependencies) *cobra.Command {
 		if err := noArgs("admin.user.create")(cmd, args); err != nil {
 			return err
 		}
-		return requireMutation(cmd, "admin.user.create", in.Environment)
+		if err := requireMutation(cmd, "admin.user.create", in.Environment); err != nil {
+			return err
+		}
+		return userops.ValidateCreateInput(in)
 	}, func(cmd *cobra.Command) error {
 		out, err := deps.UserCreator.CreateAdminUser(cmd.Context(), in, preview)
 		if err != nil {
@@ -273,7 +276,12 @@ func newUserUpdate(deps Dependencies) *cobra.Command {
 		setString(cmd, "idp-configuration-id", idp, &in.IdPConfigurationID)
 		setString(cmd, "language", language, &in.Language)
 		setString(cmd, "locale", locale, &in.Locale)
-		if err := batchinput.User(cmd.Context(), deps.BatchTargets, in.Environment, &in.UserLUID, &in.Username); err != nil {
+		if err := userops.ValidateUpdateInput(in); err != nil {
+			return err
+		}
+		// Keep the exact username for comparison with the resolved user's details.
+		username := in.Username
+		if err := batchinput.User(cmd.Context(), deps.BatchTargets, in.Environment, &in.UserLUID, &username); err != nil {
 			return err
 		}
 		batchinput.Record(cmd.Context(), batchinput.Target{Environment: in.Environment, ResourceKind: "user", ResourceID: in.UserLUID})
@@ -313,7 +321,12 @@ func newUserDelete(deps Dependencies) *cobra.Command {
 		if (in.UserLUID == "") == (in.Username == "") {
 			return clierr.Usage("admin.user.delete", errors.New("use exactly one of --id or --username"))
 		}
-		if err := batchinput.User(cmd.Context(), deps.BatchTargets, in.Environment, &in.UserLUID, &in.Username); err != nil {
+		if err := userops.ValidateDeleteInput(in); err != nil {
+			return err
+		}
+		// Retain the exact username to check the pinned user's details.
+		username := in.Username
+		if err := batchinput.User(cmd.Context(), deps.BatchTargets, in.Environment, &in.UserLUID, &username); err != nil {
 			return err
 		}
 		batchinput.Record(cmd.Context(), batchinput.Target{Environment: in.Environment, ResourceKind: "user", ResourceID: in.UserLUID})
@@ -393,7 +406,7 @@ func newGroupCreate(deps Dependencies) *cobra.Command {
 		if cmd.Flags().Changed("external-user-enabled") {
 			in.ExternalUserEnabled = &external
 		}
-		return nil
+		return groupops.ValidateCreateInput(in)
 	}, func(cmd *cobra.Command) error {
 		out, err := deps.GroupCreator.CreateAdminGroup(cmd.Context(), in, preview)
 		if err != nil {
@@ -436,7 +449,7 @@ func newGroupUpdate(deps Dependencies) *cobra.Command {
 		if setMembers {
 			in.DesiredMemberLUIDs = append([]string(nil), members...)
 		}
-		return nil
+		return groupops.ValidateUpdateInput(&in)
 	}, func(cmd *cobra.Command) error {
 		out, err := deps.GroupUpdater.UpdateAdminGroup(cmd.Context(), in, preview)
 		if err != nil {
@@ -470,7 +483,7 @@ func newGroupDelete(deps Dependencies) *cobra.Command {
 		if in.GroupLUID == "" {
 			return clierr.Usage("admin.group.delete", errors.New("--id is required"))
 		}
-		return nil
+		return groupops.ValidateDeleteInput(in)
 	}, func(cmd *cobra.Command) error {
 		out, err := deps.GroupDeleter.DeleteAdminGroup(cmd.Context(), in, preview)
 		if err != nil {

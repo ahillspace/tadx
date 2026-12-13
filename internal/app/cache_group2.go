@@ -30,20 +30,16 @@ type cacheExecutorFactory func(context.Context, string, string) (tableaucache.Ex
 type cacheRunnerFactory func(tableaucache.Executor) (cacheRunner, error)
 
 type cacheHydrator struct {
-	checkCapability func(string) error
-	store           *corecache.Store
-	now             func() time.Time
-	executorFor     cacheExecutorFactory
-	newRunner       cacheRunnerFactory
+	store       *corecache.Store
+	now         func() time.Time
+	executorFor cacheExecutorFactory
+	newRunner   cacheRunnerFactory
 }
 
 func (h cacheHydrator) Hydrate(ctx context.Context, input cacheops.RefreshHydrationRequest) (cacheops.RefreshHydrationResult, error) {
 	requested := cacheScopes(input.RequestedScopes)
 	plan, err := tableaucache.PlanScopes(requested)
 	if err != nil {
-		return cacheops.RefreshHydrationResult{}, err
-	}
-	if err := checkCacheScopeCapabilities(h.checkCapability, plan.Collected); err != nil {
 		return cacheops.RefreshHydrationResult{}, err
 	}
 	if !slices.Equal(scopeStrings(plan.Requested), input.RequestedScopes) || !slices.Equal(scopeStrings(plan.Implicit), input.ImplicitScopes) {
@@ -242,12 +238,6 @@ func (r *runtimeDependencies) RefreshCache(ctx context.Context, input cacheops.R
 		newRunner: func(executor tableaucache.Executor) (cacheRunner, error) {
 			return tableaucache.NewEngine(executor, tableaucache.Config{MaxConcurrency: environment.CacheMaxConcurrency})
 		},
-	}
-	if len(input.Scopes) == 0 {
-		// Default action scopes include permissions; the service preflight's
-		// collector defaults do not. Preserve this check after target resolution
-		// and record the permission prerequisite before any collection request.
-		hydrator.checkCapability = r.checkManagedCapability
 	}
 	return cacheops.Refresh(ctx, hydrator, input)
 }

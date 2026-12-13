@@ -23,7 +23,7 @@ func (c *createPartialCreator) CreateDefinition(context.Context, pulsedefinition
 
 func TestCreateConfirmedCreateRemainsTypedWhileUnknownWriteDoesNotBecomeSuccess(t *testing.T) {
 	for _, id := range []string{"confirmed", ""} {
-		creator := &createPartialCreator{result: pulsedefinition.CreateResult{DefinitionLUID: id, TableauRequestID: "write-request"}, err: errors.New("readback unavailable")}
+		creator := &createPartialCreator{result: pulsedefinition.CreateResult{DefinitionLUID: id, TableauRequestID: "write-request", PollRequestID: "poll-request"}, err: errors.New("readback unavailable")}
 		input := pulsedefinition.CreateInput{Environment: "selected", Intent: pulsedefinition.CreateIntent{Name: "Revenue", DatasourceLUID: "source", MeasureField: "Sales", TimeDimension: "Date", AllowedDimensions: []string{"Region"}}}
 		output, err := create(context.Background(), &createValidator{}, &createFinder{}, creator, input, false)
 		var structured *errs.Error
@@ -36,7 +36,7 @@ func TestCreateConfirmedCreateRemainsTypedWhileUnknownWriteDoesNotBecomeSuccess(
 			}
 			continue
 		}
-		if output.Result == nil || output.Result.Status != "created" || output.Result.DefaultMetricStatus != "unresolved" || output.Result.DefinitionLUID != id || structured.ID != "pulse.definition.create.verification_failed" {
+		if output.Result == nil || structured.TableauRequestID != "poll-request" || output.Result.TableauRequestID != "write-request" || output.Result.Status != "created" || output.Result.DefaultMetricStatus != "unresolved" || output.Result.DefinitionLUID != id || structured.ID != "pulse.definition.create.verification_failed" {
 			t.Fatalf("output=%#v err=%v", output, err)
 		}
 	}

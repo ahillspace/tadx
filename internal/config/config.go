@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -327,109 +326,55 @@ func readBoundedConfigurationFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-func migrateLegacyWorkspaceDefaults(configuration Config) (Config, bool, error) {
-	type workspaceReference struct {
-		label string
-		value string
-		set   func(string)
+// migrateLegacyWorkspaceDefault resolves one absolute path, adding a registration
+// only after ruling out ambiguous roots and conflicting identities.
+func migrateLegacyWorkspaceDefault(workspaces map[string]WorkspaceRegistration, value string) (string, bool) {
+	root, err := canonicalWorkspaceRoot(value)
+	if err != nil {
+		return "", false
 	}
-	references := make([]workspaceReference, 0, len(configuration.Environments)+1)
-	if looksLikePath(configuration.DefaultWorkspace) {
-		references = append(references, workspaceReference{
-			label: "default workspace",
-			value: configuration.DefaultWorkspace,
-			set:   func(name string) { configuration.DefaultWorkspace = name },
-		})
-	}
-	aliases := make([]string, 0, len(configuration.Environments))
-	for alias := range configuration.Environments {
-		aliases = append(aliases, alias)
-	}
-	sort.Strings(aliases)
-	for _, alias := range aliases {
-		environment := configuration.Environments[alias]
-		if !looksLikePath(environment.DefaultWorkspace) {
-			continue
-		}
-		currentAlias := alias
-		references = append(references, workspaceReference{
-			label: fmt.Sprintf("environment %q default workspace", alias),
-			value: environment.DefaultWorkspace,
-			set: func(name string) {
-				updated := configuration.Environments[currentAlias]
-				updated.DefaultWorkspace = name
-				configuration.Environments[currentAlias] = updated
-			},
-		})
-	}
-	if len(references) == 0 {
-		return configuration, false, nil
-	}
-
-	if configuration.Workspaces == nil {
-		configuration.Workspaces = make(map[string]WorkspaceRegistration)
-	}
-	type registeredRoot struct {
-		name string
-		root string
-	}
-	registered := make(map[string]registeredRoot, len(configuration.Workspaces))
-	ids := make(map[string]string, len(configuration.Workspaces))
-	for name, registration := range configuration.Workspaces {
-		root, err := canonicalWorkspaceRoot(registration.Path)
+	key := workspaceRootKey(root)
+	id := legacyWorkspaceID(root)
+	var match string
+	found, idConflict := false, false
+	for name, registration := range workspaces {
+		registered, err := canonicalWorkspaceRoot(registration.Path)
 		if err != nil {
 			continue
 		}
-		registered[workspaceRootKey(root)] = registeredRoot{name: name, root: root}
-		ids[registration.ID] = name
-	}
-
-	for _, reference := range references {
-		if !filepath.IsAbs(reference.value) {
-			return Config{}, false, fmt.Errorf(
-				"migrate legacy %s: path %q is not absolute; register it with workspace create, then set the default workspace to its logical name",
-				reference.label,
-				reference.value,
-			)
+		if registration.ID == id {
+			idConflict = true
 		}
-		root, err := canonicalWorkspaceRoot(reference.value)
-		if err != nil {
-			return Config{}, false, fmt.Errorf("migrate legacy %s: resolve path: %w", reference.label, err)
+		if workspaceRootKey(registered) != key {
+			continue
 		}
-		key := workspaceRootKey(root)
-		if existing, ok := registered[key]; ok {
-			if existing.root != root {
-				registeredInfo, registeredErr := os.Stat(existing.root)
-				rootInfo, rootErr := os.Stat(root)
-				if registeredErr != nil || rootErr != nil || !registeredInfo.IsDir() || !rootInfo.IsDir() || !os.SameFile(registeredInfo, rootInfo) {
-					return Config{}, false, fmt.Errorf(
-						"migrate legacy %s: path %q does not identify registered workspace %q; verify the intended directory and set the default workspace to an explicitly registered logical name",
-						reference.label, root, existing.name,
-					)
-				}
+		if found {
+			return "", false
+		}
+		if registered != root {
+			registeredInfo, registeredErr := os.Stat(registered)
+			rootInfo, rootErr := os.Stat(root)
+			if registeredErr != nil || rootErr != nil || !registeredInfo.IsDir() || !rootInfo.IsDir() || !os.SameFile(registeredInfo, rootInfo) {
+				return "", false
 			}
-			reference.set(existing.name)
-			continue
 		}
-
-		name, err := availableLegacyWorkspaceName(configuration.Workspaces, root)
-		if err != nil {
-			return Config{}, false, fmt.Errorf("migrate legacy %s: %w", reference.label, err)
-		}
-		id := legacyWorkspaceID(root)
-		if previous, exists := ids[id]; exists {
-			return Config{}, false, fmt.Errorf(
-				"migrate legacy %s: generated workspace identity conflicts with registered workspace %q; register the path with workspace create",
-				reference.label,
-				previous,
-			)
-		}
-		configuration.Workspaces[name] = WorkspaceRegistration{ID: id, Path: root}
-		registered[key] = registeredRoot{name: name, root: root}
-		ids[id] = name
-		reference.set(name)
+		match, found = name, true
 	}
-	return configuration, true, nil
+	if found {
+		if ValidateWorkspaceName(match) != nil {
+			return "", false
+		}
+		return match, true
+	}
+	if idConflict {
+		return "", false
+	}
+	name, err := availableLegacyWorkspaceName(workspaces, root)
+	if err != nil {
+		return "", false
+	}
+	workspaces[name] = WorkspaceRegistration{ID: id, Path: root}
+	return name, true
 }
 
 func availableLegacyWorkspaceName(workspaces map[string]WorkspaceRegistration, root string) (string, error) {
@@ -593,9 +538,15 @@ func (*LockTimeoutError) CorrectiveAction() string {
 // file is returned as an error. A mutator that returns ErrNoChange leaves the
 // file untouched and Update returns the loaded configuration unchanged.
 func Update(path string, createIfMissing bool, mutate func(Config) (Config, error)) (Config, error) {
-	return UpdateWithRollback(path, createIfMissing, func(current Config) (Config, func() error, error) {
+	return UpdateContext(context.Background(), path, createIfMissing, mutate)
+}
+
+// UpdateContext honors cancellation while waiting for the lock and before
+// starting the mutation. Once started, the transaction runs to completion.
+func UpdateContext(ctx context.Context, path string, createIfMissing bool, mutate func(Config) (Config, error)) (Config, error) {
+	return updateTransaction(ctx, path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
 		next, err := mutate(current)
-		return next, nil, err
+		return next, nil, nil, err
 	})
 }
 
@@ -608,7 +559,7 @@ func Update(path string, createIfMissing bool, mutate func(Config) (Config, erro
 // returns an *InstalledError. A successful save commits the staging and does not
 // invoke rollback.
 func UpdateWithRollback(path string, createIfMissing bool, mutate func(Config) (Config, func() error, error)) (result Config, resultErr error) {
-	return updateTransaction(path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
+	return updateTransaction(context.Background(), path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
 		next, rollback, err := mutate(current)
 		return next, rollback, nil, err
 	})
@@ -621,13 +572,13 @@ func UpdateWithRollback(path string, createIfMissing bool, mutate func(Config) (
 // its directory reinstalls the prior configuration and skips the callback; if
 // that also fails, the callback runs and the update returns an *InstalledError.
 func UpdateWithPostSave(path string, createIfMissing bool, mutate func(Config) (Config, func() error, error)) (result Config, resultErr error) {
-	return updateTransaction(path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
+	return updateTransaction(context.Background(), path, createIfMissing, func(current Config) (Config, func() error, func() error, error) {
 		next, postSave, err := mutate(current)
 		return next, nil, postSave, err
 	})
 }
 
-func updateTransaction(path string, createIfMissing bool, mutate func(Config) (Config, func() error, func() error, error)) (result Config, resultErr error) {
+func updateTransaction(ctx context.Context, path string, createIfMissing bool, mutate func(Config) (Config, func() error, func() error, error)) (result Config, resultErr error) {
 	if strings.TrimSpace(path) == "" {
 		return Config{}, errors.New("configuration path is required")
 	}
@@ -635,10 +586,10 @@ func updateTransaction(path string, createIfMissing bool, mutate func(Config) (C
 		return Config{}, fmt.Errorf("create configuration directory: %w", err)
 	}
 	wait := lockWait
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	handle, err := lock.AcquireContext(ctx, path+configLockSuffix)
+	lockCtx, cancel := context.WithTimeout(ctx, wait)
+	handle, err := lock.AcquireContext(lockCtx, path+configLockSuffix)
 	cancel()
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		return Config{}, &LockTimeoutError{Wait: wait}
 	}
 	if err != nil {
@@ -666,7 +617,11 @@ func updateTransaction(path string, createIfMissing bool, mutate func(Config) (C
 		if !existed {
 			return os.Remove(path)
 		}
-		return Save(path, current)
+		// Re-encoding the loaded model would commit migrations and expand YAML aliases.
+		return saveBytes(path, original)
+	}
+	if err := ctx.Err(); err != nil {
+		return Config{}, err
 	}
 	next, rollback, postSave, err := mutate(cloneConfig(current))
 	if err != nil {
@@ -771,24 +726,25 @@ func normalizeAlias(alias string) string {
 	return b.String()
 }
 
-func validateServerURL(value string) error {
+// ParseServerURL validates a Tableau server URL without exposing rejected input.
+func ParseServerURL(value string) (*url.URL, error) {
 	parsed, err := url.Parse(value)
 	if err != nil {
-		return errors.New("must be a valid absolute URL")
+		return nil, errors.New("must be a valid absolute URL")
 	}
 	if !strings.EqualFold(parsed.Scheme, "https") {
-		return errors.New("scheme must be https")
+		return nil, errors.New("scheme must be https")
 	}
-	if parsed.Host == "" {
-		return errors.New("host must not be empty")
+	if parsed.Hostname() == "" {
+		return nil, errors.New("host must not be empty")
 	}
 	if parsed.User != nil {
-		return errors.New("must not contain credentials")
+		return nil, errors.New("must not contain credentials")
 	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return errors.New("must not contain a query or fragment")
+		return nil, errors.New("must not contain a query or fragment")
 	}
-	return nil
+	return parsed, nil
 }
 
 // UserConfigPath returns the standard user-global TADX configuration path.

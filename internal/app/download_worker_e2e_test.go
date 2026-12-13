@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ahillspace/tadx/internal/operationrun"
+	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
 
 func TestNoWaitPullWorkerPersistsDetachedNativeArtifacts(t *testing.T) {
@@ -425,4 +426,61 @@ func (f *downloadWorkerFixture) release() {
 func (f *downloadWorkerFixture) close() {
 	f.release()
 	f.server.Close()
+}
+
+func TestPullBatchWorkerChecksAcceptedWorkspace(t *testing.T) {
+	for _, test := range []struct {
+		kind, ext string
+		explicit  bool
+	}{
+		{"workbook", ".twb", false},
+		{"datasource", ".tds", false},
+		{"flow", ".tfl", false},
+		{"workbook", ".twb", true},
+	} {
+		kind := test.kind
+		t.Run(fmt.Sprintf("%s/explicit=%t", kind, test.explicit), func(t *testing.T) {
+			fixture := newDownloadWorkerFixture(t, kind, "", "", "<"+kind+"/>", test.ext)
+			defer fixture.close()
+			runtime, _ := datasourceLifecycleRuntime(t, fixture.server)
+			manager := workspacecore.NewManager(runtime.configPath, nil)
+			if _, err := manager.SetDefault(t.Context(), "analytics"); err != nil {
+				t.Fatal(err)
+			}
+			batch := filepath.Join(t.TempDir(), "batch.json")
+			data := `{"items":[{"id":"item-1"}]}`
+			if test.explicit {
+				data = `{"items":[{"id":"item-1","workspace":"analytics"}]}`
+			}
+			if err := os.WriteFile(batch, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			options, done := downloadWorkerOptions(runtime, fixture.server, t.TempDir(), t.TempDir())
+			launch := options.WorkerLauncher
+			options.WorkerLauncher = func(ctx context.Context, directory, id string) error {
+				if _, err := manager.Create(ctx, "other", filepath.Join(t.TempDir(), "other")); err != nil {
+					return err
+				}
+				if _, err := manager.SetDefault(ctx, "other"); err != nil {
+					return err
+				}
+				return launch(ctx, directory, id)
+			}
+			var output strings.Builder
+			if exit := Run(t.Context(), []string{"content", kind, "pull", "--environment", "production", "--batch-file", batch, "--no-wait", "--json"}, &output, options); exit != 0 {
+				t.Fatalf("exit=%d output=%s", exit, output.String())
+			}
+			code := waitDownloadWorker(t, done)
+			record, err := (operationrun.Store{Directory: options.OperationDirectory}).Read(decodeDownloadReceipt(t, output.String()).OperationID)
+			if test.explicit {
+				if err != nil || code != 0 || fixture.contents.Load() != 1 || !strings.Contains(string(record.FullResult), `"workspace":"analytics"`) {
+					t.Fatalf("err=%v exit=%d result=%s", err, code, record.FullResult)
+				}
+				return
+			}
+			if err != nil || code == 0 || fixture.contents.Load() != 0 || !strings.Contains(string(record.FullResult), "workspace changed") {
+				t.Fatalf("err=%v exit=%d downloads=%d result=%s", err, code, fixture.contents.Load(), record.FullResult)
+			}
+		})
+	}
 }

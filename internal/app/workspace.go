@@ -29,7 +29,7 @@ func newWorkspaceCommands(runtime *runtimeDependencies) *workspacecli.Dependenci
 		Setter: shared, Registry: shared, WorkspaceStore: shared,
 	}
 	ids := []string{"workspace.create", "workspace.register", "workspace.clone", "workspace.list", "workspace.status", "workspace.set-default", "workspace.unregister", "workspace.delete", "workspace.move", "workspace.artifact.delete", "workspace.clean"}
-	return &workspacecli.Dependencies{Creator: service, Registrar: service, Cloner: service, Lister: service, Statuser: service, DefaultSetter: service, Unregistrar: service, WorkspaceDeleter: service, Mover: service, Deleter: service, Cleaner: service, Uses: registryUses(ids...), Shorts: registryShorts(ids...)}
+	return &workspacecli.Dependencies{Creator: service, Registrar: service, Cloner: service, Lister: service, Statuser: service, DefaultSetter: service, Unregistrar: service, BatchUnregister: shared.prepareUnregister, WorkspaceDeleter: service, Mover: service, Deleter: service, Cleaner: service, Uses: registryUses(ids...), Shorts: registryShorts(ids...)}
 }
 
 type workspaceRuntime struct{ runtime *runtimeDependencies }
@@ -81,7 +81,7 @@ func (a *workspaceRuntime) Clone(ctx context.Context, input workspaceaction.Clon
 	if input.Preview {
 		operation = a.manager().PreviewClone
 	}
-	item, err := operation(ctx, workspacecore.CloneRequest{Source: input.Source, Name: input.Name, Root: root, Reconcile: artifact.PrepareWorkspaceSnapshot})
+	item, err := operation(ctx, workspacecore.CloneRequest{Source: input.Source, Name: input.Name, Root: root, Reconcile: artifact.PrepareWorkspaceSnapshot, PreviewSnapshot: artifact.PreviewWorkspaceSnapshot})
 	return workspaceRegistration(item), err
 }
 
@@ -171,17 +171,38 @@ func (a *workspaceRuntime) SetDefault(ctx context.Context, input workspaceaction
 	return workspaceIdentity(item), err
 }
 
-func (a *workspaceRuntime) Unregister(ctx context.Context, input workspaceaction.UnregisterInput) (workspaceaction.Workspace, error) {
-	operation := a.manager().Unregister
-	if input.Preview {
-		operation = a.manager().PreviewUnregister
+func (a *workspaceRuntime) prepareUnregister(ctx context.Context, name string, preview bool) workspaceaction.UnregisterTarget {
+	cfg, err := a.runtime.configuration()
+	if err != nil {
+		return workspaceaction.UnregisterTarget{Err: err}
 	}
-	item, err := operation(ctx, input.Name)
+	item, entry, err := workspacecore.PrepareUnregister(ctx, cfg, name, preview)
+	return workspaceaction.UnregisterTarget{Workspace: workspaceIdentity(item), Expected: entry, Err: err}
+}
+
+func (a *workspaceRuntime) Unregister(ctx context.Context, input workspaceaction.UnregisterInput) (workspaceaction.Workspace, error) {
+	target := input.Prepared
+	if target == nil && input.Preview {
+		target = new(a.prepareUnregister(ctx, input.Name, input.Preview))
+	}
+	var expected *config.WorkspaceRegistration
+	if target != nil {
+		if target.Err != nil || input.Preview {
+			return target.Workspace, target.Err
+		}
+		input.Name = target.Name
+		expected = &target.Expected
+	}
+	item, err := a.manager().Unregister(ctx, input.Name, expected)
 	return workspaceIdentity(item), err
 }
 
-func (a *workspaceRuntime) ResolveWorkspace(ctx context.Context, name string) (workspaceaction.DeletionTarget, error) {
-	item, err := a.manager().Resolve(ctx, name, "")
+func (a *workspaceRuntime) ResolveWorkspace(ctx context.Context, name string, preview bool) (workspaceaction.DeletionTarget, error) {
+	cfg, err := a.runtime.configuration()
+	if err != nil {
+		return workspaceaction.DeletionTarget{}, err
+	}
+	item, err := a.manager().ResolveForDeletion(ctx, cfg, name, preview)
 	if err != nil {
 		return workspaceaction.DeletionTarget{}, err
 	}
@@ -258,13 +279,25 @@ func workspaceHasUnmanagedEntries(ctx context.Context, root string, managedPaths
 			return nil
 		}
 		switch parts[0] {
-		case config.WorkspaceConfigName, ".tadx.lock":
+		case config.WorkspaceConfigName:
 			if len(parts) != 1 || !entry.Type().IsRegular() {
 				dirty = true
 			}
 		case ".tadx":
-			if len(parts) == 1 {
-				return nil
+			if len(parts) == 1 && !entry.IsDir() {
+				dirty = true
+			}
+			if len(parts) == 2 {
+				managed, err := workspacecore.IsManagedControlEntry(entry)
+				if err != nil {
+					return err
+				}
+				if !managed {
+					dirty = true
+					if entry.IsDir() {
+						return filepath.SkipDir
+					}
+				}
 			}
 		case "artifacts":
 			if len(parts) == 1 && entry.IsDir() {
@@ -290,7 +323,7 @@ func workspaceHasUnmanagedEntries(ctx context.Context, root string, managedPaths
 			}
 		default:
 			if len(parts) == 1 {
-				control, err := workspacecore.IsLifecycleControlFile(entry)
+				control, err := workspacecore.IsManagedRootLock(entry)
 				if err != nil {
 					return err
 				}
@@ -317,7 +350,7 @@ func (a *workspaceRuntime) Clean(ctx context.Context, request workspaceaction.Cl
 	if request.Preview {
 		operation = workspacecore.PreviewClean
 	}
-	result, err := operation(ctx, resolved.Root, request.Class)
+	result, err := operation(ctx, resolved, request.Class)
 	return workspaceaction.CleanResult{EntriesRemoved: result.EntriesRemoved, BytesRemoved: result.BytesRemoved, Removed: result.Removed}, err
 }
 
@@ -330,7 +363,7 @@ func (a *workspaceRuntime) ResolveArtifact(ctx context.Context, input workspacea
 	if input.ExpectedArtifact != nil {
 		selector.Expected = new(artifactItem(*input.ExpectedArtifact))
 	}
-	item, err := artifact.Resolve(ctx, workspace.Root, selector)
+	item, err := artifact.ResolveRemovalSource(ctx, workspace.Root, selector)
 	if err != nil {
 		return workspaceaction.ArtifactTarget{}, mapArtifactResolutionError("workspace.artifact.delete", workspace.Name, input.LUID, err)
 	}
@@ -410,7 +443,7 @@ func moveArtifact(item artifact.Item) workspaceaction.MoveArtifact {
 	return workspaceaction.MoveArtifact{Kind: item.Kind, LUID: item.LUID, Name: item.Name, Path: item.Path, State: item.State, ServerOrigin: item.ServerOrigin, SiteLUID: item.SiteLUID, BaselineFingerprint: item.BaselineFingerprint, CurrentFingerprint: item.CurrentFingerprint, Warnings: append([]string(nil), item.Warnings...)}
 }
 func deleteArtifact(item artifact.Item) workspaceaction.ArtifactTarget {
-	return workspaceaction.ArtifactTarget{Kind: item.Kind, LUID: item.LUID, Name: item.Name, Path: item.Path, State: item.State, CanonicalPath: item.CanonicalPath, ServerOrigin: item.ServerOrigin, SiteLUID: item.SiteLUID, BaselineFingerprint: item.BaselineFingerprint, CurrentFingerprint: item.CurrentFingerprint, TreeFingerprint: item.TreeFingerprint, Warnings: append([]string(nil), item.Warnings...)}
+	return workspaceaction.ArtifactTarget{Kind: item.Kind, LUID: item.LUID, Name: item.Name, Path: item.Path, State: item.State, CanonicalPath: item.CanonicalPath, ServerOrigin: item.ServerOrigin, SiteLUID: item.SiteLUID, BaselineFingerprint: item.BaselineFingerprint, CurrentFingerprint: item.CurrentFingerprint, TreeFingerprint: item.TreeFingerprint, HasUnmanagedEntries: item.HasUnmanagedEntries, Warnings: append([]string(nil), item.Warnings...)}
 }
 
 func workspaceIdentity(item workspacecore.Record) workspaceaction.Workspace {
@@ -418,5 +451,5 @@ func workspaceIdentity(item workspacecore.Record) workspaceaction.Workspace {
 }
 
 func workspaceRegistration(item workspacecore.Record) workspaceaction.Registration {
-	return workspaceaction.Registration{Workspace: workspaceIdentity(item), ManifestVersion: 1, Registered: item.Available && item.ManifestValid}
+	return workspaceaction.Registration{Workspace: workspaceIdentity(item), ManifestVersion: 1, Registered: item.Available && item.ManifestValid, Default: item.Default}
 }

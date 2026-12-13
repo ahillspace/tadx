@@ -16,8 +16,8 @@ import (
 
 func TestPulseCampaignPulledObservationsRoundTripThroughCLI(t *testing.T) {
 	testPulseBundleRoundTrip(t, "site-1", pulseBundleReadbackChange{
-		sourceOld: `"certification":{"is_certified":false}`,
-		sourceNew: `"certification":{"is_certified":false},"metrics":[],"tags":[],"total_metrics":"2"`,
+		sourceOld: `"metadata":`,
+		sourceNew: `"metrics":[],"tags":[],"total_metrics":"2","metadata":`,
 	})
 }
 

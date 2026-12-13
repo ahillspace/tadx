@@ -37,6 +37,7 @@ func tableauFixtureServer(t *testing.T, handler http.Handler) *httptest.Server {
 }
 
 func TestPhaseOneWorkbookPullAndPublishThroughCLIDefaultSite(t *testing.T) {
+	var truncated atomic.Bool
 	var publishCalls atomic.Int32
 	var validationCalls atomic.Int32
 	server := tableauFixtureServer(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -53,6 +54,10 @@ func TestPhaseOneWorkbookPullAndPublishThroughCLIDefaultSite(t *testing.T) {
 		case request.Method == http.MethodGet && request.URL.Path == "/api/3.29/sites/site-1/workbooks/wb-1/content":
 			writer.Header().Set("Content-Disposition", `name="tableau_workbook"; filename="Finance.twb"`)
 			writer.Header().Set("Content-Type", "application/xml")
+			if truncated.Load() {
+				_, _ = io.WriteString(writer, `<workbook>`)
+				return
+			}
 			_, _ = io.WriteString(writer, `<workbook/>`)
 		case request.Method == http.MethodPost && request.URL.Path == "/api/metadata/graphql":
 			writer.Header().Set("Content-Type", "application/json")
@@ -83,7 +88,8 @@ func TestPhaseOneWorkbookPullAndPublishThroughCLIDefaultSite(t *testing.T) {
 	options := withSiteMutationConsent(t, app.Options{ConfigPath: configPath, HTTPClient: server.Client(), JobDirectory: t.TempDir(), Now: func() time.Time { return time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC) }, CorrelationID: func() string { return "e2e-correlation" }}, true)
 
 	var pullOutput strings.Builder
-	if exit := app.Run(context.Background(), []string{"content", "workbook", "pull", "--environment", "production", "--workspace", "development", "--id", "wb-1"}, &pullOutput, options); exit != 0 {
+	pullArgs := []string{"content", "workbook", "pull", "--environment", "production", "--workspace", "development", "--id", "wb-1"}
+	if exit := app.Run(context.Background(), pullArgs, &pullOutput, options); exit != 0 {
 		t.Fatalf("pull exit = %d, output = %s", exit, pullOutput.String())
 	}
 	artifactEntries, err := os.ReadDir(filepath.Join(workspace, "artifacts", "workbook"))
@@ -105,6 +111,15 @@ func TestPhaseOneWorkbookPullAndPublishThroughCLIDefaultSite(t *testing.T) {
 	}
 	if metadata.SourceServerOrigin != server.URL || metadata.SourceSiteLUID != "site-1" || metadata.SourceProjectName != "Department/Ops" || metadata.SourceProjectID != "project-1" || metadata.Portability != artifact.PortabilityPortable {
 		t.Fatalf("artifact source provenance = %#v", metadata)
+	}
+
+	truncated.Store(true)
+	var refreshOutput strings.Builder
+	if exit := app.Run(context.Background(), pullArgs, &refreshOutput, options); exit == 0 || !strings.Contains(refreshOutput.String(), "workbook.pull.download") {
+		t.Errorf("truncated refresh exit = %d, output = %s", exit, refreshOutput.String())
+	}
+	if payload, err := os.ReadFile(filepath.Join(artifactPath, "Finance.twb")); err != nil || string(payload) != `<workbook/>` {
+		t.Fatalf("refresh changed canonical workbook: payload = %q, error = %v", payload, err)
 	}
 
 	var previewOutput strings.Builder

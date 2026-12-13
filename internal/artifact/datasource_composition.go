@@ -21,8 +21,7 @@ type datasourceDefinition struct {
 	ContentURL           string
 }
 
-// datasourceDefinitionCollector keeps only the metadata needed by push and pull
-// while their definition readers enforce their own validation contracts.
+// datasourceDefinitionCollector keeps only the metadata needed by push and pull.
 type datasourceDefinitionCollector struct {
 	parents    map[string]struct{}
 	contentURL string
@@ -84,33 +83,11 @@ func readDatasourceDefinitionContext(ctx context.Context, filename string, sourc
 		defer stream.Close()
 		definition = stream
 	}
-	return readDatasourceDefinitionStream(&contextReader{ctx: ctx, reader: definition})
-}
-
-func readDatasourceDefinitionStream(definition io.Reader) datasourceDefinition {
-	decoder := xml.NewDecoder(definition)
-	var metadata datasourceDefinitionCollector
-	depth := 0
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return datasourceDefinition{CompositionStatus: CompositionStatusUnknown}
-		}
-		if _, ok := token.(xml.EndElement); ok {
-			depth--
-			continue
-		}
-		start, ok := token.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		depth++
-		metadata.observe(start, depth)
+	parsed, err := validateNativeDatasource(ctx, definition)
+	if err != nil {
+		return unknown
 	}
-	return metadata.definition()
+	return parsed
 }
 
 // readDatasourceFile reads the datasource definition at path, using filename
@@ -133,11 +110,4 @@ func readDatasourceFile(ctx context.Context, filename, path string) (datasourceD
 		return datasourceDefinition{}, err
 	}
 	return parsed, nil
-}
-
-// readDatasourceContentURL reports the repository location recorded in one
-// datasource file, or empty when the file records none.
-func readDatasourceContentURL(ctx context.Context, path string) (string, error) {
-	parsed, err := readDatasourceFile(ctx, path, path)
-	return parsed.ContentURL, err
 }

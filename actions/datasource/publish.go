@@ -69,7 +69,8 @@ func (a *Publisher) Execute(ctx context.Context, input PublishInput, preview boo
 	}
 	prepared, err := a.publisher.Prepare(ctx, plan.request)
 	if err != nil {
-		return out, publishOperationError("datasource.publish.prepare", "Datasource publish preparation failed.", input, err)
+		failure := publishOperationError("datasource.publish.prepare", "Datasource publish preparation failed.", input, err)
+		return out, errs.MutationFailure(*failure, "not_attempted")
 	}
 	if prepared == nil {
 		return out, &errs.Error{ID: "datasource.publish.prepare", Kind: errs.KindRuntime, Operation: "datasource.publish", Summary: "Datasource publish preparation returned no commit operation.", Retryable: new(false), Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted}
@@ -268,7 +269,7 @@ func publishUsage(field, summary string) error {
 func publishRuntimeError(id, summary string, cause error) error {
 	return &errs.Error{ID: id, Kind: errs.KindRuntime, Operation: "datasource.publish", Summary: summary, Cause: cause, Retryable: new(false), CorrectiveAction: "Configure datasource publishing before retrying."}
 }
-func publishOperationError(id, summary string, input PublishInput, cause error) error {
+func publishOperationError(id, summary string, input PublishInput, cause error) *errs.Error {
 	retryable, action := errs.CompleteRetryAdvice(cause, "Review the exact artifact, destination, and upstream error, then review a new preview.")
 	return &errs.Error{ID: id, Kind: errs.KindOperation, Operation: "datasource.publish", Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, Retryable: retryable, CorrectiveAction: action, TableauRequestID: errs.TableauRequestID(cause)}
 }

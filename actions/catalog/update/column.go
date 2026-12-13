@@ -110,6 +110,7 @@ func (a *ColumnAction) Execute(ctx context.Context, in ColumnInput, preview bool
 	if preview {
 		return out, nil
 	}
+	out.Plan.Mode = "execute"
 	current, err := a.reader.GetColumn(ctx, in.TableID, in.ID)
 	if err != nil {
 		return out, columnFailure(in, "revalidate", nil, errs.OutcomeNotAttempted, err)
@@ -118,7 +119,6 @@ func (a *ColumnAction) Execute(ctx context.Context, in ColumnInput, preview bool
 		return out, columnFailure(in, "identity", nil, errs.OutcomeNotAttempted, err)
 	}
 	request, changes, add, remove = columnChanged(current, in)
-	out.Plan.Mode = "execute"
 	out.Plan.Target = current.MetadataIdentity
 	out.Plan.Changes = changes
 	out.Plan.NoOp = len(changes) == 0
@@ -130,45 +130,30 @@ func (a *ColumnAction) Execute(ctx context.Context, in ColumnInput, preview bool
 	}
 	if request.Description != nil {
 		updated, e := a.writer.UpdateColumn(ctx, in.TableID, in.ID, request)
-		if e != nil {
+		if identityErr := columnValidTarget(updated, in); identityErr != nil {
 			out.Result.Status = "partial"
 			out.Result.Failed = "properties"
-			outcome := errs.OutcomeUnknown
-			if updated.LUID == in.ID {
-				out.Result.Identity = retainedIdentity(current.MetadataIdentity, updated.MetadataIdentity)
-				out.Result.Description = updated.Description
-				out.Result.Tags = slices.Clone(updated.Tags)
-				out.Result.TagsObserved = updated.TagsObserved
-				outcome = errs.OutcomeConfirmed
+			if e == nil {
+				e = &errs.Error{Kind: errs.KindOperation, Summary: identityErr.Error(), Phase: errs.PhaseVerification}
 			}
-			return out, columnFailure(in, "properties", out.Result.Completed, outcome, e)
-		}
-		if updated.LUID != in.ID {
-			out.Result.Status = "partial"
-			out.Result.Failed = "properties"
-			return out, columnFailure(in, "properties", out.Result.Completed, errs.OutcomeUnknown, fmt.Errorf("updated identity does not match target"))
+			return out, columnFailure(in, "properties", out.Result.Completed, errs.OutcomeUnknown, e)
 		}
 		out.Result.Identity = retainedIdentity(current.MetadataIdentity, updated.MetadataIdentity)
 		out.Result.Description = updated.Description
 		out.Result.Tags = slices.Clone(updated.Tags)
 		out.Result.TagsObserved = updated.TagsObserved
-		if request.Description != nil && (updated.Description == nil || *updated.Description != *request.Description) {
+		out.Result.Completed, e = propertyReceipt(request, updated.Description, "", e)
+		if e != nil {
 			out.Result.Status = "partial"
 			out.Result.Failed = "properties"
-			return out, columnFailure(in, "properties", out.Result.Completed, errs.OutcomeConfirmed, propertyVerification("description"))
-		}
-		if request.Description != nil {
-			out.Result.Completed = append(out.Result.Completed, "description")
+			return out, columnFailure(in, "properties", out.Result.Completed, errs.OutcomeConfirmed, e)
 		}
 	}
 	if len(add) > 0 {
 		acknowledged, e := a.writer.AddColumnTags(ctx, in.ID, add)
 		out.Result.Tags = slices.Clone(acknowledged)
 		out.Result.TagsObserved = false
-		out.Result.AcknowledgedAdditions, out.Result.UnconfirmedAdditions = tagAdditionReceipt(add, acknowledged)
-		if e == nil {
-			e = verifyTagAcknowledgment(add, acknowledged)
-		}
+		out.Result.AcknowledgedAdditions, out.Result.UnconfirmedAdditions, e = tagAdditionReceipt(add, acknowledged, e)
 		if e != nil {
 			for _, tag := range out.Result.AcknowledgedAdditions {
 				out.Result.Completed = append(out.Result.Completed, "add_tag:"+tag)
@@ -217,6 +202,10 @@ func columnUsage(s string) error {
 	return &errs.Error{ID: "catalog.column.update.usage", Kind: errs.KindUsage, Operation: "catalog.column.update", Summary: s, Retryable: errs.Bool(false), CorrectiveAction: "Correct the requested metadata update and preview it."}
 }
 func columnFailure(in ColumnInput, step string, completed []string, outcome errs.Outcome, cause error) error {
-	retry, advice := errs.CompleteRetryAdvice(cause, "Inspect the exact asset before retrying: "+commandhint.Environment(in.Environment, "catalog", "column", "inspect", "--table-id", in.TableID, "--id", in.ID))
-	return &errs.Error{ID: "catalog.column.update." + step, Kind: errs.KindOperation, Operation: "catalog.column.update", Environment: in.Environment, Site: in.Site, Resource: in.ID, Summary: "Catalog column metadata update failed.", Cause: cause, Retryable: retry, CorrectiveAction: advice, TableauRequestID: errs.TableauRequestID(cause), Completed: completed, Failed: step, Phase: failurePhase(cause, outcome), Outcome: outcome}
+	return updateFailure(errs.Error{
+		ID: "catalog.column.update." + step, Kind: errs.KindOperation, Operation: "catalog.column.update",
+		Environment: in.Environment, Site: in.Site, Resource: in.ID, Summary: "Catalog column metadata update failed.",
+		Cause: cause, Completed: completed, Failed: step, Outcome: outcome,
+		CorrectiveAction: "Inspect the exact asset before retrying: " + commandhint.Environment(in.Environment, "catalog", "column", "inspect", "--table-id", in.TableID, "--id", in.ID),
+	})
 }

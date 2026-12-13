@@ -9,6 +9,7 @@ import (
 	"fmt"
 	datasourceops "github.com/ahillspace/tadx/actions/datasource"
 	"github.com/ahillspace/tadx/internal/errs"
+	"github.com/ahillspace/tadx/internal/value"
 	"reflect"
 	"strings"
 	"testing"
@@ -63,13 +64,15 @@ func TestSchemaSchemaExactSelectionAndErrors(t *testing.T) {
 }
 
 func TestSchemaSchemaCursorBindsEntireSelectionSet(t *testing.T) {
-	r := &schemaReader{result: datasourceops.SchemaRecord{DatasourceLUID: "ds-1", DatasourceName: "Sales", Fields: []datasourceops.Field{
-		{ID: "a", Caption: "A"}, {ID: "b", Caption: "B"}, {ID: "c", Caption: "C"},
+	r := &schemaReader{result: datasourceops.SchemaRecord{DatasourceLUID: "ds-1", DatasourceName: "Sales", DescriptionsObserved: true, Fields: []datasourceops.Field{
+		{ID: "b", Caption: "B", Metadata: &value.FieldDescription{Description: new("second")}},
+		{ID: "a", Caption: "A", Metadata: &value.FieldDescription{Description: new("first")}},
+		{ID: "c", Caption: "C"},
 	}}}
 	actionReader, actionNow := r, (func() time.Time)(nil)
-	input := datasourceops.SchemaInput{DatasourceLUID: "ds-1", FieldIDs: []string{"a", "b"}, Limit: 1}
+	input := datasourceops.SchemaInput{DatasourceLUID: "ds-1", FieldIDs: []string{"a", "b"}, Limit: 1, Descriptions: true}
 	first, err := datasourceops.Schema(context.Background(), actionReader, actionNow, input)
-	if err != nil || first.Page.NextCursor == "" || first.Fields[0].ID != "a" {
+	if err != nil || first.Page.NextCursor == "" || len(first.Fields) != 1 || first.Fields[0].ID != "a" {
 		t.Fatalf("first=%+v err=%v", first, err)
 	}
 	input.Cursor = first.Page.NextCursor
@@ -77,6 +80,12 @@ func TestSchemaSchemaCursorBindsEntireSelectionSet(t *testing.T) {
 	second, err := datasourceops.Schema(context.Background(), actionReader, actionNow, input)
 	if err != nil || len(second.Fields) != 1 || second.Fields[0].ID != "b" || second.Page.MoreAvailable {
 		t.Fatalf("second=%+v err=%v", second, err)
+	}
+	for i, field := range []datasourceops.Field{first.Fields[0], second.Fields[0]} {
+		want := []string{"first", "second"}[i]
+		if field.Metadata == nil || field.Metadata.Description == nil || *field.Metadata.Description != want {
+			t.Fatalf("page %d: expected %q, got %+v", i+1, want, field.Metadata)
+		}
 	}
 	for _, ids := range [][]string{{"a", "c"}, {"a"}, nil} {
 		input.FieldIDs = ids

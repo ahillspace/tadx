@@ -15,6 +15,9 @@ type EntryViolation struct {
 	Rule       string `json:"rule"`
 	OtherEntry string `json:"other_entry,omitempty"`
 	SecretRisk bool   `json:"secret_risk,omitzero"`
+
+	decodeFailure    bool
+	sharedCredential bool // OtherEntry can be empty for an invalid blank alias.
 }
 
 // InvalidEntry retains an unusable entry without exposing its original values.
@@ -24,6 +27,15 @@ type InvalidEntry struct {
 	node          *yaml.Node
 	environment   Environment
 	workspace     WorkspaceRegistration
+}
+
+// EnvironmentFieldUndecodable distinguishes malformed or repeated YAML from
+// decoded values that fail a semantic rule, such as a variable name collision.
+func (entry InvalidEntry) EnvironmentFieldUndecodable(path string) bool {
+	field := strings.TrimPrefix(path, "auth.")
+	return slices.ContainsFunc(entry.Violations, func(v EntryViolation) bool {
+		return v.decodeFailure && v.Field == field
+	})
 }
 
 // EntryWarning supplies compact and expanded configuration diagnostics.
@@ -67,18 +79,34 @@ func (e *InvalidEnvironmentError) Error() string {
 	return violationSummary("environment", e.Alias, e.Violations)
 }
 func (*InvalidEnvironmentError) Retryable() bool { return false }
+
+func (e *InvalidEnvironmentError) sharedCredential() bool {
+	return slices.ContainsFunc(e.Violations, func(v EntryViolation) bool { return v.sharedCredential })
+}
+
+const sharedCredentialAdvice = "Resolve the shared credential_ref in the configuration file. Keep it only on the environment that owns the stored PAT."
+
 func (e *InvalidEnvironmentError) CorrectiveAction() string {
+	if e.sharedCredential() {
+		return sharedCredentialAdvice
+	}
 	return "Run tadx env list to inspect configured entries, then correct or remove the invalid environment."
+}
+
+func (e *InvalidEnvironmentError) hasAuthViolation() bool {
+	return slices.ContainsFunc(e.Violations, func(v EntryViolation) bool {
+		return strings.Contains(v.Field, "credential") || strings.HasPrefix(v.Field, "pat_") || v.Field == "auth" || v.Field == "auth.type"
+	})
 }
 
 // CorrectiveCommands keeps logical identities separate from shell formatting.
 func (e *InvalidEnvironmentError) CorrectiveCommands() [][]string {
+	if e.sharedCredential() {
+		return [][]string{{"env", "list"}}
+	}
 	commands := [][]string{positionalRecovery([]string{"env", "update"}, e.Alias), positionalRecovery([]string{"env", "remove"}, e.Alias)}
-	for _, v := range e.Violations {
-		if strings.Contains(v.Field, "credential") || strings.HasPrefix(v.Field, "pat_") || v.Field == "auth" || v.Field == "auth.type" {
-			commands = append(commands, []string{"auth", "logout", "--environment", e.Alias})
-			break
-		}
+	if e.hasAuthViolation() {
+		commands = append(commands, []string{"auth", "logout", "--environment", e.Alias})
 	}
 	return commands
 }
@@ -86,11 +114,10 @@ func (e *InvalidEnvironmentError) CorrectiveCommands() [][]string {
 // CorrectiveExplanation supplies recovery context without executable interpolation.
 func (e *InvalidEnvironmentError) CorrectiveExplanation() string {
 	explanation := "Supply corrected fields when updating; put update flags before any -- positional delimiter."
-	for _, v := range e.Violations {
-		if strings.Contains(v.Field, "credential") || strings.HasPrefix(v.Field, "pat_") || v.Field == "auth" || v.Field == "auth.type" {
-			explanation += " Remove a stored credential reference with logout before removing an entry with a stored PAT."
-			break
-		}
+	if e.sharedCredential() {
+		explanation = sharedCredentialAdvice
+	} else if e.hasAuthViolation() {
+		explanation += " Remove a stored credential reference with logout before removing an entry with a stored PAT."
 	}
 	for _, v := range e.Violations {
 		if v.SecretRisk {
@@ -189,6 +216,28 @@ func (c Config) EnvironmentForRepair(alias string) (Environment, error) {
 		return environment, nil
 	}
 	return Environment{}, c.selectionError(alias)
+}
+
+// EnvironmentForLogout retains only a uniquely owned credential reference.
+// The boolean reports malformed references that logout cannot locate.
+func (c Config) EnvironmentForLogout(alias string) (Environment, bool, error) {
+	environment, err := c.EnvironmentForRepair(alias)
+	invalid, ok := c.InvalidEnvironments[alias]
+	if err != nil || !ok {
+		return environment, false, err
+	}
+	if invalid.CredentialRef != "" {
+		failure := &InvalidEnvironmentError{Alias: alias, Violations: invalid.Violations}
+		if failure.sharedCredential() {
+			return Environment{}, false, failure
+		}
+		return environment, false, nil
+	}
+	environment.Auth.CredentialRef = ""
+	malformed := slices.ContainsFunc(invalid.Violations, func(v EntryViolation) bool {
+		return v.Field == "auth" || strings.HasSuffix(v.Field, "credential_ref")
+	})
+	return environment, malformed, nil
 }
 
 // WorkspaceForRepair returns known registration fields for bounded registry repair.

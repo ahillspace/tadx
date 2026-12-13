@@ -53,7 +53,7 @@ func (workspaceInUseError) CorrectiveAction() string {
 // checks the root identity again after any wait. Artifact recovery must run
 // under this ownership before inspecting or changing managed paths.
 func BeginMutation(ctx context.Context, root string) (*Mutation, error) {
-	use, err := beginWorkspaceUse(ctx, root, false)
+	use, err := beginWorkspaceUse(ctx, Record{Root: root}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -104,11 +104,19 @@ func (m *Mutation) releaseArtifact() error {
 	return err
 }
 
-func beginWorkspaceUse(ctx context.Context, root string, exclusive bool) (*workspaceUse, error) {
+type pullDestinationKey struct{}
+
+// WithPullDestination pins the selected workspace across remote reads. Both
+// download staging and artifact installation acquire their own lifecycle lease.
+func WithPullDestination(ctx context.Context, destination Record) context.Context {
+	return context.WithValue(ctx, pullDestinationKey{}, destination)
+}
+
+func beginWorkspaceUse(ctx context.Context, selected Record, exclusive bool) (*workspaceUse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	canonical, err := CanonicalRoot(root)
+	canonical, err := CanonicalRoot(selected.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +124,14 @@ func beginWorkspaceUse(ctx context.Context, root string, exclusive bool) (*works
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("workspace root must be an available real directory")
 	}
-	manifest, hasManifest, err := workspaceManifestIdentity(canonical)
+	destination, pinned := ctx.Value(pullDestinationKey{}).(Record)
+	if pinned {
+		if canonical != destination.Root || (selected.ID != "" && selected.ID != destination.ID) {
+			return nil, errors.New("workspace root changed after selection")
+		}
+		selected.ID = destination.ID
+	}
+	manifest, hasManifest, err := workspaceManifestIdentity(canonical, selected.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -149,20 +164,29 @@ func (u *workspaceUse) validate() error {
 	if err != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(current, u.identity) {
 		return errors.New("workspace root was removed or replaced while the operation waited")
 	}
-	manifest, exists, err := workspaceManifestIdentity(u.root)
+	manifest, exists, err := workspaceManifestIdentity(u.root, "")
 	if err != nil || exists != u.hasManifest || manifest != u.manifest {
 		return errors.New("workspace manifest identity changed while the operation waited")
 	}
 	return nil
 }
 
-func workspaceManifestIdentity(root string) ([sha256.Size]byte, bool, error) {
-	data, _, err := readBoundedManifest(filepath.Join(root, "tadx.yaml"))
-	if errors.Is(err, os.ErrNotExist) {
+func workspaceManifestIdentity(root, expectedID string) ([sha256.Size]byte, bool, error) {
+	data, mode, err := readBoundedManifest(filepath.Join(root, "tadx.yaml"))
+	if expectedID == "" && errors.Is(err, os.ErrNotExist) {
 		return [sha256.Size]byte{}, false, nil
 	}
 	if err != nil {
 		return [sha256.Size]byte{}, false, err
+	}
+	if expectedID != "" {
+		manifest, err := decodeManifest(data, mode, false)
+		if err != nil {
+			return [sha256.Size]byte{}, false, err
+		}
+		if manifest.Workspace.ID != expectedID {
+			return [sha256.Size]byte{}, false, errors.New("workspace identity changed after selection")
+		}
 	}
 	return sha256.Sum256(data), true, nil
 }
@@ -186,12 +210,14 @@ func lifecycleLockPath(root string) string {
 	return filepath.Join(directory, fmt.Sprintf("%s%x.lock", lifecycleLockPrefix, key))
 }
 
-// IsLifecycleControlFile identifies empty coordination files left by nested
-// workspaces. Nonempty or linked lookalikes contain unowned data and do not
-// qualify as disposable workspace control state.
-func IsLifecycleControlFile(entry os.DirEntry) (bool, error) {
+// IsManagedRootLock recognizes the artifact lock and lifecycle locks left
+// by nested workspaces directly under the workspace root.
+func IsManagedRootLock(entry os.DirEntry) (bool, error) {
+	if entry.Name() == ArtifactLockName {
+		return isEmptyLockFile(entry)
+	}
 	key, ok := strings.CutPrefix(entry.Name(), lifecycleLockPrefix)
-	if !ok || !entry.Type().IsRegular() {
+	if !ok {
 		return false, nil
 	}
 	key, ok = strings.CutSuffix(key, ".lock")
@@ -199,6 +225,13 @@ func IsLifecycleControlFile(entry os.DirEntry) (bool, error) {
 		return false, nil
 	}
 	if _, err := hex.DecodeString(key); err != nil {
+		return false, nil
+	}
+	return isEmptyLockFile(entry)
+}
+
+func isEmptyLockFile(entry os.DirEntry) (bool, error) {
+	if !entry.Type().IsRegular() {
 		return false, nil
 	}
 	info, err := entry.Info()
@@ -212,7 +245,7 @@ func IsLifecycleControlFile(entry os.DirEntry) (bool, error) {
 // registry lock. Lock order is lifecycle, artifact, downloads, configuration.
 // The legacy interior locks also cover commands from versions predating leases.
 func acquireDeletion(ctx context.Context, root string) (*Mutation, *lock.Handle, error) {
-	use, err := beginWorkspaceUse(ctx, root, true)
+	use, err := beginWorkspaceUse(ctx, Record{Root: root}, true)
 	if err != nil {
 		return nil, nil, err
 	}

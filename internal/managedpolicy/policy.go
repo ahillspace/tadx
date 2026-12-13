@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"unicode/utf8"
 
@@ -124,12 +125,25 @@ func Parse(data []byte, definitions []capability.Definition) (Document, error) {
 // Template snapshots current IDs, including preview-capable remote mutations.
 // Future IDs remain denied until an administrator updates the explicit list.
 func Template(name string, definitions []capability.Definition) (Document, error) {
-	if name == "admin" {
-		name = "superuser"
+	name, err := templateName(name)
+	if err != nil {
+		return Document{}, err
 	}
-	if name != "read-only" && name != "read-write-no-admin" && name != "superuser" {
-		return Document{}, errors.New("unknown policy template")
+	return templateDocument(name, definitions), nil
+}
+
+func templateName(name string) (string, error) {
+	switch name {
+	case "admin":
+		return "superuser", nil
+	case "read-only", "read-write-no-admin", "superuser":
+		return name, nil
+	default:
+		return name, errors.New("unknown policy template")
 	}
+}
+
+func templateDocument(name string, definitions []capability.Definition) Document {
 	doc := Document{Version: 1, AllowedCapabilities: []string{}, RemoteMutations: name != "read-only"}
 	for _, definition := range definitions {
 		// Templates restrict mutations, not administrative information retrieval.
@@ -139,7 +153,7 @@ func Template(name string, definitions []capability.Definition) (Document, error
 		doc.AllowedCapabilities = append(doc.AllowedCapabilities, definition.ID)
 	}
 	slices.Sort(doc.AllowedCapabilities)
-	return doc, nil
+	return doc
 }
 
 // Load never consults environment variables or user configuration for discovery.
@@ -148,14 +162,14 @@ func Load(definitions []capability.Definition) *Policy {
 	return loadResolved(path, required, err, definitions)
 }
 
-// InstallationWarnings inspect only a confirmed written destination.
-// They do not infer locator publication or change the installation receipt.
+// InstallationWarnings checks Windows ancestors of a confirmed written destination.
+// Unix verifies all ancestors as mandatory checks during installation.
 func InstallationWarnings(result InstallResult) []string {
-	return installationWarnings(result, secureRead)
+	return installationWarnings(result, runtime.GOOS == "windows", secureRead)
 }
 
-func installationWarnings(result InstallResult, read func(string) ([]byte, []ProtectionCheck, error)) []string {
-	if !result.PolicyWritten || result.Path == "" {
+func installationWarnings(result InstallResult, windows bool, read func(string) ([]byte, []ProtectionCheck, error)) []string {
+	if !windows || !result.PolicyWritten || result.Path == "" {
 		return nil
 	}
 	_, checks, err := read(result.Path)
@@ -165,9 +179,24 @@ func installationWarnings(result InstallResult, read func(string) ([]byte, []Pro
 	return ancestorWarnings(checks)
 }
 
+type locatorReadError struct {
+	cause  error
+	checks []ProtectionCheck
+}
+
+func (e *locatorReadError) Error() string {
+	return "cannot read protected policy locator: " + e.cause.Error()
+}
+
+func (e *locatorReadError) Unwrap() error { return e.cause }
+
 func loadResolved(path string, required bool, err error, definitions []capability.Definition) *Policy {
 	if err != nil {
-		return &Policy{status: Status{State: StateBlocked, Reason: "system policy location is unavailable: " + err.Error()}}
+		status := Status{State: StateBlocked, Reason: "system policy location is unavailable: " + err.Error()}
+		if failure, ok := errors.AsType[*locatorReadError](err); ok {
+			status.Checks = failure.checks
+		}
+		return &Policy{status: status}
 	}
 	p := loadPath(path, definitions)
 	if required && p.status.State == StateUnmanaged {

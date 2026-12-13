@@ -252,7 +252,7 @@ func TestPrivilegedUnixNoTerminalOrPrivilege(t *testing.T) {
 		if err == nil || out.Phase != "elevation" || !strings.Contains(err.Error(), "sudo tadx policy install") {
 			t.Fatalf("nonterminal result=%+v error=%v", out, err)
 		}
-		if handled, code := RunInstallHelper([]string{installHelperArgument, "/never-write", "superuser"}, testCatalog()); !handled || code == 0 {
+		if handled, code := RunInstallHelper([]string{installHelperArgument, "/never-write", "superuser"}, testCatalog); !handled || code == 0 {
 			t.Fatal("unprivileged helper accepted")
 		}
 		return
@@ -297,7 +297,7 @@ func TestPrivilegedUnixNoTerminalOrPrivilege(t *testing.T) {
 
 func TestUnixInstallValidationAndElevationFailure(t *testing.T) {
 	for _, directory := range []string{"relative", "/", "/root/../bad", "/bad/", "/bad\x00", "/root", "/home", filepath.Join("/home", "fixture-user"), filepath.Join("/Users", "fixture-user"), "/Library/Application Support"} {
-		out, _, err := prepareUnixInstall(InstallOptions{Directory: directory}, testCatalog(), defaultUnixPolicyPath())
+		out, err := prepareUnixInstall(InstallOptions{Directory: directory}, defaultUnixPolicyPath())
 		if err == nil || out.Phase != "validation" {
 			t.Fatalf("accepted directory %q", directory)
 		}
@@ -307,9 +307,18 @@ func TestUnixInstallValidationAndElevationFailure(t *testing.T) {
 		out.Phase = "elevation"
 		return out, cause
 	}
-	out, err := runUnixInstall(t.Context(), InstallOptions{}, testCatalog(), false, elevate, "/unused", defaultUnixPolicyPath())
-	if !errors.Is(err, cause) || out.PolicyWritten || out.Template != "superuser" {
-		t.Fatalf("receipt=%+v error=%v", out, err)
+	for _, name := range []string{"", "admin", "superuser"} {
+		out, err := runUnixInstall(t.Context(), InstallOptions{Template: name}, testCatalog(), false, elevate, "/unused", defaultUnixPolicyPath())
+		if !errors.Is(err, cause) || out.PolicyWritten || out.Template != "superuser" || out.Path != defaultUnixPolicyPath() {
+			t.Fatalf("receipt=%+v error=%v", out, err)
+		}
+	}
+	base := t.TempDir()
+	for _, root := range []bool{false, true} {
+		out, err := runUnixInstall(t.Context(), InstallOptions{Template: "unknown"}, testCatalog(), root, elevate, filepath.Join(base, "locator"), filepath.Join(base, "policy", "managed-policy.json"))
+		if err == nil || out.Phase != "validation" || out.PolicyWritten {
+			t.Fatalf("invalid template receipt=%+v error=%v", out, err)
+		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -348,9 +357,28 @@ func TestUnixInstallReceiptBoundary(t *testing.T) {
 			t.Fatalf("unknown=%+v error=%v", out, err)
 		}
 	}
+	for _, size := range []int{maxInstallReceipt, maxInstallReceipt + 1} {
+		cmd := exec.CommandContext(t.Context(), "/bin/cat")
+		cmd.Stdin = bytes.NewReader(append(data, bytes.Repeat([]byte(" "), size-len(data))...))
+		var receipt boundedReceipt
+		cmd.Stdout = &receipt
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if receipt.buffer.Len() != maxInstallReceipt || receipt.overflow != (size > maxInstallReceipt) {
+			t.Fatalf("stdout size=%d retained=%d overflow=%v", size, receipt.buffer.Len(), receipt.overflow)
+		}
+		out, err := decodeUnixInstallReceipt(expected, receipt.buffer.Bytes(), receipt.overflow, nil)
+		if size == maxInstallReceipt && (err != nil || out != complete) {
+			t.Fatalf("at limit=%+v error=%v", out, err)
+		}
+		if size > maxInstallReceipt && (err == nil || out.Phase != "unknown" || out.PolicyWritten) {
+			t.Fatalf("over limit=%+v error=%v", out, err)
+		}
+	}
 	var bounded boundedReceipt
 	data = make([]byte, maxInstallReceipt+100)
-	if n, err := bounded.Write(data); err != nil || n != len(data) || !bounded.overflow || bounded.Len() != maxInstallReceipt {
+	if n, err := bounded.Write(data); err != nil || n != len(data) || !bounded.overflow || bounded.buffer.Len() != maxInstallReceipt {
 		t.Fatalf("unbounded receipt n=%d error=%v", n, err)
 	}
 }

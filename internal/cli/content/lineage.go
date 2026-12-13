@@ -30,6 +30,9 @@ func NewLineage(puller LineagePuller, renderer Renderer) *cobra.Command {
 		if input.Kind != "workbook" && input.Kind != "datasource" && input.Kind != "published_datasource" && input.Kind != "flow" {
 			return clierr.Usage("lineage.pull", errors.New("--kind must be workbook, datasource, or flow"))
 		}
+		if input.Depth == 0 {
+			return clierr.Usage("lineage.pull", errors.New("--depth must be between 1 and 3"))
+		}
 		if luid != "" {
 			if name != "" || projectPath != "" {
 				return clierr.Usage("lineage.pull", errors.New("use either --id or an exact name selector"))

@@ -2,18 +2,27 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/ahillspace/tadx/internal/value"
 )
 
-type reader struct{ calls int }
+type reader struct {
+	calls   int
+	tables  []value.MetadataTable
+	columns []value.MetadataColumn
+}
 
 type workbookReader struct {
 	reader
 	result value.MetadataWorkbookDatasources
 	err    error
+}
+
+func (r *workbookReader) WorkbookTags(context.Context, string) (value.MetadataWorkbookDatasources, error) {
+	return r.result, r.err
 }
 
 func (r *workbookReader) WorkbookFieldDescriptions(context.Context, string) (value.MetadataWorkbookDatasources, error) {
@@ -128,11 +137,15 @@ func (r *reader) GetTable(context.Context, string) (value.MetadataTable, error) 
 }
 func (r *reader) DiscoverTables(context.Context, value.MetadataQuery) (value.MetadataPage[value.MetadataTable], error) {
 	r.calls++
-	return value.MetadataPage[value.MetadataTable]{Complete: true}, nil
+	return value.MetadataPage[value.MetadataTable]{Items: r.tables, Total: len(r.tables), Complete: true}, nil
 }
 func (r *reader) DiscoverColumns(context.Context, value.MetadataQuery) (value.MetadataPage[value.MetadataColumn], error) {
 	r.calls++
-	return value.MetadataPage[value.MetadataColumn]{Complete: true}, nil
+	return value.MetadataPage[value.MetadataColumn]{Items: r.columns, Total: len(r.columns), Complete: true}, nil
+}
+func (r *reader) DatasourceTags(context.Context, string) (value.MetadataDatasourceDescriptions, error) {
+	r.calls++
+	return value.MetadataDatasourceDescriptions{}, errors.New("unexpected datasource tag read")
 }
 func (r *reader) DatasourceFieldDescriptions(context.Context, string) (value.MetadataDatasourceDescriptions, error) {
 	r.calls++
@@ -140,6 +153,37 @@ func (r *reader) DatasourceFieldDescriptions(context.Context, string) (value.Met
 	inherited := "Upstream meaning"
 	return value.MetadataDatasourceDescriptions{LUID: "ds", Complete: true, Fields: []value.FieldDescription{{MetadataID: "field", Name: "Field", Description: &empty, Inherited: []value.DescriptionObservation{{Value: &inherited}}}}}, nil
 }
+func TestDatabaseAuditOnlyColumnsHaveParentTables(t *testing.T) {
+	r := &reader{
+		tables:  []value.MetadataTable{{MetadataIdentity: value.MetadataIdentity{LUID: "table"}, Database: value.MetadataIdentity{LUID: "db"}, Description: new("")}},
+		columns: []value.MetadataColumn{{MetadataIdentity: value.MetadataIdentity{LUID: "column"}, Table: value.MetadataIdentity{LUID: "table"}, Description: new("")}},
+	}
+	out, err := Execute(t.Context(), r, Input{Type: "database", ID: "db", Checks: []string{"descriptions"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for mode, result := range map[string]any{"compact": out.CompactOutput(), "full": out.FullOutput()} {
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ Findings []map[string]any }
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Findings) != 3 {
+			t.Fatalf("%s findings = %s", mode, data)
+		}
+		table, column := got.Findings[1], got.Findings[2]
+		if _, ok := table["parent_table_luid"]; ok || table["type"] != "table" || table["state"] != "missing" {
+			t.Errorf("%s table finding = %v", mode, table)
+		}
+		if column["type"] != "column" || column["parent_table_luid"] != "table" {
+			t.Errorf("%s column finding = %v", mode, column)
+		}
+	}
+}
+
 func TestUnknownIsNotMissing(t *testing.T) {
 	r := &reader{}
 	o, e := Execute(context.Background(), r, Input{Type: "database", ID: "db"})
@@ -204,5 +248,35 @@ func TestTraversalRetainsPartialEvidence(t *testing.T) {
 				t.Fatalf("queries=%+v", r.queries)
 			}
 		})
+	}
+}
+
+type columnPages struct {
+	reader
+	secondLUID string
+}
+
+func (r *columnPages) DiscoverColumns(_ context.Context, q value.MetadataQuery) (value.MetadataPage[value.MetadataColumn], error) {
+	id := value.MetadataIdentity{LUID: "column", MetadataID: "first"}
+	next := "next"
+	if q.Cursor == next {
+		id = value.MetadataIdentity{LUID: r.secondLUID, MetadataID: "second"}
+		next = ""
+	}
+	return value.MetadataPage[value.MetadataColumn]{
+		Items:      []value.MetadataColumn{{MetadataIdentity: id, Description: new("")}},
+		NextCursor: next, Total: 2, Complete: next == "",
+	}, nil
+}
+
+func TestAuditColumnIdentityAcrossPages(t *testing.T) {
+	in := Input{Type: "table", ID: "table", Checks: []string{"descriptions"}}
+	out, err := Execute(t.Context(), &columnPages{secondLUID: "column"}, in)
+	if err == nil || out.Status != "partial" || out.Complete || out.Scanned != 2 || out.Summary.Missing != 2 || len(out.Findings) != 2 || out.Findings[1].MetadataID != "first" {
+		t.Errorf("conflicting column LUID: %+v, err=%v", out, err)
+	}
+	out, err = Execute(t.Context(), &columnPages{secondLUID: "other"}, in)
+	if err != nil || !out.Complete || out.Scanned != 3 || out.Summary.Missing != 3 {
+		t.Errorf("distinct columns: %+v, err=%v", out, err)
 	}
 }

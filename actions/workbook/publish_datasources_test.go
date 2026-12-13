@@ -42,7 +42,7 @@ var publishBindingSite = []value.Datasource{
 	{LUID: "ds-orders", Name: "Orders", ContentURL: "Orders", ProjectLUID: "project-1", ProjectName: "Finance", OwnerLUID: "user-1", UpdatedAt: "2026-01-03T00:00:00Z"},
 }
 
-func publishBindingAction(publisher *publishPublisher, resolver publishResolver) *workbookops.Publisher {
+func publishBindingAction(publisher *publishPublisher, resolver workbookops.PublishResolver) *workbookops.Publisher {
 	return workbookops.NewPublish(
 		publishArtifactReader{artifact: workbookops.PublishArtifact{Path: "artifacts/workbook/Finance", Filename: "Finance.twbx", Name: "Finance", Fingerprint: "sha256:abc", Datasources: publishBindingDatasources}},
 		resolver, publisher,
@@ -86,6 +86,80 @@ func TestPublishPlanMapsDatasourceBindingsOntoTheUploadCopy(t *testing.T) {
 	compact := out.CompactOutput().(workbookops.PublishCompactResult)
 	if compact.Status != "succeeded" || !reflect.DeepEqual(compact.DatasourceBindings, wantPlan) {
 		t.Fatalf("compact bindings = %#v", compact.DatasourceBindings)
+	}
+}
+
+type recordingBindingResolver struct {
+	publishResolver
+	reads []string
+}
+
+func (r *recordingBindingResolver) ReadDatasource(ctx context.Context, luid string) (value.Datasource, error) {
+	r.reads = append(r.reads, luid)
+	return r.publishResolver.ReadDatasource(ctx, luid)
+}
+
+func TestPublishStopsWhenDatasourceChangesDuringPreparation(t *testing.T) {
+	for _, change := range []string{"deleted and URL reused", "URL changed"} {
+		t.Run(change, func(t *testing.T) {
+			resolver := publishBindingResolver()
+			resolver.site = slices.Clone(resolver.site)
+			publisher := &publishPublisher{onPrepare: func() {
+				if change == "URL changed" {
+					resolver.datasources["ds-name"] = value.Datasource{LUID: "ds-name", ContentURL: "Renamed"}
+					return
+				}
+				delete(resolver.datasources, "ds-name")
+				resolver.site[0].LUID = "replacement"
+			}}
+			input := publishBindingInput(workbookops.DatasourceBinding{Source: "SalesMargin", TargetLUID: "ds-name"})
+			_, err := publishBindingAction(publisher, resolver).Execute(t.Context(), input, false)
+			if publisher.calls != 0 || publisher.closes != 1 {
+				t.Fatalf("commits = %d, closes = %d", publisher.calls, publisher.closes)
+			}
+			var failure *errs.Error
+			if !errors.As(err, &failure) || failure.Resource != "ds-name" || failure.Outcome != errs.OutcomeNotAttempted {
+				t.Fatalf("error = %#v", err)
+			}
+		})
+	}
+}
+
+func TestPublishReadsEachDatasourceTargetOncePerPhase(t *testing.T) {
+	resolver := &recordingBindingResolver{publishResolver: publishBindingResolver()}
+	publisher := &publishPublisher{result: workbookops.PublishResult{Status: "succeeded", WorkbookLUID: "wb-new", WorkbookName: "Finance", ProjectLUID: "project-1"}}
+	action := publishBindingAction(publisher, resolver)
+	input := publishBindingInput(
+		workbookops.DatasourceBinding{Source: "Returns", TargetLUID: "ds-orders"},
+		workbookops.DatasourceBinding{Source: "SalesMargin", TargetLUID: "ds-name"},
+		workbookops.DatasourceBinding{Source: "Orders", TargetLUID: "ds-orders"},
+	)
+	for _, preview := range []bool{true, false} {
+		resolver.reads = nil
+		out, err := action.Execute(t.Context(), input, preview)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantReads := []string{"ds-orders", "ds-name"}
+		if !preview {
+			wantReads = append(wantReads, "ds-orders", "ds-name")
+		}
+		if !slices.Equal(resolver.reads, wantReads) {
+			t.Fatalf("preview=%t target reads = %v", preview, resolver.reads)
+		}
+		ordersURL := resolver.datasources["ds-orders"].ContentURL
+		want := []workbookops.PublishDatasourceBinding{
+			{Datasource: "Sales & Margin", ContentURL: "SalesMargin", Origin: "explicit", TargetContentURL: "SalesMargin_1", TargetLUID: "ds-name"},
+			{Datasource: "Orders", ContentURL: "Orders", Origin: "explicit", TargetContentURL: ordersURL, TargetLUID: "ds-orders"},
+			{Datasource: "Returns", ContentURL: "Returns", Origin: "explicit", TargetContentURL: ordersURL, TargetLUID: "ds-orders"},
+		}
+		if !slices.Equal(out.Plan.DatasourceBindings, want) {
+			t.Fatalf("preview=%t plan bindings = %#v", preview, out.Plan.DatasourceBindings)
+		}
+		resolver.datasources["ds-orders"] = value.Datasource{LUID: "ds-orders", ContentURL: "Orders_2"}
+	}
+	if want := map[string]string{"SalesMargin": "SalesMargin_1", "Orders": "Orders_2", "Returns": "Orders_2"}; !reflect.DeepEqual(publisher.input.DatasourceContentURLs, want) {
+		t.Fatalf("upload rewrite = %#v, want %#v", publisher.input.DatasourceContentURLs, want)
 	}
 }
 
@@ -282,6 +356,23 @@ func TestPublishApplyReportsCandidateSearchFailureInRejection(t *testing.T) {
 	var structured *errs.Error
 	if !errors.As(err, &structured) || !strings.HasPrefix(structured.Summary, "Your workbook contains 2 data source(s)") || strings.Count(structured.CorrectiveAction, "Candidate search was unavailable: list unavailable.") != 2 {
 		t.Fatalf("error = %#v", err)
+	}
+}
+
+type incompletePublishResponse struct{ publishUpstreamError }
+
+func (incompletePublishResponse) IncompleteResponse() {}
+func (incompletePublishResponse) RequestID() string   { return "request-403" }
+
+func TestPublishApplyReportsIncompleteRejectionAsUnknown(t *testing.T) {
+	response := incompletePublishResponse{publishUpstreamError{status: 403}}
+	action := publishBindingAction(&publishPublisher{err: fmt.Errorf("publish: %w", response)}, publishBindingResolver())
+	_, err := action.Execute(t.Context(), publishBindingInput(), false)
+	var failure *errs.Error
+	if !errors.As(err, &failure) || failure.Outcome != errs.OutcomeUnknown || failure.Phase != errs.PhaseSubmission ||
+		failure.Retryable == nil || *failure.Retryable || failure.TableauRequestID != "request-403" ||
+		!strings.Contains(failure.CorrectiveAction, "Inspect") {
+		t.Fatalf("publish failure = %#v", err)
 	}
 }
 

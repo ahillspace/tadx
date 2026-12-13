@@ -63,23 +63,14 @@ type TableOutput struct {
 func (o TableOutput) CompactOutput() any { return o }
 func (o TableOutput) FullOutput() any    { return o }
 func ValidateTableInput(in TableInput) error {
-	for _, id := range []string{in.ID} {
-		if id != "" && (id != strings.TrimSpace(id) || strings.ContainsAny(id, "\x00\r\n")) {
-			return tableUsage("identities must be exact and contain no surrounding whitespace or control characters")
-		}
+	if reason := validateUpdateSelectors(in.ID, in.ContactLUID); reason != "" {
+		return tableUsage(reason)
 	}
-	if strings.TrimSpace(in.ID) == "" {
-		return tableUsage("an exact REST --id is required")
-	}
-
 	if in.Description == nil && in.ContactLUID == nil && len(in.AddTags) == 0 && len(in.RemoveTags) == 0 {
 		return tableUsage("supply a description, supported contact, or tag change")
 	}
 	if in.Description != nil && (strings.TrimSpace(*in.Description) == "" || len(*in.Description) > 65536) {
 		return tableUsage("description must be nonempty and bounded; clearing is not verified")
-	}
-	if in.ContactLUID != nil && strings.TrimSpace(*in.ContactLUID) == "" {
-		return tableUsage("contact clearing is not verified; supply an exact contact LUID")
 	}
 	if reason := validateTags(in.AddTags, in.RemoveTags); reason != "" {
 		return tableUsage(reason)
@@ -109,6 +100,7 @@ func (a *TableAction) Execute(ctx context.Context, in TableInput, preview bool) 
 	if preview {
 		return out, nil
 	}
+	out.Plan.Mode = "execute"
 	current, err := a.reader.GetTable(ctx, in.ID)
 	if err != nil {
 		return out, tableFailure(in, "revalidate", nil, errs.OutcomeNotAttempted, err)
@@ -117,7 +109,6 @@ func (a *TableAction) Execute(ctx context.Context, in TableInput, preview bool) 
 		return out, tableFailure(in, "identity", nil, errs.OutcomeNotAttempted, err)
 	}
 	request, changes, add, remove = tableChanged(current, in)
-	out.Plan.Mode = "execute"
 	out.Plan.Target = current.MetadataIdentity
 	out.Plan.Changes = changes
 	out.Plan.NoOp = len(changes) == 0
@@ -129,55 +120,31 @@ func (a *TableAction) Execute(ctx context.Context, in TableInput, preview bool) 
 	}
 	if request.Description != nil || request.ContactLUID != nil {
 		updated, e := a.writer.UpdateTable(ctx, in.ID, request)
-		if e != nil {
+		if identityErr := tableValidTarget(updated, in); identityErr != nil {
 			out.Result.Status = "partial"
 			out.Result.Failed = "properties"
-			outcome := errs.OutcomeUnknown
-			if updated.LUID == in.ID {
-				out.Result.Identity = retainedIdentity(current.MetadataIdentity, updated.MetadataIdentity)
-				out.Result.Description = updated.Description
-				out.Result.ContactLUID = updated.ContactLUID
-				out.Result.Tags = slices.Clone(updated.Tags)
-				out.Result.TagsObserved = updated.TagsObserved
-				outcome = errs.OutcomeConfirmed
+			if e == nil {
+				e = &errs.Error{Kind: errs.KindOperation, Summary: identityErr.Error(), Phase: errs.PhaseVerification}
 			}
-			return out, tableFailure(in, "properties", out.Result.Completed, outcome, e)
-		}
-		if updated.LUID != in.ID {
-			out.Result.Status = "partial"
-			out.Result.Failed = "properties"
-			return out, tableFailure(in, "properties", out.Result.Completed, errs.OutcomeUnknown, fmt.Errorf("updated identity does not match target"))
+			return out, tableFailure(in, "properties", out.Result.Completed, errs.OutcomeUnknown, e)
 		}
 		out.Result.Identity = retainedIdentity(current.MetadataIdentity, updated.MetadataIdentity)
 		out.Result.Description = updated.Description
 		out.Result.ContactLUID = updated.ContactLUID
 		out.Result.Tags = slices.Clone(updated.Tags)
 		out.Result.TagsObserved = updated.TagsObserved
-		if request.Description != nil && (updated.Description == nil || *updated.Description != *request.Description) {
+		out.Result.Completed, e = propertyReceipt(request, updated.Description, updated.ContactLUID, e)
+		if e != nil {
 			out.Result.Status = "partial"
 			out.Result.Failed = "properties"
-			return out, tableFailure(in, "properties", out.Result.Completed, errs.OutcomeConfirmed, propertyVerification("description"))
-		}
-		if request.ContactLUID != nil && updated.ContactLUID != *request.ContactLUID {
-			out.Result.Status = "partial"
-			out.Result.Failed = "properties"
-			return out, tableFailure(in, "properties", out.Result.Completed, errs.OutcomeConfirmed, propertyVerification("contact"))
-		}
-		if request.Description != nil {
-			out.Result.Completed = append(out.Result.Completed, "description")
-		}
-		if request.ContactLUID != nil {
-			out.Result.Completed = append(out.Result.Completed, "contact")
+			return out, tableFailure(in, "properties", out.Result.Completed, errs.OutcomeConfirmed, e)
 		}
 	}
 	if len(add) > 0 {
 		acknowledged, e := a.writer.AddTableTags(ctx, in.ID, add)
 		out.Result.Tags = slices.Clone(acknowledged)
 		out.Result.TagsObserved = false
-		out.Result.AcknowledgedAdditions, out.Result.UnconfirmedAdditions = tagAdditionReceipt(add, acknowledged)
-		if e == nil {
-			e = verifyTagAcknowledgment(add, acknowledged)
-		}
+		out.Result.AcknowledgedAdditions, out.Result.UnconfirmedAdditions, e = tagAdditionReceipt(add, acknowledged, e)
 		if e != nil {
 			for _, tag := range out.Result.AcknowledgedAdditions {
 				out.Result.Completed = append(out.Result.Completed, "add_tag:"+tag)
@@ -226,6 +193,10 @@ func tableUsage(s string) error {
 	return &errs.Error{ID: "catalog.table.update.usage", Kind: errs.KindUsage, Operation: "catalog.table.update", Summary: s, Retryable: errs.Bool(false), CorrectiveAction: "Correct the requested metadata update and preview it."}
 }
 func tableFailure(in TableInput, step string, completed []string, outcome errs.Outcome, cause error) error {
-	retry, advice := errs.CompleteRetryAdvice(cause, "Inspect the exact asset before retrying: "+commandhint.Environment(in.Environment, "catalog", "table", "inspect", "--id", in.ID))
-	return &errs.Error{ID: "catalog.table.update." + step, Kind: errs.KindOperation, Operation: "catalog.table.update", Environment: in.Environment, Site: in.Site, Resource: in.ID, Summary: "Catalog table metadata update failed.", Cause: cause, Retryable: retry, CorrectiveAction: advice, TableauRequestID: errs.TableauRequestID(cause), Completed: completed, Failed: step, Phase: failurePhase(cause, outcome), Outcome: outcome}
+	return updateFailure(errs.Error{
+		ID: "catalog.table.update." + step, Kind: errs.KindOperation, Operation: "catalog.table.update",
+		Environment: in.Environment, Site: in.Site, Resource: in.ID, Summary: "Catalog table metadata update failed.",
+		Cause: cause, Completed: completed, Failed: step, Outcome: outcome,
+		CorrectiveAction: "Inspect the exact asset before retrying: " + commandhint.Environment(in.Environment, "catalog", "table", "inspect", "--id", in.ID),
+	})
 }

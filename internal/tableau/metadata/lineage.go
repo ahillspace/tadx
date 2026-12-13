@@ -66,13 +66,14 @@ type Edge = value.LineageEdge
 
 // Capture is one transport-neutral Metadata API result.
 type Capture struct {
-	RootRESTLUID   string
-	RootMetadataID string
-	Complete       bool
-	Nodes          []Node
-	Edges          []Edge
-	Warnings       []string
-	RequestIDs     []string
+	RootRESTLUID      string
+	RootMetadataID    string
+	Complete          bool
+	Nodes             []Node
+	Edges             []Edge
+	Warnings          []string
+	RequestIDs        []string
+	RequestIDsOmitted int
 }
 
 // RelationError identifies the bounded relationship read that prevented a
@@ -400,18 +401,19 @@ func (c *Client) readLineageRelation(ctx context.Context, request CaptureRequest
 			seenNodes[neighbor.MetadataID] = struct{}{}
 			pageNodes = append(pageNodes, neighbor)
 		}
-		if len(result)+len(pageNodes) > total {
+		received := len(result) + len(pageNodes)
+		if received > total {
 			return result, responses, warnings, "", protocolError(response, "%s returned more nodes than totalCount", relation.field)
 		}
 		if relationship.PageInfo.HasNextPage == nil {
 			return result, responses, warnings, "", protocolError(response, "%s omitted pageInfo.hasNextPage", relation.field)
 		}
-		if len(result)+len(pageNodes) == maxEdges && (len(result)+len(pageNodes) < total || *relationship.PageInfo.HasNextPage) {
+		if received == maxEdges && received < total {
 			return append(result, pageNodes...), responses, warnings, lineageEdgeBoundWarning, nil
 		}
 		if !*relationship.PageInfo.HasNextPage {
-			if len(result)+len(pageNodes) != total && len(warnings) == 0 {
-				return result, responses, warnings, "", protocolError(response, "%s ended at %d of %d nodes", relation.field, len(result)+len(pageNodes), total)
+			if received != total && len(warnings) == 0 {
+				return result, responses, warnings, "", protocolError(response, "%s ended at %d of %d nodes", relation.field, received, total)
 			}
 			return append(result, pageNodes...), responses, warnings, "", nil
 		}
@@ -421,6 +423,9 @@ func (c *Client) readLineageRelation(ctx context.Context, request CaptureRequest
 		}
 		if _, exists := seenCursors[cursor]; exists {
 			return result, responses, warnings, "", protocolError(response, "%s repeated cursor %q", relation.field, cursor)
+		}
+		if len(pageNodes) == 0 || received == total {
+			return result, responses, warnings, "", protocolError(response, "%s returned hasNextPage=true with %d page nodes at %d of %d nodes", relation.field, len(pageNodes), received, total)
 		}
 		result = append(result, pageNodes...)
 		newNodeCount += pageNewNodeCount
@@ -627,8 +632,8 @@ func normalizeCapture(capture Capture) Capture {
 	sort.Slice(capture.Edges, func(i, j int) bool {
 		return lineageEdgeKey(capture.Edges[i]) < lineageEdgeKey(capture.Edges[j])
 	})
-	capture.Warnings = uniqueSortedLineageStrings(capture.Warnings, maxLineageWarnings)
-	capture.RequestIDs = uniqueSortedLineageStrings(capture.RequestIDs, maxLineageWarnings)
+	capture.Warnings, _ = uniqueSortedLineageStrings(capture.Warnings, maxLineageWarnings)
+	capture.RequestIDs, capture.RequestIDsOmitted = uniqueSortedLineageStrings(capture.RequestIDs, maxLineageWarnings)
 	return capture
 }
 
@@ -636,7 +641,7 @@ func lineageNodeKey(node Node) string {
 	return node.MetadataID + "\x00" + node.Kind + "\x00" + node.RESTLUID + "\x00" + node.Name
 }
 
-func uniqueSortedLineageStrings(values []string, limit int) []string {
+func uniqueSortedLineageStrings(values []string, limit int) ([]string, int) {
 	seen := make(map[string]struct{}, len(values))
 	result := make([]string, 0, len(values))
 	for _, value := range values {
@@ -652,9 +657,9 @@ func uniqueSortedLineageStrings(values []string, limit int) []string {
 	}
 	sort.Strings(result)
 	if len(result) > limit {
-		result = result[:limit]
+		return result[:limit], len(result) - limit
 	}
-	return result
+	return result, 0
 }
 
 func requestIDs(response tableau.Response) []string {

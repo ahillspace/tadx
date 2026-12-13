@@ -140,3 +140,16 @@ func TestDeletePreservesMissingTarget(t *testing.T) {
 		t.Fatalf("err=%v calls=%v", err, b.calls)
 	}
 }
+
+func TestDeleteRefusesDefaultDiscoveredDuringRevalidation(t *testing.T) {
+	fresh := pulsemetric.DeleteMetric{LUID: "metric-1", Name: "Updated", DefinitionLUID: "definition-1", IsDefault: new(true)}
+	b := &deleteBackend{targets: []pulsemetric.DeleteMetric{deleteTarget(), fresh}}
+	output, err := delete(t.Context(), b, b, deleteInput())
+	var failure *errs.Error
+	if !errors.As(err, &failure) || failure.ID != "pulse.metric.delete.default" || failure.Outcome != errs.OutcomeNotAttempted {
+		t.Fatalf("err=%v calls=%v", err, b.calls)
+	}
+	if output.Result != nil || !reflect.DeepEqual(output.Plan.Target, fresh) || !reflect.DeepEqual(b.calls, []string{"get:metric-1", "get:metric-1"}) {
+		t.Fatalf("output=%#v calls=%v", output, b.calls)
+	}
+}

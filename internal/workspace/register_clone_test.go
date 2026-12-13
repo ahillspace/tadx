@@ -167,7 +167,7 @@ func TestRegisterHonorsNameOverride(t *testing.T) {
 	if _, err := manager.SetDefault(t.Context(), "override"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspace.Clean(t.Context(), resolved.Root, "all"); err != nil {
+	if _, err := workspace.Clean(t.Context(), resolved, "all"); err != nil {
 		t.Fatalf("registered alias cannot clean its workspace: %v", err)
 	}
 	if _, err := manager.Delete(t.Context(), workspace.DeleteRequest{Expected: resolved}); err != nil {
@@ -313,20 +313,61 @@ func TestCloneRejectsSymlinkedSourceEntry(t *testing.T) {
 	}
 }
 
-func TestCloneRollsBackRootWhenRegistrationFails(t *testing.T) {
-	configPath := newConfig(t)
+func TestCloneChecksRegistrationBeforeReconciliationAndAgainAtCommit(t *testing.T) {
 	base := t.TempDir()
-	manager := workspace.NewManager(configPath, strings.NewReader(strings.Repeat("a", 64)))
-	if _, err := manager.Create(context.Background(), "source", filepath.Join(base, "source")); err != nil {
+	manager := workspace.NewManager(newConfig(t), nil)
+	if _, err := manager.Create(t.Context(), "source", filepath.Join(base, "source")); err != nil {
 		t.Fatal(err)
 	}
-	// Cloning under the already-taken "source" name fails registration; the
-	// staged destination root must be rolled back.
-	cloneRoot := filepath.Join(base, "clone")
-	if _, err := manager.Clone(context.Background(), workspace.CloneRequest{Source: "source", Name: "source", Root: cloneRoot, Reconcile: fixtureReconcile}); err == nil {
-		t.Fatal("Clone() accepted a duplicate name")
+	parent := filepath.Join(base, "new-parent")
+	request := workspace.CloneRequest{Source: "source", Name: "SOURCE", Root: filepath.Join(parent, "clone"), Reconcile: func(context.Context, *workspace.Mutation) error {
+		t.Fatal("known collision reached reconciliation")
+		return nil
+	}}
+	if _, err := manager.Clone(t.Context(), request); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("known collision: %v", err)
 	}
-	if _, err := os.Stat(cloneRoot); !os.IsNotExist(err) {
+	if _, err := os.Stat(parent); !os.IsNotExist(err) {
+		t.Fatalf("known collision created destination parent: %v", err)
+	}
+
+	request.Name = "copy"
+	request.Reconcile = func(ctx context.Context, _ *workspace.Mutation) error {
+		_, err := manager.Create(ctx, "COPY", filepath.Join(base, "concurrent"))
+		return err
+	}
+	if _, err := manager.Clone(t.Context(), request); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("late collision: %v", err)
+	}
+	if _, err := os.Stat(request.Root); !os.IsNotExist(err) {
 		t.Fatalf("failed clone left its root behind: %v", err)
+	}
+}
+
+func TestPreviewRegisterValidatesProposedAliasWithoutWriting(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "config.yaml")
+	manager := workspace.NewManager(path, nil)
+	root := filepath.Join(base, "portable")
+	writeWorkspaceDir(t, root, "oops", "portable")
+	for _, register := range []func(context.Context, string, string) (workspace.Record, error){manager.PreviewRegister, manager.Register} {
+		if _, err := register(t.Context(), "alias", root); err == nil || !strings.Contains(err.Error(), "id") {
+			t.Fatalf("malformed identity: %v", err)
+		}
+	}
+	id := "ws_" + strings.Repeat("a", 32)
+	writeWorkspaceDir(t, root, id, "portable")
+	planned, err := manager.PreviewRegister(t.Context(), "alias", root)
+	if err != nil || planned.Name != "alias" || planned.ID != id {
+		t.Fatalf("preview = %+v, %v", planned, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("preview wrote registry: %v", err)
+	}
+	if _, err := manager.Register(t.Context(), "alias", root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.PreviewRegister(t.Context(), "second", root); err == nil {
+		t.Fatal("preview accepted duplicate identity")
 	}
 }

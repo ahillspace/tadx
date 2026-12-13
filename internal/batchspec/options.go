@@ -15,7 +15,7 @@ type Options struct {
 	// before dispatch, including equivalent ID and exact-name selectors.
 	ResolveTargets bool
 	// RequestIdentity preserves independent read requests with different filters
-	// or projections. Only read-only capabilities use complete request identity.
+	// or projections, including reads with best-effort cache updates.
 	RequestIdentity bool
 	// NativeSelections names repeated rule inputs that execute separate actions
 	// inside one command, without becoming independent target dimensions.

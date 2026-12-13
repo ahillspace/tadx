@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,10 +73,14 @@ func TestAdminUserUpdateVerificationCasesThroughCLI(t *testing.T) {
 	}{
 		{"complete", `email="old@example.com" language="fr"`, `email="new@example.com" language="en"`, []string{"--email", "new@example.com", "--language", "en"}, "updated", []string{"confirmed", "confirmed"}, 1},
 		{"all mismatched", `email="old@example.com" language="fr"`, `email="old@example.com" language="fr"`, []string{"--email", "new@example.com", "--language", "en"}, "not_applied", []string{"mismatch", "mismatch"}, 1},
+		{"unexpected third value", `language="en"`, `language="fr"`, []string{"--language", "es"}, "unverified", []string{"mismatch"}, 1},
+		{"missing prior value", ``, `language=""`, []string{"--language", "es"}, "unverified", []string{"mismatch"}, 1},
 		{"one omitted", `email="old@example.com" language="fr"`, `email="new@example.com"`, []string{"--email", "new@example.com", "--language", "en"}, "partial", []string{"confirmed", "unknown"}, 1},
 		{"all omitted", `email="old@example.com" language="fr"`, ``, []string{"--email", "new@example.com", "--language", "en"}, "unverified", []string{"unknown", "unknown"}, 1},
 		{"explicit empty confirmed", `email="old@example.com"`, `email=""`, []string{"--email", ""}, "updated", []string{"confirmed"}, 1},
 		{"omitted before explicit empty", `language="fr"`, `email="" language="en"`, []string{"--email", "", "--language", "en"}, "updated", []string{"confirmed", "confirmed"}, 1},
+		{"unchanged full name and email clear", `fullName="Alex" email="old@example.com"`, `fullName="Alex" email=""`, []string{"--full-name", "Alex", "--email="}, "updated", []string{"matched", "confirmed"}, 1},
+		{"already cleared", `email=""`, "", []string{"--email="}, "unchanged", nil, 0},
 		{"matched unchanged field", `email="old@example.com" language="fr"`, `email="old@example.com" language="en"`, []string{"--email", "old@example.com", "--language", "en"}, "updated", []string{"matched", "confirmed"}, 1},
 		{"documented auth spelling", `email="old@example.com" authSetting="TableauIdWithMFA"`, `email="new@example.com" authSetting="TableauIdWithMFA"`, []string{"--email", "new@example.com", "--auth-setting", "TableauIDWithMFA"}, "updated", []string{"confirmed", "matched"}, 1},
 		{"preview", `email="old@example.com"`, `email="new@example.com"`, []string{"--email", "new@example.com", "--preview"}, "", nil, 0},
@@ -89,6 +96,12 @@ func TestAdminUserUpdateVerificationCasesThroughCLI(t *testing.T) {
 					_, _ = io.WriteString(w, `<tsResponse><user id="user-2" name="alex" `+tt.before+`/></tsResponse>`)
 				case r.Method == http.MethodPut && r.URL.Path == "/api/3.29/sites/site-1/users/user-2":
 					puts++
+					if tt.name == "unchanged full name and email clear" {
+						body, err := io.ReadAll(r.Body)
+						if err != nil || bytes.Contains(body, []byte("fullName")) || !bytes.Contains(body, []byte(`email=""`)) {
+							t.Errorf("unexpected update XML: %s, %v", body, err)
+						}
+					}
 					w.Header().Set("X-Tableau-Request-Id", "update-request-2")
 					_, _ = io.WriteString(w, `<tsResponse><user id="user-2" name="alex" `+tt.after+`/></tsResponse>`)
 				default:
@@ -137,19 +150,28 @@ func TestAdminUserUpdateVerificationCasesThroughCLI(t *testing.T) {
 			if puts != tt.wantPuts {
 				t.Fatalf("puts=%d output=%s", puts, out.String())
 			}
+			if strings.Contains(out.String(), "Run without --preview") != (tt.name == "preview") {
+				t.Errorf("unexpected preview instructions: %s", out.String())
+			}
 			if tt.name == "preview" {
 				if code != 0 || document.Plan.Mode != "preview" {
 					t.Fatalf("code=%d output=%s", code, out.String())
 				}
 				return
 			}
-			if (code == 0) != (tt.wantStatus == "updated") || document.Result.Status != tt.wantStatus || len(document.Result.FieldResults) != len(tt.wantFields) {
+			if (code == 0) != (tt.wantStatus == "updated" || tt.wantStatus == "unchanged") || document.Result.Status != tt.wantStatus || len(document.Result.FieldResults) != len(tt.wantFields) {
 				t.Fatalf("code=%d output=%s", code, out.String())
 			}
 			for i, want := range tt.wantFields {
 				if document.Result.FieldResults[i].Status != want {
 					t.Errorf("field %d = %s, want %s: %s", i, document.Result.FieldResults[i].Status, want, out.String())
 				}
+			}
+			if tt.wantStatus == "unverified" && document.Error.Outcome != "unknown" {
+				t.Errorf("uncertain result must preserve unknown outcome: %s", out.String())
+			}
+			if tt.wantStatus == "not_applied" && document.Error.Outcome != "not_applied" {
+				t.Errorf("unchanged values must agree with the outcome: %s", out.String())
 			}
 			if tt.name == "one omitted" && (document.Result.FieldResults[1].Actual != nil || document.Error.Outcome != "unknown") {
 				t.Errorf("omitted field not distinguished: %s", out.String())
@@ -189,6 +211,9 @@ func TestAdminUserUpdateRejectsKnownSiteAdministratorFullNameThroughCLI(t *testi
 			}
 			var out bytes.Buffer
 			code := app.Run(t.Context(), args, &out, diagnosticOptions(t, server))
+			if !preview && (strings.Contains(out.String(), "Run without --preview") || !strings.Contains(out.String(), "Remove --full-name")) {
+				t.Errorf("unexpected rejection guidance: %s", out.String())
+			}
 			if puts != 0 || (preview && (code != 0 || callerReads != 0)) || (!preview && (code == 0 || callerReads != 1 || !strings.Contains(out.String(), "unsupported_full_name"))) {
 				t.Fatalf("preview=%t code=%d puts=%d callerReads=%d output=%s", preview, code, puts, callerReads, out.String())
 			}
@@ -280,5 +305,128 @@ func TestAdminUserUpdateSubmittedFailureRetainsUnknownOutcomeThroughCLI(t *testi
 	}
 	if code == 0 || gets != 2 || puts != 1 || result.Output.Result.Status != "unknown" || result.Output.Result.UserLUID != "user-2" || result.Error.Phase != "submission" || result.Error.Outcome != "unknown" || result.Error.TableauRequestID != "submitted-update-1" || result.Error.Retryable == nil || *result.Error.Retryable {
 		t.Fatalf("code=%d gets=%d puts=%d result=%+v output=%s", code, gets, puts, result, out.String())
+	}
+}
+
+func TestAdminUserUpdateRejectsChangedTargetThroughCLI(t *testing.T) {
+	gets := 0
+	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if diagnosticSignIn(w, r) {
+			return
+		}
+		if r.Method != http.MethodGet || r.URL.Path != "/api/3.29/sites/site-1/users/user-2" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected", http.StatusNotFound)
+			return
+		}
+		gets++
+		name := "Original"
+		if gets > 1 {
+			name = "Changed"
+		}
+		_, _ = io.WriteString(w, `<tsResponse><user id="user-2" name="alex" fullName="`+name+`"/></tsResponse>`)
+	}))
+	defer server.Close()
+	var out bytes.Buffer
+	code := app.Run(t.Context(), []string{"admin", "user", "update", "--environment", "test", "--id", "user-2", "--email", "new@example.com", "--json"}, &out, diagnosticOptions(t, server))
+	var doc struct {
+		Error struct {
+			ID, Resource, Phase, Outcome string
+			CorrectiveAction             string `json:"corrective_action"`
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	failure := doc.Error
+	if code != 1 || gets != 2 || failure.ID != "admin.user.update.target_changed" || failure.Resource != "user-2" || failure.Phase != "validation" || failure.Outcome != "not_attempted" || !strings.Contains(failure.CorrectiveAction, "preview") {
+		t.Fatalf("code=%d gets=%d output=%s", code, gets, out.String())
+	}
+}
+
+func TestAdminUserUpdateClearPreviewThroughCLI(t *testing.T) {
+	for _, tt := range []struct {
+		name, before, toon string
+	}{
+		{"known", `email="old@example.com"`, "changes[1]{field,before,after}:\n    email,old@example.com,\"\""},
+		{"omitted", "", "changes[1]{field,after}:\n    email,\"\""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if diagnosticSignIn(w, r) {
+					return
+				}
+				if r.Method != http.MethodGet || r.URL.Path != "/api/3.29/sites/site-1/users/user-2" {
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected", http.StatusNotFound)
+					return
+				}
+				_, _ = io.WriteString(w, `<tsResponse><user id="user-2" name="alex" `+tt.before+`/></tsResponse>`)
+			}))
+			defer server.Close()
+			for _, flags := range [][]string{nil, {"--full"}, {"--json"}, {"--full", "--json"}} {
+				args := append([]string{"admin", "user", "update", "--environment", "test", "--id", "user-2", "--email=", "--preview"}, flags...)
+				var out bytes.Buffer
+				code := app.Run(t.Context(), args, &out, diagnosticOptions(t, server))
+				want := tt.toon
+				if slices.Contains(flags, "--json") {
+					want = `"after":""`
+				}
+				if code != 0 || !strings.Contains(out.String(), want) {
+					t.Errorf("flags=%v code=%d output=%s", flags, code, out.String())
+				}
+			}
+		})
+	}
+}
+
+func TestAdminUserUpdateChecksExactUsernameOnDetailRead(t *testing.T) {
+	for _, tt := range []struct {
+		name, detailName string
+		flags            []string
+	}{
+		{"matching preview", "alex", []string{"--username", "alex", "--preview"}},
+		{"execute", "Alex", []string{"--username", "alex"}},
+		{"preview", "Alex", []string{"--username", "alex", "--preview"}},
+		{"batch", "Alex", []string{"--batch-file"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if diagnosticSignIn(w, r) {
+					return
+				}
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected %s", r.Method)
+				}
+				switch r.URL.Path {
+				case "/api/3.29/sites/site-1/users":
+					_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="`+r.URL.Query().Get("pageSize")+`" totalAvailable="1"/><users><user id="user-2" name="alex"/></users></tsResponse>`)
+				case "/api/3.29/sites/site-1/users/user-2":
+					_, _ = io.WriteString(w, `<tsResponse><user id="user-2" name="`+tt.detailName+`" language="en"/></tsResponse>`)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			args := append([]string{"admin", "user", "update", "--env", "test", "--language", "es", "--json"}, tt.flags...)
+			if tt.name == "batch" {
+				path := filepath.Join(t.TempDir(), "users.json")
+				if err := os.WriteFile(path, []byte(`{"items":[{"username":"alex"}]}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, path)
+			}
+			var output bytes.Buffer
+			code := app.Run(t.Context(), args, &output, diagnosticOptions(t, server))
+			if tt.detailName == "alex" {
+				if code != 0 || !strings.Contains(output.String(), `"luid":"user-2"`) {
+					t.Fatalf("code=%d output=%s", code, output.String())
+				}
+				return
+			}
+			if code != 1 || !strings.Contains(output.String(), "admin.user.update.target_changed") || !strings.Contains(output.String(), "not_attempted") {
+				t.Fatalf("code=%d output=%s", code, output.String())
+			}
+		})
 	}
 }

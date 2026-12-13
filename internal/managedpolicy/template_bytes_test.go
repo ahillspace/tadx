@@ -20,6 +20,11 @@ func TestTemplateExactBytes(t *testing.T) {
 			if err != nil || string(append(data, '\n')) != test.want {
 				t.Fatalf("template=%s error=%v", data, err)
 			}
+			fixture := &fixtureInstaller{}
+			out, err := installWith(t.Context(), InstallResult{Path: "selected/managed-policy.json", Template: test.name}, testCatalog(), fixture)
+			if err != nil || !out.Active || string(fixture.data) != test.want {
+				t.Fatalf("installed template=%s error=%v", fixture.data, err)
+			}
 			empty, err := Template(test.name, nil)
 			if err != nil || empty.AllowedCapabilities == nil || len(empty.AllowedCapabilities) != 0 {
 				t.Fatalf("empty template=%+v error=%v", empty, err)

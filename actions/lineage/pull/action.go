@@ -94,6 +94,14 @@ func Execute(ctx context.Context, resolver Resolver, reader Reader, writer Write
 		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Review the workspace and artifact target, then pull again.")
 		return Output{}, &errs.Error{ID: "lineage.pull.write", Kind: errs.KindOperation, Operation: "lineage.pull", Resource: resource.LUID, Environment: input.Environment, Site: input.Site, Summary: "Lineage artifact write failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction}
 	}
+	// Keep cleanup warnings visible even when capture filled the warning budget.
+	if len(result.Warnings) > 0 {
+		warnings = slices.Concat(result.Warnings, warnings)
+		if len(warnings) > maxWarnings {
+			warningsOmitted += len(warnings) - maxWarnings
+			warnings = warnings[:maxWarnings]
+		}
+	}
 	helpArgs := []string{"catalog", "lineage", "pull", "--kind", publicKind(resource.Kind), "--id", resource.LUID, "--direction", input.Direction, "--depth", fmt.Sprint(input.Depth)}
 	if input.Fields {
 		helpArgs = append(helpArgs, "--fields")
@@ -103,7 +111,7 @@ func Execute(ctx context.Context, resolver Resolver, reader Reader, writer Write
 		Complete: graph.Complete, CountsKnown: countsKnown, Nodes: graph.Nodes, Edges: graph.Edges, Failure: graph.Failure,
 		Warnings: warnings, WarningsOmitted: warningsOmitted,
 		Provenance: Provenance{Environment: input.Environment, Site: input.Site, ServerOrigin: input.ServerOrigin, SiteLUID: input.SiteLUID},
-		RequestIDs: requestIDs, RequestIDsOmitted: requestIDsOmitted,
+		RequestIDs: requestIDs, RequestIDsOmitted: graph.RequestIDsOmitted + requestIDsOmitted,
 		Help: []string{commandhint.Target(input.Environment, input.WorkspaceName, helpArgs...)},
 	}, nil
 }

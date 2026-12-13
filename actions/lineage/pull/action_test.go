@@ -47,13 +47,17 @@ func TestOutputReportsUnknownCountsAndBoundOmissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	output, err := lineagepull.Execute(t.Context(), resolver{resource: lineagepull.Resource{Kind: "flow", LUID: "flow-1", Name: "Daily"}}, reader{graph: lineagepull.Graph{Complete: true, Warnings: warnings, RequestIDs: requests}}, &writer{}, input)
+	w := &writer{warnings: []string{"retained backup"}}
+	output, err := lineagepull.Execute(t.Context(), resolver{resource: lineagepull.Resource{Kind: "flow", LUID: "flow-1", Name: "Daily"}}, reader{graph: lineagepull.Graph{Complete: true, Warnings: warnings, RequestIDs: requests}}, w, input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	full := output.FullOutput().(lineagepull.FullResult)
-	if len(full.Warnings) != 20 || len(full.RequestIDs) != 20 || full.WarningsOmitted != 1 || full.RequestIDsOmitted != 1 {
+	if len(full.Warnings) != 20 || len(full.RequestIDs) != 20 || full.WarningsOmitted != 2 || full.Warnings[0] != "retained backup" || full.RequestIDsOmitted != 1 {
 		t.Fatalf("full = %#v", full)
+	}
+	if len(w.input.Warnings) != 20 || w.input.WarningsOmitted != 1 || w.input.Warnings[0] != "warning-00" {
+		t.Fatalf("capture warnings = %#v", w.input)
 	}
 	unknown := (lineagepull.Output{CountsKnown: false}).CompactOutput().(lineagepull.CompactResult)
 	if unknown.Artifact.NodeCount != nil || unknown.Artifact.EdgeCount != nil {
@@ -111,11 +115,14 @@ func TestFieldsScopeValidationAndOutput(t *testing.T) {
 	}
 }
 
-type writer struct{ input lineagepull.Artifact }
+type writer struct {
+	input    lineagepull.Artifact
+	warnings []string
+}
 
 func (w *writer) WriteLineage(_ context.Context, input lineagepull.Artifact) (lineagepull.ArtifactResult, error) {
 	w.input = input
-	return lineagepull.ArtifactResult{Path: "artifacts/lineage/flow/Daily", LineagePath: "artifacts/lineage/flow/Daily/lineage.json", Fingerprint: "sha256:abc"}, nil
+	return lineagepull.ArtifactResult{Path: "artifacts/lineage/flow/Daily", LineagePath: "artifacts/lineage/flow/Daily/lineage.json", Fingerprint: "sha256:abc", Warnings: w.warnings}, nil
 }
 
 func TestActionCreatesCompactAndBoundedFullProjections(t *testing.T) {

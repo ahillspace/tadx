@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -55,40 +57,71 @@ type Page struct {
 }
 
 // Adapter isolates project identity rules from actions.
-type Adapter struct{ client Client }
+type Adapter struct {
+	client    Client
+	discovery *resolutionPhase
+}
 
 // NewAdapter creates a project resource adapter.
 func NewAdapter(client Client) *Adapter { return &Adapter{client: client} }
 
-type resolutionPhaseKey struct{}
+// DiscoveryPaths shares one lazy hierarchy across read-only lookups.
+type DiscoveryPaths struct{ *Adapter }
+
+// NewDiscoveryPaths creates a resolver for one discovery invocation.
+// The original adapter continues to load fresh state for each resolution phase.
+func NewDiscoveryPaths(adapter *Adapter) *DiscoveryPaths {
+	if adapter == nil {
+		return &DiscoveryPaths{}
+	}
+	return &DiscoveryPaths{&Adapter{client: adapter.client, discovery: &resolutionPhase{}}}
+}
+
+// ResolveProjectPath looks up a display path for an already selected resource.
+// Keep a missing project from being reported as a missing content item.
+func (d *DiscoveryPaths) ResolveProjectPath(ctx context.Context, luid string) (string, error) {
+	luid = strings.TrimSpace(luid)
+	if luid == "" {
+		return "", errors.New("project path resolution requires authoritative LUIDs")
+	}
+	index, err := d.inventory(ctx)
+	if err != nil {
+		return "", err
+	}
+	return index.resolvePath(luid)
+}
+
+type resolutionPhaseKey struct{ adapter *Adapter }
 type resolutionPhase struct {
-	adapter   *Adapter
-	once      sync.Once
-	items     []tableauproject.Project
-	requestID string
-	index     *pathIndex
-	err       error
+	once  sync.Once
+	index *pathIndex
+	err   error
 }
 
 // BeginProjectResolution scopes related lookups to one lazy hierarchy snapshot.
 // Every validation phase, including prewrite revalidation, needs a fresh context.
 func (a *Adapter) BeginProjectResolution(ctx context.Context) context.Context {
-	return context.WithValue(ctx, resolutionPhaseKey{}, &resolutionPhase{adapter: a})
+	return context.WithValue(ctx, resolutionPhaseKey{a}, &resolutionPhase{})
 }
 
-func (a *Adapter) inventory(ctx context.Context) ([]tableauproject.Project, string, *pathIndex, error) {
+func (a *Adapter) inventory(ctx context.Context) (*pathIndex, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, "", nil, err
+		return nil, err
 	}
-	if phase, ok := ctx.Value(resolutionPhaseKey{}).(*resolutionPhase); ok && phase.adapter == a {
-		phase.once.Do(func() {
-			phase.items, phase.requestID, phase.err = a.all(ctx)
-			phase.index = newPathIndex(phase.items)
-		})
-		return phase.items, phase.requestID, phase.index, phase.err
+	phase, _ := ctx.Value(resolutionPhaseKey{a}).(*resolutionPhase)
+	if phase == nil && a != nil {
+		phase = a.discovery
 	}
-	items, requestID, err := a.all(ctx)
-	return items, requestID, newPathIndex(items), err
+	if phase == nil {
+		return a.loadHierarchy(ctx)
+	}
+	phase.once.Do(func() {
+		phase.index, phase.err = a.loadHierarchy(ctx)
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return phase.index, phase.err
 }
 
 // ListProjects returns exactly one validated upstream page.
@@ -136,38 +169,36 @@ func (a *Adapter) resolveProject(ctx context.Context, selector identity.Selector
 	if selector.LUID == "" && strings.TrimSpace(selector.ProjectPath) == "" {
 		return Project{}, errors.New("project LUID or exact project path is required")
 	}
-	items, requestID, index, err := a.inventory(ctx)
+	index, err := a.inventory(ctx)
 	if err != nil {
 		return Project{}, err
 	}
-	if selector.LUID != "" {
-		item, exists := index.byID[string(selector.LUID)]
-		if !exists {
-			_, err := identity.Resolve(selector, nil)
-			return Project{}, err
-		}
+	if item, exists := index.byID[string(selector.LUID)]; exists {
 		path, err := index.resolvePath(item.LUID)
 		if err != nil {
 			return Project{}, err
 		}
 		project := normalize(item, path)
-		project.RequestID = requestID
+		project.RequestID = index.requestID
 		return project, nil
 	}
-	candidates := make([]identity.Candidate, 0, len(items))
-	byLUID := make(map[identity.LUID]Project, len(items))
-	for _, item := range items {
-		path, pathErr := index.resolvePath(item.LUID)
+	if err := index.requireComplete(); err != nil {
+		return Project{}, err
+	}
+	if selector.LUID != "" {
+		_, err := identity.Resolve(selector, nil)
+		return Project{}, err
+	}
+	// Validate paths in LUID order so the first hierarchy error is deterministic.
+	candidates := make([]identity.Candidate, 0, len(index.byID))
+	for _, id := range slices.Sorted(maps.Keys(index.byID)) {
+		path, pathErr := index.resolvePath(id)
 		if pathErr != nil {
 			return Project{}, pathErr
 		}
-		candidate := identity.Candidate{LUID: identity.LUID(item.LUID), Name: item.Name, ProjectPath: path}
-		candidates = append(candidates, candidate)
-		project := normalize(item, path)
-		project.RequestID = requestID
-		byLUID[candidate.LUID] = project
+		candidates = append(candidates, identity.Candidate{LUID: identity.LUID(id), Name: index.byID[id].Name, ProjectPath: path})
 	}
-	if importedAlias && selector.LUID == "" && strings.EqualFold(selector.ProjectPath, "Imported") {
+	if importedAlias && strings.EqualFold(selector.ProjectPath, "Imported") {
 		occupied := false
 		for _, candidate := range candidates {
 			if strings.EqualFold(candidate.ProjectPath, "Imported") {
@@ -183,7 +214,9 @@ func (a *Adapter) resolveProject(ctx context.Context, selector identity.Selector
 	if err != nil {
 		return Project{}, err
 	}
-	return byLUID[resolved.LUID], nil
+	project := normalize(index.byID[string(resolved.LUID)], resolved.ProjectPath)
+	project.RequestID = index.requestID
+	return project, nil
 }
 
 // ResolveProjectPath returns the hierarchy display path for one authoritative LUID.
@@ -200,18 +233,23 @@ func (a *Adapter) ResolveProjectPaths(ctx context.Context, luids []string) (map[
 		return nil, errors.New("project resource adapter is not configured")
 	}
 	if len(luids) == 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return map[string]string{}, nil
 	}
-	_, _, index, err := a.inventory(ctx)
+	for _, id := range luids {
+		if strings.TrimSpace(id) == "" {
+			return nil, errors.New("project path resolution requires authoritative LUIDs")
+		}
+	}
+	index, err := a.inventory(ctx)
 	if err != nil {
 		return nil, err
 	}
 	paths := make(map[string]string, len(luids))
 	for _, luid := range luids {
 		luid = strings.TrimSpace(luid)
-		if luid == "" {
-			return nil, errors.New("project path resolution requires authoritative LUIDs")
-		}
 		if _, exists := paths[luid]; exists {
 			continue
 		}
@@ -224,93 +262,45 @@ func (a *Adapter) ResolveProjectPaths(ctx context.Context, luids []string) (map[
 	return paths, nil
 }
 
-// DiscoveryPaths is a lazy immutable hierarchy for one discovery invocation.
-// Create a fresh instance per invocation; mutation resolution never uses it.
-type DiscoveryPaths struct {
-	adapter    *Adapter
-	once       sync.Once
-	paths      map[string]string
-	pathErrors map[string]error
-	err        error
-}
-
-func NewDiscoveryPaths(adapter *Adapter) *DiscoveryPaths { return &DiscoveryPaths{adapter: adapter} }
-
-func (r *DiscoveryPaths) ResolveProjectPaths(ctx context.Context, luids []string) (map[string]string, error) {
-	if r == nil || r.adapter == nil {
-		return nil, errors.New("discovery project resolver is not configured")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(luids) == 0 {
-		return map[string]string{}, nil
-	}
-	for _, id := range luids {
-		if strings.TrimSpace(id) == "" {
-			return nil, errors.New("project path resolution requires authoritative LUIDs")
-		}
-	}
-	r.once.Do(func() {
-		items, _, err := r.adapter.all(ctx)
-		if err != nil {
-			r.err = err
-			return
-		}
-		index := newPathIndex(items)
-		r.paths = make(map[string]string, len(items))
-		r.pathErrors = make(map[string]error)
-		for _, item := range items {
-			path, err := index.resolvePath(item.LUID)
-			if err != nil {
-				r.pathErrors[item.LUID] = err
-			} else {
-				r.paths[item.LUID] = path
-			}
-		}
-	})
-	if r.err != nil {
-		return nil, r.err
-	}
-	paths := make(map[string]string, len(luids))
-	for _, id := range luids {
-		id = strings.TrimSpace(id)
-		if err := r.pathErrors[id]; err != nil {
-			return nil, err
-		}
-		path, ok := r.paths[id]
-		if !ok {
-			return nil, fmt.Errorf("project %q references a missing parent", id)
-		}
-		paths[id] = path
-	}
-	return paths, nil
-}
-
 // FindProjectCollisions returns case-insensitive sibling-name collisions.
 func (a *Adapter) FindProjectCollisions(ctx context.Context, name, parentLUID string) ([]Project, error) {
 	nameKey := identity.CollisionNameKey(name)
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("project collision check requires a name")
 	}
-	items, requestID, index, err := a.inventory(ctx)
+	index, err := a.inventory(ctx)
 	if err != nil {
 		return nil, err
 	}
-	matches := make([]Project, 0, 1)
-	for _, item := range items {
-		if identity.CollisionNameKey(item.Name) != nameKey || item.ParentLUID != parentLUID {
+	if err := index.requireComplete(); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for id, item := range index.byID {
+		if identity.CollisionNameKey(item.Name) != nameKey {
 			continue
 		}
-		path, pathErr := index.resolvePath(item.LUID)
+		possibleSibling := item.ParentLUID == parentLUID
+		if item.MissingParent() {
+			// A nested row may belong to any parent, but never to the root.
+			// Keep it for path validation in deterministic LUID order.
+			possibleSibling = parentLUID != ""
+		}
+		if possibleSibling {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	matches := make([]Project, 0, len(ids))
+	for _, id := range ids {
+		path, pathErr := index.resolvePath(id)
 		if pathErr != nil {
 			return nil, pathErr
 		}
-		project := normalize(item, path)
-		project.RequestID = requestID
+		project := normalize(index.byID[id], path)
+		project.RequestID = index.requestID
 		matches = append(matches, project)
 	}
-	sort.Slice(matches, func(left, right int) bool { return matches[left].LUID < matches[right].LUID })
 	return matches, nil
 }
 
@@ -318,9 +308,11 @@ func (a *Adapter) FindProjectCollisions(ctx context.Context, name, parentLUID st
 // mutation response without waiting for the new identity to enter the search index.
 func (a *Adapter) NormalizeMutationProject(ctx context.Context, item tableauproject.Project) (Project, error) {
 	item.LUID = strings.TrimSpace(item.LUID)
-	item.Name = strings.TrimSpace(item.Name)
-	if item.LUID == "" || item.Name == "" {
+	if item.LUID == "" || strings.TrimSpace(item.Name) == "" {
 		return Project{}, errors.New("project mutation returned an incomplete authoritative identity")
+	}
+	if item.MissingParent() {
+		return Project{}, fmt.Errorf("nested project %q omitted its parent identity", item.LUID)
 	}
 	path := item.Name
 	if item.ParentLUID != "" {
@@ -333,44 +325,37 @@ func (a *Adapter) NormalizeMutationProject(ctx context.Context, item tableauproj
 	return normalize(item, path), nil
 }
 
-func (a *Adapter) all(ctx context.Context) ([]tableauproject.Project, string, error) {
+func (a *Adapter) loadHierarchy(ctx context.Context) (*pathIndex, error) {
 	if a == nil || a.client == nil {
-		return nil, "", errors.New("project resource adapter is not configured")
+		return nil, errors.New("project resource adapter is not configured")
 	}
 	byLUID := make(map[string]tableauproject.Project)
-	requestID := ""
 	expectedTotal, expectedSize := -1, -1
 	for pageNumber := 1; pageNumber <= 1000; pageNumber++ {
 		page, err := a.client.List(ctx, tableauproject.ListRequest{PageNumber: pageNumber, PageSize: resolutionPageSize})
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		requestID = page.TableauRequestID
 		if err := validatePage(page, pageNumber, resolutionPageSize); err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		if expectedTotal < 0 {
 			expectedTotal, expectedSize = page.Total, page.Size
 		} else if page.Total != expectedTotal {
-			return nil, "", fmt.Errorf("project pagination total changed from %d to %d", expectedTotal, page.Total)
+			return nil, fmt.Errorf("project pagination total changed from %d to %d", expectedTotal, page.Total)
 		} else if page.Size != expectedSize {
-			return nil, "", fmt.Errorf("project pagination size changed from %d to %d", expectedSize, page.Size)
+			return nil, fmt.Errorf("project pagination size changed from %d to %d", expectedSize, page.Size)
 		}
 		for _, item := range page.Items {
 			if err := recordProject(byLUID, item); err != nil {
-				return nil, "", err
+				return nil, err
 			}
 		}
 		if pageNumber*page.Size >= page.Total {
-			items := make([]tableauproject.Project, 0, len(byLUID))
-			for _, item := range byLUID {
-				items = append(items, item)
-			}
-			sort.Slice(items, func(i, j int) bool { return items[i].LUID < items[j].LUID })
-			return items, requestID, nil
+			return &pathIndex{byID: byLUID, total: expectedTotal, paths: make(map[string]string), requestID: page.TableauRequestID}, nil
 		}
 	}
-	return nil, "", errors.New("project hierarchy exceeded the 1000-page resolution bound")
+	return nil, errors.New("project hierarchy exceeded the 1000-page resolution bound")
 }
 
 func validatePage(page tableauproject.Page, requestedNumber, requestedSize int) error {
@@ -389,11 +374,10 @@ func validatePage(page tableauproject.Page, requestedNumber, requestedSize int) 
 
 func recordProject(items map[string]tableauproject.Project, item tableauproject.Project) error {
 	item.LUID = strings.TrimSpace(item.LUID)
-	item.Name = strings.TrimSpace(item.Name)
-	if item.LUID == "" || item.Name == "" {
+	if item.LUID == "" || strings.TrimSpace(item.Name) == "" {
 		return errors.New("project list returned an incomplete authoritative identity")
 	}
-	if current, exists := items[item.LUID]; exists && current != item {
+	if current, exists := items[item.LUID]; exists && !reflect.DeepEqual(current, item) {
 		return fmt.Errorf("Tableau project list returned conflicting records for LUID %q", item.LUID)
 	}
 	items[item.LUID] = item
@@ -401,9 +385,20 @@ func recordProject(items map[string]tableauproject.Project, item tableauproject.
 }
 
 type pathIndex struct {
-	mu    sync.Mutex
-	byID  map[string]tableauproject.Project
-	paths map[string]string
+	requestID string
+	mu        sync.Mutex
+	byID      map[string]tableauproject.Project
+	total     int
+	paths     map[string]string
+}
+
+// Agreeing duplicates establish a known LUID, but can hide another project
+// when checking for a unique path, a missing ID or an available sibling name.
+func (i *pathIndex) requireComplete() error {
+	if len(i.byID) != i.total {
+		return fmt.Errorf("project hierarchy is incomplete: received %d distinct projects, expected %d", len(i.byID), i.total)
+	}
+	return nil
 }
 
 func (i *pathIndex) resolvePath(luid string) (string, error) {
@@ -412,24 +407,22 @@ func (i *pathIndex) resolvePath(luid string) (string, error) {
 	return i.path(luid, make(map[string]bool))
 }
 
-func newPathIndex(items []tableauproject.Project) *pathIndex {
-	index := &pathIndex{byID: make(map[string]tableauproject.Project, len(items)), paths: make(map[string]string, len(items))}
-	for _, item := range items {
-		index.byID[item.LUID] = item
-	}
-	return index
-}
-
 func (i *pathIndex) path(luid string, visiting map[string]bool) (string, error) {
 	if path, exists := i.paths[luid]; exists {
 		return path, nil
 	}
 	item, exists := i.byID[luid]
 	if !exists {
+		if err := i.requireComplete(); err != nil {
+			return "", err
+		}
 		return "", fmt.Errorf("project %q references a missing parent", luid)
 	}
 	if visiting[luid] {
 		return "", fmt.Errorf("project hierarchy contains a cycle at %q", luid)
+	}
+	if item.MissingParent() {
+		return "", fmt.Errorf("nested project %q omitted its parent identity", luid)
 	}
 	visiting[luid] = true
 	path := item.Name

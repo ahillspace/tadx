@@ -55,36 +55,37 @@ func newProjectCreate(deps Dependencies) *cobra.Command {
 	var input projectops.CreateInput
 	var parentLUID, parentPath string
 	var preview bool
-	command := &cobra.Command{
-		Use: "create", Short: "Create one project.",
-		Annotations: map[string]string{"tadx.capability": "project.create"},
-		Args: func(command *cobra.Command, args []string) error {
-			if err := noContentArgs("project.create")(command, args); err != nil {
+	command := mutationCommand("project.create", "create", "Create one project.", func(command *cobra.Command) error {
+		if input.Environment == "" || input.Name == "" {
+			return clierr.Usage("project.create", errors.New("--environment and --name are required"))
+		}
+		hasID, hasPath := command.Flags().Changed("parent-id"), command.Flags().Changed("parent")
+		if hasID && hasPath {
+			return clierr.Usage("project.create", errors.New("use at most one of --parent-id or --parent"))
+		}
+		if batchinput.Active(command.Context()) {
+			if err := projectops.ValidateCreateInput(input); err != nil {
 				return err
 			}
-			if input.Environment == "" || input.Name == "" {
-				return clierr.Usage("project.create", errors.New("--environment and --name are required"))
+		}
+		input.SetParentSelector(parentLUID, parentPath)
+		if hasID || hasPath {
+			if err := input.ValidateParentSelector(); err != nil {
+				return err
 			}
-			if parentLUID != "" && parentPath != "" {
-				return clierr.Usage("project.create", errors.New("use at most one of --parent-id or --parent"))
+			if err := batchinput.Reference(command.Context(), deps.BatchTargets, input.Environment, "project", &input.ParentSelector); err != nil {
+				return err
 			}
-			input.SetParentSelector(parentLUID, parentPath)
-			if parentLUID != "" || parentPath != "" {
-				if err := batchinput.Reference(command.Context(), deps.BatchTargets, input.Environment, "project", &input.ParentSelector); err != nil {
-					return err
-				}
-			}
-			batchinput.Record(command.Context(), batchinput.NamedTarget(input.Environment, input.Site, "project", string(input.ParentSelector.LUID), input.Name))
-			return nil
-		},
-		RunE: func(command *cobra.Command, _ []string) error {
-			result, err := deps.ProjectCreator.CreateProject(command.Context(), input, preview)
-			if err != nil {
-				return clierr.WithOutput(result, err)
-			}
-			return deps.Renderer.Render(result)
-		},
-	}
+		}
+		batchinput.Record(command.Context(), batchinput.NamedTarget(input.Environment, input.Site, "project", string(input.ParentSelector.LUID), input.Name))
+		return nil
+	}, func(command *cobra.Command) error {
+		result, err := deps.ProjectCreator.CreateProject(command.Context(), input, preview)
+		if err != nil {
+			return clierr.WithOutput(result, err)
+		}
+		return deps.Renderer.Render(result)
+	})
 	command.Flags().StringVar(&input.Environment, "environment", "", "explicit write environment alias")
 	command.Flags().StringVar(&input.Name, "name", "", "exact new project name")
 	command.Flags().StringVar(&input.Description, "description", "", "project description")
@@ -99,39 +100,36 @@ func newProjectUpdate(deps Dependencies) *cobra.Command {
 	var input projectops.UpdateInput
 	var projectLUID, projectPath, name, description, contentPermissions string
 	var preview bool
-	command := &cobra.Command{
-		Use: "update", Short: "Update one exact project.",
-		Annotations: map[string]string{"tadx.capability": "project.update"},
-		Args: func(command *cobra.Command, args []string) error {
-			if err := noContentArgs("project.update")(command, args); err != nil {
+	command := mutationCommand("project.update", "update", "Update one exact project.", func(command *cobra.Command) error {
+		if input.Environment == "" || (projectLUID == "") == (projectPath == "") {
+			return clierr.Usage("project.update", errors.New("--environment and exactly one of --id or --project are required"))
+		}
+		if !(command.Flags().Changed("name") || command.Flags().Changed("new-name")) && !command.Flags().Changed("description") && !command.Flags().Changed("content-permissions") {
+			return clierr.Usage("project.update", errors.New("at least one metadata change is required"))
+		}
+		input.SetSelector(projectLUID, projectPath)
+		if command.Flags().Changed("name") || command.Flags().Changed("new-name") {
+			input.Name = &name
+		}
+		if command.Flags().Changed("description") {
+			input.Description = &description
+		}
+		if command.Flags().Changed("content-permissions") {
+			input.ContentPermissions = &contentPermissions
+		}
+		if batchinput.Active(command.Context()) {
+			if err := projectops.ValidateUpdateInput(input); err != nil {
 				return err
 			}
-			if input.Environment == "" || (projectLUID == "") == (projectPath == "") {
-				return clierr.Usage("project.update", errors.New("--environment and exactly one of --id or --project are required"))
-			}
-			if !(command.Flags().Changed("name") || command.Flags().Changed("new-name")) && !command.Flags().Changed("description") && !command.Flags().Changed("content-permissions") {
-				return clierr.Usage("project.update", errors.New("at least one metadata change is required"))
-			}
-			input.SetSelector(projectLUID, projectPath)
-			if command.Flags().Changed("name") || command.Flags().Changed("new-name") {
-				input.Name = &name
-			}
-			if command.Flags().Changed("description") {
-				input.Description = &description
-			}
-			if command.Flags().Changed("content-permissions") {
-				input.ContentPermissions = &contentPermissions
-			}
-			return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "project", &input.Selector)
-		},
-		RunE: func(command *cobra.Command, _ []string) error {
-			result, err := deps.ProjectUpdater.UpdateProject(command.Context(), input, preview)
-			if err != nil {
-				return clierr.WithOutput(result, err)
-			}
-			return deps.Renderer.Render(result)
-		},
-	}
+		}
+		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "project", &input.Selector)
+	}, func(command *cobra.Command) error {
+		result, err := deps.ProjectUpdater.UpdateProject(command.Context(), input, preview)
+		if err != nil {
+			return clierr.WithOutput(result, err)
+		}
+		return deps.Renderer.Render(result)
+	})
 	command.Flags().StringVar(&input.Environment, "environment", "", "explicit write environment alias")
 	command.Flags().StringVar(&projectLUID, "id", "", "authoritative project LUID")
 	command.Flags().StringVar(&projectLUID, "project-id", "", "legacy alias for --id")
@@ -149,26 +147,21 @@ func newProjectUpdate(deps Dependencies) *cobra.Command {
 func newProjectDelete(deps Dependencies) *cobra.Command {
 	var input projectops.DeleteInput
 	var preview bool
-	command := &cobra.Command{
-		Use: "delete", Short: "Delete one exact project.",
-		Annotations: map[string]string{"tadx.capability": "project.delete"},
-		Args: func(command *cobra.Command, args []string) error {
-			if err := noContentArgs("project.delete")(command, args); err != nil {
-				return err
-			}
-			if input.Environment == "" || input.ProjectLUID == "" {
-				return clierr.Usage("project.delete", errors.New("--environment and --id are required"))
-			}
-			return nil
-		},
-		RunE: func(command *cobra.Command, _ []string) error {
-			result, err := deps.ProjectDeleter.DeleteProject(command.Context(), input, preview)
-			if err != nil {
-				return clierr.WithOutput(result, err)
-			}
-			return deps.Renderer.Render(result)
-		},
-	}
+	command := mutationCommand("project.delete", "delete", "Delete one exact project.", func(command *cobra.Command) error {
+		if input.Environment == "" || input.ProjectLUID == "" {
+			return clierr.Usage("project.delete", errors.New("--environment and --id are required"))
+		}
+		if batchinput.Active(command.Context()) {
+			return projectops.ValidateDeleteInput(input)
+		}
+		return nil
+	}, func(command *cobra.Command) error {
+		result, err := deps.ProjectDeleter.DeleteProject(command.Context(), input, preview)
+		if err != nil {
+			return clierr.WithOutput(result, err)
+		}
+		return deps.Renderer.Render(result)
+	})
 	command.Flags().StringVar(&input.Environment, "environment", "", "explicit write environment alias")
 	command.Flags().StringVar(&input.ProjectLUID, "id", "", "authoritative project LUID")
 	command.Flags().StringVar(&input.ProjectLUID, "project-id", "", "legacy alias for --id")

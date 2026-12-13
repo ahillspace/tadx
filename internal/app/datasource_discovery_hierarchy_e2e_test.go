@@ -91,3 +91,35 @@ func TestDatasourceDiscoveryReusesHierarchyOnlyWithinInvocationThroughCLI(t *tes
 		t.Fatal("discovery changed cache state")
 	}
 }
+
+func TestContentSearchSharesProjectHierarchyAcrossTypes(t *testing.T) {
+	hierarchyReads, projectLists := 0, 0
+	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		size := r.URL.Query().Get("pageSize")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/auth/signin"):
+			io.WriteString(w, `{"credentials":{"token":"test-session","site":{"id":"site-1"},"user":{"id":"user-1"}}}`)
+		case strings.HasSuffix(r.URL.Path, "/projects"):
+			if size == "1000" {
+				hierarchyReads++
+			} else {
+				projectLists++
+			}
+			fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="2"/><projects><project id="root" name="Root%d"/><project id="child" name="Orders" parentProjectId="root"/></projects></tsResponse>`, size, hierarchyReads)
+		case strings.HasSuffix(r.URL.Path, "/datasources"):
+			fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="1"/><datasources><datasource id="ds" name="Data" type="hyper"><project id="child" name="Orders"/></datasource></datasources></tsResponse>`, size)
+		case strings.HasSuffix(r.URL.Path, "/flows"):
+			fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="0"/><flows/></tsResponse>`, size)
+		case strings.HasSuffix(r.URL.Path, "/workbooks"):
+			fmt.Fprintf(w, `<tsResponse><pagination pageNumber="1" pageSize="%s" totalAvailable="1"/><workbooks><workbook id="wb" name="Book"><project id="child" name="Orders"/></workbook></workbooks></tsResponse>`, size)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	out := runGroupOneCLI(t, cacheResilienceOptions(t, server), "search", "--type", "content", "--environment", "production", "--full", "--json")
+	if hierarchyReads != 1 || projectLists != 1 || strings.Count(out, "Root1/Orders") != 2 {
+		t.Fatalf("hierarchy reads=%d project lists=%d output=%s", hierarchyReads, projectLists, out)
+	}
+}

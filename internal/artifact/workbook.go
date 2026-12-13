@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ahillspace/tadx/internal/commitguard"
+	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/fsreplace"
 )
 
@@ -138,22 +139,9 @@ func (m *WorkbookManager) Pull(ctx context.Context, input WorkbookPull) (_ Workb
 	if input.Workspace == "" || input.Metadata.TableauID == "" || input.Metadata.Name == "" {
 		return WorkbookPullResult{}, errors.New("workbook artifact requires workspace, Tableau ID, and name")
 	}
-	serverOrigin, err := NormalizeServerOrigin(input.Metadata.SourceServerOrigin)
-	if err != nil {
+	if err := normalizeWorkbookPull(&input); err != nil {
 		return WorkbookPullResult{}, err
 	}
-	input.Metadata.SourceServerOrigin = serverOrigin
-	input.Metadata.SourceSiteLUID = strings.TrimSpace(input.Metadata.SourceSiteLUID)
-	if input.Metadata.SourceSiteLUID == "" {
-		return WorkbookPullResult{}, errors.New("workbook artifact metadata requires source_site_luid")
-	}
-	filename := filepath.Base(input.Filename)
-	nativeExtension := filepath.Ext(filename)
-	extension := strings.ToLower(nativeExtension)
-	if extension != ".twb" && extension != ".twbx" {
-		return WorkbookPullResult{}, fmt.Errorf("unsupported workbook artifact filename %q", input.Filename)
-	}
-	filename = portableComponent(strings.TrimSuffix(filename, nativeExtension), "workbook", maxPortableComponentBytes-len(nativeExtension)) + nativeExtension
 	workspace, err := filepath.Abs(input.Workspace)
 	if err != nil {
 		return WorkbookPullResult{}, err
@@ -161,7 +149,8 @@ func (m *WorkbookManager) Pull(ctx context.Context, input WorkbookPull) (_ Workb
 	if _, err := os.Stat(filepath.Join(workspace, "tadx.yaml")); err != nil {
 		return WorkbookPullResult{}, fmt.Errorf("workspace %q does not contain tadx.yaml", workspace)
 	}
-	handle, err := lockWorkspace(ctx, workspace, defaultDirectoryOperations())
+	operations := defaultDirectoryOperations()
+	handle, err := lockWorkspace(ctx, workspace, operations)
 	if err != nil {
 		return WorkbookPullResult{}, err
 	}
@@ -172,52 +161,76 @@ func (m *WorkbookManager) Pull(ctx context.Context, input WorkbookPull) (_ Workb
 	if err != nil {
 		return WorkbookPullResult{}, err
 	}
-	var warnings []string
-	recoveryWarnings, err := recoverWorkbookRoot(root, defaultDirectoryOperations())
+	warnings, err := recoverWorkbookRoot(root, operations)
 	if err != nil {
 		return WorkbookPullResult{}, err
 	}
-	warnings = append(warnings, recoveryWarnings...)
-	target, existing, err := findBySourceIdentity(root, input.Metadata.SourceServerOrigin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+	prepared, result, err := prepareWorkbook(ctx, root, input, m.now, operations)
 	if err != nil {
 		return WorkbookPullResult{}, err
+	}
+	defer operations.removeAll(prepared.staging)
+	admitted, err := commitguard.Admit(ctx)
+	if err != nil {
+		return WorkbookPullResult{}, err
+	}
+	replacementWarnings, err := replaceDirectory(admitted, workspace, prepared.staging, prepared.target, prepared.original, operations)
+	if err != nil {
+		return WorkbookPullResult{}, err
+	}
+	result.Warnings = append(warnings, result.Warnings...)
+	result.Warnings = append(result.Warnings, replacementWarnings...)
+	return result, nil
+}
+
+func normalizeWorkbookPull(input *WorkbookPull) error {
+	serverOrigin, err := NormalizeServerOrigin(input.Metadata.SourceServerOrigin)
+	if err != nil {
+		return err
+	}
+	input.Metadata.SourceServerOrigin = serverOrigin
+	input.Metadata.SourceSiteLUID = strings.TrimSpace(input.Metadata.SourceSiteLUID)
+	if input.Metadata.SourceSiteLUID == "" {
+		return errors.New("workbook artifact metadata requires source_site_luid")
+	}
+	filename := filepath.Base(input.Filename)
+	nativeExtension := filepath.Ext(filename)
+	extension := strings.ToLower(nativeExtension)
+	if extension != ".twb" && extension != ".twbx" {
+		return fmt.Errorf("unsupported workbook artifact filename %q", input.Filename)
+	}
+	input.Filename = portableComponent(strings.TrimSuffix(filename, nativeExtension), "workbook", maxPortableComponentBytes-len(nativeExtension)) + nativeExtension
+	return nil
+}
+
+func prepareWorkbook(ctx context.Context, root string, input WorkbookPull, now func() time.Time, operations directoryOperations) (preparedDirectory, WorkbookPullResult, error) {
+	origin := input.Metadata.SourceServerOrigin
+	filename := input.Filename
+	target, existing, err := findBySourceIdentity(root, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+	if err != nil {
+		return preparedDirectory{}, WorkbookPullResult{}, err
 	}
 	if target == "" {
-		target = filepath.Join(root, identityComponent(input.Metadata.Name, input.Metadata.SourceServerOrigin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID))
-		if info, statErr := os.Lstat(target); statErr == nil {
-			if err := validateContainedPath(root, target); err != nil {
-				return WorkbookPullResult{}, err
-			}
-			if !info.IsDir() {
-				return WorkbookPullResult{}, fmt.Errorf("artifact path %q is not a managed workbook directory", target)
-			}
-			metadata, readErr := readMetadata(target)
-			if readErr != nil {
-				return WorkbookPullResult{}, fmt.Errorf("artifact path %q is not a managed workbook artifact: %w", target, readErr)
-			}
-			if !sameSourceIdentity(metadata, input.Metadata.SourceServerOrigin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID) {
-				return WorkbookPullResult{}, fmt.Errorf("artifact path %q belongs to a different Tableau source identity", target)
-			}
-			if err := validateManagedWorkbook(target, metadata); err != nil {
-				return WorkbookPullResult{}, fmt.Errorf("artifact path %q is not a managed workbook artifact: %w", target, err)
-			}
-			existing = &metadata
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return WorkbookPullResult{}, statErr
+		target = filepath.Join(root, identityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID))
+		existing, err = inspectWorkbookTarget(root, target, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+		if err != nil {
+			return preparedDirectory{}, WorkbookPullResult{}, err
 		}
 	}
+	var warnings []string
+	var original string
 	if existing != nil {
-		canonical, err := canonicalWorkbookPath(target, existing.CanonicalPayload)
-		if err != nil {
-			return WorkbookPullResult{}, err
+		canonical, pathErr := canonicalWorkbookPath(target, existing.CanonicalPayload)
+		if pathErr != nil {
+			return preparedDirectory{}, WorkbookPullResult{}, pathErr
 		}
-		currentFingerprint, err := fingerprintFile(ctx, canonical)
+		var dirty bool
+		original, dirty, err = pullSnapshot(ctx, canonical, existing.LineageSidecar, existing.LocalBaselineFingerprint)
 		if err != nil {
-			return WorkbookPullResult{}, fmt.Errorf("fingerprint existing canonical workbook: %w", err)
+			return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("snapshot existing workbook artifact: %w", err)
 		}
-		dirty := currentFingerprint != existing.LocalBaselineFingerprint
 		if dirty && !input.Overwrite {
-			return WorkbookPullResult{}, fmt.Errorf("workbook artifact %q is dirty; use --overwrite to replace local edits", target)
+			return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("workbook artifact %q is dirty; use --overwrite to replace local edits", target)
 		}
 		if dirty {
 			warnings = append(warnings, "dirty workbook artifact replaced because --overwrite was provided")
@@ -227,51 +240,71 @@ func (m *WorkbookManager) Pull(ctx context.Context, input WorkbookPull) (_ Workb
 	}
 	baseline, err := fingerprintFile(ctx, input.PayloadPath)
 	if err != nil {
-		return WorkbookPullResult{}, fmt.Errorf("fingerprint downloaded workbook: %w", err)
+		return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("fingerprint downloaded workbook: %w", err)
 	}
 	metadata := input.Metadata
 	metadata.Kind = "workbook"
-	metadata.PulledAt = m.now().UTC().Format(time.RFC3339Nano)
+	metadata.PulledAt = now().UTC().Format(time.RFC3339Nano)
 	metadata.CanonicalPayload = filename
 	metadata.LocalBaselineFingerprint = baseline
 	metadata.sourceSitePresent = true
 	lineage, err := applyWorkbookLineageMetadata(&metadata, input.Lineage, input.LineageCountsKnown)
 	if err != nil {
-		return WorkbookPullResult{}, err
+		return preparedDirectory{}, WorkbookPullResult{}, err
 	}
 	if err := validateWorkbookMetadata(metadata); err != nil {
-		return WorkbookPullResult{}, err
+		return preparedDirectory{}, WorkbookPullResult{}, err
 	}
 	metadataBytes, err := encodeWorkbookMetadata(metadata)
 	if err != nil {
-		return WorkbookPullResult{}, err
+		return preparedDirectory{}, WorkbookPullResult{}, err
 	}
-	view := workbookView(metadata)
 	lineageBytes, err := encodeWorkbookLineage(lineage)
 	if err != nil {
-		return WorkbookPullResult{}, err
+		return preparedDirectory{}, WorkbookPullResult{}, err
 	}
-	operations := defaultDirectoryOperations()
-	staging, err := os.MkdirTemp(root, ".tadx-workbook-stage-")
+	staging, err := os.MkdirTemp(root, stagePrefix)
 	if err != nil {
-		return WorkbookPullResult{}, fmt.Errorf("create artifact staging directory: %w", err)
+		return preparedDirectory{}, WorkbookPullResult{}, fmt.Errorf("create artifact staging directory: %w", err)
 	}
-	defer os.RemoveAll(staging)
 	if err := stagePayload(staging, filename, input.PayloadPath, operations); err != nil {
-		return WorkbookPullResult{}, err
+		_ = operations.removeAll(staging)
+		return preparedDirectory{}, WorkbookPullResult{}, err
 	}
-	if err := writeStagedArtifact(staging, map[string][]byte{"metadata.json": metadataBytes, "lineage.json": lineageBytes, "view.md": []byte(view)}, operations); err != nil {
-		return WorkbookPullResult{}, err
+	if err := writeStagedArtifact(staging, map[string][]byte{"metadata.json": metadataBytes, "lineage.json": lineageBytes, "view.md": []byte(workbookView(metadata))}, operations); err != nil {
+		_ = operations.removeAll(staging)
+		return preparedDirectory{}, WorkbookPullResult{}, err
 	}
-	if _, err := commitguard.Admit(ctx); err != nil {
-		return WorkbookPullResult{}, err
+	return preparedDirectory{target: target, staging: staging, backupPrefix: backupPrefix, original: original}, WorkbookPullResult{
+		ArtifactPath: target, CanonicalPath: filepath.Join(target, filename), LineagePath: filepath.Join(target, "lineage.json"), LineageStatus: metadata.LineageStatus, BaselineFingerprint: baseline, Warnings: warnings,
+	}, nil
+}
+
+func inspectWorkbookTarget(root, target, origin, siteLUID, tableauID string) (*WorkbookMetadata, error) {
+	info, err := os.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	replacementWarnings, err := replaceDirectoryWithOperations(staging, target, operations)
 	if err != nil {
-		return WorkbookPullResult{}, err
+		return nil, err
 	}
-	warnings = append(warnings, replacementWarnings...)
-	return WorkbookPullResult{ArtifactPath: target, CanonicalPath: filepath.Join(target, filename), LineagePath: filepath.Join(target, "lineage.json"), LineageStatus: metadata.LineageStatus, BaselineFingerprint: baseline, Warnings: warnings}, nil
+	if err := validateContainedPath(root, target); err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("artifact path %q is not a managed workbook directory", target)
+	}
+	metadata, err := readMetadata(target)
+	if err != nil {
+		return nil, fmt.Errorf("artifact path %q is not a managed workbook artifact: %w", target, err)
+	}
+	if !sameSourceIdentity(metadata, origin, siteLUID, tableauID) {
+		return nil, fmt.Errorf("artifact path %q belongs to a different Tableau source identity", target)
+	}
+	if err := validateManagedWorkbook(target, metadata); err != nil {
+		return nil, fmt.Errorf("artifact path %q is not a managed workbook artifact: %w", target, err)
+	}
+	return &metadata, nil
 }
 
 func applyWorkbookLineageMetadata(metadata *WorkbookMetadata, lineage LineageDocument, countsKnown bool) (LineageDocument, error) {
@@ -334,22 +367,31 @@ func encodeWorkbookMetadata(metadata WorkbookMetadata) ([]byte, error) {
 	return data, nil
 }
 
-// Read validates the current native workbook and returns its publishable file contract.
-func (m *WorkbookManager) Read(ctx context.Context, path string) (WorkbookArtifact, error) {
+// A selector can name the artifact directory or a file inside it. Payload
+// readers also check the selected file against the canonical file identity.
+func inspectArtifactSelector(kind, path string) (string, os.FileInfo, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return WorkbookArtifact{}, err
+		return "", nil, err
 	}
 	info, err := os.Lstat(absolute)
 	if err != nil {
-		return WorkbookArtifact{}, fmt.Errorf("inspect workbook artifact: %w", err)
+		return "", nil, fmt.Errorf("inspect %s artifact: %w", kind, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return WorkbookArtifact{}, fmt.Errorf("workbook artifact selector %q must not be a symbolic link", path)
+		return "", nil, fmt.Errorf("%s artifact selector %q must not be a symbolic link", kind, path)
 	}
-	directory := absolute
-	if !info.IsDir() {
-		directory = filepath.Dir(absolute)
+	if info.IsDir() {
+		return absolute, info, nil
+	}
+	return filepath.Dir(absolute), info, nil
+}
+
+// Read validates the current native workbook and returns its publishable file contract.
+func (m *WorkbookManager) Read(ctx context.Context, path string) (WorkbookArtifact, error) {
+	directory, info, err := inspectArtifactSelector("workbook", path)
+	if err != nil {
+		return WorkbookArtifact{}, err
 	}
 	metadata, err := readMetadata(directory)
 	if err != nil {
@@ -393,20 +435,9 @@ func (m *WorkbookManager) Read(ctx context.Context, path string) (WorkbookArtifa
 // composition root uses it to default a publish target to the artifact's source
 // before an environment adapter is constructed.
 func (m *WorkbookManager) ReadMetadata(_ context.Context, path string) (WorkbookMetadata, error) {
-	absolute, err := filepath.Abs(path)
+	directory, _, err := inspectArtifactSelector("workbook", path)
 	if err != nil {
 		return WorkbookMetadata{}, err
-	}
-	info, err := os.Lstat(absolute)
-	if err != nil {
-		return WorkbookMetadata{}, fmt.Errorf("inspect workbook artifact: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return WorkbookMetadata{}, fmt.Errorf("workbook artifact selector %q must not be a symbolic link", path)
-	}
-	directory := absolute
-	if !info.IsDir() {
-		directory = filepath.Dir(absolute)
 	}
 	metadata, err := readMetadata(directory)
 	if err != nil {
@@ -538,6 +569,10 @@ func validateWorkbookMetadata(metadata WorkbookMetadata) error {
 }
 
 func findBySourceIdentity(root, serverOrigin, siteLUID, workbookLUID string) (string, *WorkbookMetadata, error) {
+	return findWorkbookIdentity(root, serverOrigin, siteLUID, workbookLUID, false)
+}
+
+func findWorkbookIdentity(root, serverOrigin, siteLUID, workbookLUID string, includeBackups bool) (string, *WorkbookMetadata, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return "", nil, err
@@ -545,7 +580,7 @@ func findBySourceIdentity(root, serverOrigin, siteLUID, workbookLUID string) (st
 	var path string
 	var found *WorkbookMetadata
 	for _, entry := range entries {
-		if hiddenArtifactEntry(entry.Name()) {
+		if !identityLookupEntry(entry, backupPrefix, includeBackups) {
 			continue
 		}
 		// A symbolic link inside the managed artifact root is a tamper or
@@ -585,8 +620,9 @@ func findBySourceIdentity(root, serverOrigin, siteLUID, workbookLUID string) (st
 }
 
 const (
-	backupPrefix = ".tadx-workbook-backup-"
-	stagePrefix  = ".tadx-workbook-stage-"
+	backupPrefix          = ".tadx-workbook-backup-"
+	workbookPendingSuffix = ".pending"
+	stagePrefix           = ".tadx-workbook-stage-"
 )
 
 // recoverWorkbookRoot reconciles the durable state left by any interrupted
@@ -602,7 +638,6 @@ func recoverWorkbookRoot(root string, operations directoryOperations) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	live := map[string]bool{}
 	var backups, stages, warnings []string
 	for _, entry := range entries {
 		name := entry.Name()
@@ -613,21 +648,21 @@ func recoverWorkbookRoot(root string, operations directoryOperations) ([]string,
 		switch {
 		case strings.HasPrefix(name, backupPrefix):
 			backups = append(backups, name)
-			continue
 		case strings.HasPrefix(name, stagePrefix):
 			stages = append(stages, name)
-			continue
-		case hiddenArtifactEntry(name):
-			continue
 		}
-		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
-			continue
+	}
+	live := map[string]bool{}
+	if len(backups) > 0 {
+		for _, entry := range entries {
+			if hiddenArtifactEntry(entry.Name()) || entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+				continue
+			}
+			metadata, err := readMetadata(filepath.Join(root, entry.Name()))
+			if err == nil {
+				live[identityKey(metadata)] = true
+			}
 		}
-		metadata, err := readMetadata(filepath.Join(root, name))
-		if err != nil {
-			continue
-		}
-		live[identityKey(metadata)] = true
 	}
 	for _, name := range stages {
 		if err := operations.removeAll(filepath.Join(root, name)); err != nil {
@@ -644,6 +679,10 @@ func recoverWorkbookRoot(root string, operations directoryOperations) ([]string,
 		}
 		key := identityKey(metadata)
 		if live[key] {
+			if strings.HasSuffix(name, workbookPendingSuffix) {
+				warnings = append(warnings, fmt.Sprintf("unconfirmed workbook backup %q conflicts with a live artifact and was left in place", name))
+				continue
+			}
 			if err := operations.removeAll(backupPath); err != nil {
 				warnings = append(warnings, fmt.Sprintf("committed backup %q could not be removed: %s", name, warningCause(err, "unexpected error")))
 			}
@@ -669,6 +708,13 @@ func recoverWorkbookRoot(root string, operations directoryOperations) ([]string,
 		}
 	}
 	return warnings, nil
+}
+
+// Only move collision checks include backups. Pulls must never select a
+// recovery directory as their live target.
+func identityLookupEntry(entry fs.DirEntry, prefix string, includeBackups bool) bool {
+	return !hiddenArtifactEntry(entry.Name()) ||
+		(includeBackups && strings.HasPrefix(entry.Name(), prefix) && isRealDirectory(entry))
 }
 
 // isRealDirectory reports whether a directory entry is a plain directory. It
@@ -864,28 +910,31 @@ func canonicalWorkbookPath(directory, payload string) (string, error) {
 	if extension != ".twb" && extension != ".twbx" {
 		return "", fmt.Errorf("unsupported workbook canonical payload %q", payload)
 	}
+	return inspectCanonicalPayload("workbook", directory, payload)
+}
+
+func inspectCanonicalPayload(kind, directory, payload string) (string, error) {
 	canonical := filepath.Join(directory, payload)
 	info, err := os.Lstat(canonical)
 	if err != nil {
-		return "", fmt.Errorf("inspect canonical workbook: %w", err)
+		return "", fmt.Errorf("inspect canonical %s: %w", kind, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("workbook canonical payload %q must not be a symbolic link", payload)
+		return "", fmt.Errorf("%s canonical payload %q must not be a symbolic link", kind, payload)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("workbook canonical payload %q must be a regular file", payload)
+		return "", fmt.Errorf("%s canonical payload %q must be a regular file", kind, payload)
 	}
 	resolvedDirectory, err := filepath.EvalSymlinks(directory)
 	if err != nil {
-		return "", fmt.Errorf("resolve workbook artifact directory: %w", err)
+		return "", fmt.Errorf("resolve %s artifact directory: %w", kind, err)
 	}
 	resolvedCanonical, err := filepath.EvalSymlinks(canonical)
 	if err != nil {
-		return "", fmt.Errorf("resolve canonical workbook: %w", err)
+		return "", fmt.Errorf("resolve canonical %s: %w", kind, err)
 	}
-	relative, err := filepath.Rel(resolvedDirectory, resolvedCanonical)
-	if err != nil || filepath.IsAbs(relative) || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("workbook canonical payload %q escapes its artifact directory", payload)
+	if !pathContained(resolvedDirectory, resolvedCanonical) {
+		return "", fmt.Errorf("%s canonical payload %q escapes its artifact directory", kind, payload)
 	}
 	return canonical, nil
 }
@@ -982,44 +1031,88 @@ func writeStagedArtifact(staging string, files map[string][]byte, operations dir
 	return nil
 }
 
-func replaceDirectory(staging, target string) ([]string, error) {
-	return replaceDirectoryWithOperations(staging, target, defaultDirectoryOperations())
-}
-
-func replaceDirectoryWithOperations(staging, target string, operations directoryOperations) ([]string, error) {
+// The original digest comes from the same read as the dirty check. An empty
+// digest means the pull selected a vacant path, never an arbitrary replacement.
+func replaceDirectory(ctx context.Context, workspace, staging, target, original string, operations directoryOperations) ([]string, error) {
 	operations = operations.withDefaults()
 	parent := filepath.Dir(target)
-	if _, err := operations.stat(target); errors.Is(err, os.ErrNotExist) {
-		if err := operations.rename(staging, target); err != nil {
-			return nil, fmt.Errorf("install workbook artifact: %w", err)
+	var backup string
+	restore := func(cause error) error {
+		if err := operations.rename(backup, target); err != nil {
+			cause = fmt.Errorf("%w; restore previous artifact from %q: %w", cause, backup, err)
 		}
 		if err := operations.syncDir(parent); err != nil {
-			return nil, fmt.Errorf("sync workbook artifact root: %w", err)
+			return fmt.Errorf("%w; sync artifact root after rollback: %w", cause, err)
 		}
-		return nil, nil
-	} else if err != nil {
-		return nil, err
+		return cause
 	}
-	backup := filepath.Join(parent, ".tadx-workbook-backup-"+filepath.Base(target)+"-"+uniqueSuffix())
-	if err := operations.rename(target, backup); err != nil {
-		return nil, fmt.Errorf("stage existing workbook artifact: %w", err)
+	if original == "" {
+		if err := requireVacantPullDestination(target); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	} else {
+		// A competing generation may prevent rollback. A matching live
+		// identity alone cannot prove that this replacement committed.
+		backup = filepath.Join(parent, backupPrefix+filepath.Base(target)+"-"+uniqueSuffix()+workbookPendingSuffix)
+		if err := operations.rename(target, backup); err != nil {
+			return nil, fmt.Errorf("stage existing artifact: %w", err)
+		}
+		// Editors do not take the workspace lock. Verify the displaced tree
+		// so even a save immediately before the rename participates.
+		if err := verifyPullSnapshot(ctx, backup, original); err != nil {
+			return nil, restore(err)
+		}
 	}
 	if err := operations.rename(staging, target); err != nil {
-		if restoreErr := operations.rename(backup, target); restoreErr != nil {
-			return nil, fmt.Errorf("install workbook artifact: %w; restore previous workbook artifact from %q: %v", err, backup, restoreErr)
+		err = fmt.Errorf("install artifact: %w", err)
+		if backup != "" {
+			err = restore(err)
 		}
-		return nil, fmt.Errorf("install workbook artifact: %w", err)
+		return nil, err
 	}
 	// Flush the parent directory so both the removal of the old entry and the
-	// creation of the new one are durable before we report success. If a crash
-	// occurs before this point, the recovery sweep reconciles the lone backup.
+	// creation of the new one are durable before we report success.
 	if err := operations.syncDir(parent); err != nil {
-		return nil, fmt.Errorf("sync workbook artifact root: %w", err)
+		return nil, installedArtifactSyncError(workspace, target, backup, err)
 	}
-	if err := operations.removeAll(backup); err != nil {
-		return []string{fmt.Sprintf("workbook artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error"))}, nil
+	if backup != "" {
+		// An open editor can still write to the displaced files during install.
+		// Keep the backup pending so recovery also preserves those changes.
+		if err := verifyPullSnapshot(ctx, backup, original); err != nil {
+			return []string{fmt.Sprintf("artifact replacement committed, but the previous files changed or could not be verified; review backup %q for local edits", filepath.Base(backup))}, nil
+		}
+		if err := operations.removeAll(backup); err != nil {
+			var warnings []string
+			committed := strings.TrimSuffix(backup, workbookPendingSuffix)
+			if markErr := operations.rename(backup, committed); markErr == nil {
+				backup = committed
+			} else {
+				warnings = append(warnings, fmt.Sprintf("could not mark backup %q for cleanup: %s", filepath.Base(backup), warningCause(markErr, "unexpected error")))
+			}
+			return append(warnings, fmt.Sprintf("artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error"))), nil
+		}
 	}
 	return nil, nil
+}
+
+// The rename succeeded. A failed sync leaves durability uncertain and any
+// displaced directory pending, so preserve both locations for recovery.
+func installedArtifactSyncError(workspace, target, backup string, err error) error {
+	detail := fmt.Sprintf("live directory %q", target)
+	action := "Inspect the installed artifact and resolve the filesystem error before pulling again."
+	if backup != "" {
+		detail += fmt.Sprintf(", previous artifact retained at %q", backup)
+		action = "Compare the installed artifact with the retained backup and preserve local edits before pulling again."
+	}
+	return &errs.Error{
+		Kind: errs.KindOperation, Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed,
+		Summary:   "Artifact installed with uncertain durability",
+		Cause:     errs.WithWorkspaceRelativePaths(fmt.Errorf("%s: sync artifact root: %w", detail, err), workspace),
+		Retryable: new(false), CorrectiveAction: action,
+	}
 }
 
 // uniqueSuffix returns a collision-resistant token combining a monotonic
@@ -1040,35 +1133,30 @@ func fingerprint(content []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+const fingerprintBufferSize = 1024 * 1024
+
 func fingerprintFile(ctx context.Context, path string) (string, error) {
+	return fingerprintFileWithBuffer(ctx, path, nil)
+}
+
+func fingerprintFileWithBuffer(ctx context.Context, path string, buffer []byte) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	return fingerprintReader(ctx, file)
+	return fingerprintReader(ctx, file, buffer)
 }
 
-func fingerprintReader(ctx context.Context, reader io.Reader) (string, error) {
-	hash := sha256.New()
-	buffer := make([]byte, 1024*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		count, readErr := reader.Read(buffer)
-		if count > 0 {
-			if _, err := hash.Write(buffer[:count]); err != nil {
-				return "", err
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
-		}
-		if readErr != nil {
-			return "", readErr
-		}
+func fingerprintReader(ctx context.Context, reader io.Reader, buffer []byte) (string, error) {
+	if buffer == nil {
+		buffer = make([]byte, fingerprintBufferSize)
 	}
+	hash := sha256.New()
+	if _, err := io.CopyBuffer(hash, &contextReader{ctx: ctx, reader: reader}, buffer); err != nil {
+		return "", err
+	}
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func safeName(value string) string {
@@ -1174,27 +1262,28 @@ func windowsReservedComponent(value string) bool {
 }
 
 func workbookView(metadata WorkbookMetadata) string {
-	view := fmt.Sprintf("# %s\n\n- Kind: workbook\n- Tableau LUID: `%s`\n- Source server origin: `%s`\n- Source site LUID: `%s`\n- Source environment: `%s`\n- Source site: `%s`\n- Source project: `%s`\n- Pulled at: `%s`\n- Canonical payload: `%s`\n", metadata.Name, metadata.TableauID, metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.SourceEnvironment, metadata.SourceSite, metadata.SourceProjectName, metadata.PulledAt, metadata.CanonicalPayload)
+	var view strings.Builder
+	fmt.Fprintf(&view, "# %s\n\n- Kind: workbook\n- Tableau LUID: `%s`\n- Source server origin: `%s`\n- Source site LUID: `%s`\n- Source environment: `%s`\n- Source site: `%s`\n- Source project: `%s`\n- Pulled at: `%s`\n- Canonical payload: `%s`\n", metadata.Name, metadata.TableauID, metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.SourceEnvironment, metadata.SourceSite, metadata.SourceProjectName, metadata.PulledAt, metadata.CanonicalPayload)
 	if metadata.Portability != "" {
-		view += fmt.Sprintf("- Portability: `%s`\n", metadata.Portability)
+		fmt.Fprintf(&view, "- Portability: `%s`\n", metadata.Portability)
 	}
-	view += fmt.Sprintf("- Dependencies acquired: `%t`\n", metadata.DependenciesAcquired)
+	fmt.Fprintf(&view, "- Dependencies acquired: `%t`\n", metadata.DependenciesAcquired)
 	if metadata.lineagePresent {
-		view += fmt.Sprintf("- Lineage: `%s` (`%s`, depth `%d`)\n", metadata.LineageStatus, metadata.LineageDirection, metadata.LineageDepth)
+		fmt.Fprintf(&view, "- Lineage: `%s` (`%s`, depth `%d`)\n", metadata.LineageStatus, metadata.LineageDirection, metadata.LineageDepth)
 	}
 	if len(metadata.PublishedDatasources) > 0 {
-		view += "\n## Published datasource references\n\n"
+		view.WriteString("\n## Published datasource references\n\n")
 		for _, reference := range metadata.PublishedDatasources {
-			view += fmt.Sprintf("- `%s` %s", reference.LUID, reference.Name)
+			fmt.Fprintf(&view, "- `%s` %s", reference.LUID, reference.Name)
 			if reference.ContentURL != "" {
-				view += fmt.Sprintf(", content URL `%s`", reference.ContentURL)
+				fmt.Fprintf(&view, ", content URL `%s`", reference.ContentURL)
 			}
-			view += fmt.Sprintf(" (source site `%s`)", reference.SourceSite)
+			fmt.Fprintf(&view, " (source site `%s`)", reference.SourceSite)
 			if reference.LocalArtifactPath != "" {
-				view += fmt.Sprintf(" -> `%s`", reference.LocalArtifactPath)
+				fmt.Fprintf(&view, " -> `%s`", reference.LocalArtifactPath)
 			}
-			view += "\n"
+			view.WriteByte('\n')
 		}
 	}
-	return view
+	return view.String()
 }

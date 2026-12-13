@@ -151,11 +151,15 @@ func (c *Client) readLineageFields(ctx context.Context, request CaptureRequest, 
 			if len(seenFields) > total {
 				return protocolError(response, "fieldsConnection returned more nodes than totalCount")
 			}
+			// An earlier page may have retained a later field by reference.
+			if _, known := nodes[id]; !known && len(nodes) >= MaxLineageNodes {
+				continue
+			}
 			field := Node{MetadataID: id, Kind: "field", Name: strings.TrimSpace(raw.Name)}
 			if !addLineageFieldEvidence(field, Edge{FromMetadataID: owner.MetadataID, ToMetadataID: id, Relationship: "contains"}, nodes, restIdentities, edges, capture) {
 				return nil
 			}
-			if len(nodes) >= MaxLineageNodes || len(edges) >= MaxLineageEdges {
+			if len(edges) >= MaxLineageEdges {
 				markLineageFieldBound(capture, len(nodes) >= MaxLineageNodes)
 				return nil
 			}
@@ -165,7 +169,10 @@ func (c *Client) readLineageFields(ctx context.Context, request CaptureRequest, 
 		var continuations []*lineageFieldPages
 		var pageErr error
 		for _, raw := range *fields.Nodes {
-			field := nodes[strings.TrimSpace(raw.ID)]
+			field, retained := nodes[strings.TrimSpace(raw.ID)]
+			if !retained {
+				continue
+			}
 			pages, err := captureLineageFieldRelationships(request, response, raw, field, assetIDs, nodes, restIdentities, edges, capture)
 			continuations = append(continuations, pages...)
 			pageErr = errors.Join(pageErr, err)
@@ -309,10 +316,14 @@ func (p *lineageFieldPages) capturePage(response tableau.Response, connection *l
 		if err := p.visit(response, raw); err != nil {
 			return err
 		}
-		if len(nodes) >= MaxLineageNodes || len(edges) >= MaxLineageEdges {
+		if len(edges) >= MaxLineageEdges {
 			markLineageFieldBound(capture, len(nodes) >= MaxLineageNodes)
 			return nil
 		}
+	}
+	if len(nodes) >= MaxLineageNodes {
+		markLineageFieldBound(capture, true)
+		return nil
 	}
 	if !*connection.PageInfo.HasNextPage {
 		if len(p.seenNodes) != p.total {

@@ -167,9 +167,11 @@ func eligible(options Options) bool {
 			command = arg
 		}
 	}
-	return command != "" && command != "update" && command != "upd" && command != "completion" && command != "cmp" &&
-		command != "cache" && command != "cch" && command != "help" &&
-		!strings.HasPrefix(command, "__complete")
+	switch command {
+	case "", "update", "upd", "version", "ver", "completion", "cmp", "cache", "cch", "help":
+		return false
+	}
+	return !strings.HasPrefix(command, "__complete")
 }
 
 func newerStable(current, latest string) bool {

@@ -10,9 +10,8 @@ import (
 )
 
 type MoveResolver interface {
-	Resolver
 	ProjectResolver
-	CollisionReader
+	ResolveDatasourceMoveSource(context.Context, identity.Selector) (Record, func(projectLUID string) (bool, error), error)
 }
 type Mover interface {
 	MoveDatasource(context.Context, string, string) (MoveResult, error)
@@ -26,11 +25,8 @@ func Move(ctx context.Context, resolver MoveResolver, mover Mover, in MoveInput,
 	if err := moveValidate(in); err != nil {
 		return MoveOutput{}, err
 	}
-	source, destination, err := moveResolve(ctx, resolver, in, in.DatasourceSelector, in.ProjectSelector)
+	source, destination, err := moveResolve(ctx, resolver, in, nil)
 	if err != nil {
-		return MoveOutput{}, err
-	}
-	if err = moveCollision(ctx, resolver, in, source, destination); err != nil {
 		return MoveOutput{}, err
 	}
 	out := MoveOutput{Plan: MovePlan{Mode: "preview", Operation: "datasource.move", Environment: in.Environment, Site: in.Site, Source: moveIdentity(source), Destination: destination, NoOp: source.ProjectLUID == destination.LUID}, Help: []string{"Run without --preview to move this exact datasource."}}
@@ -40,14 +36,7 @@ func Move(ctx context.Context, resolver MoveResolver, mover Mover, in MoveInput,
 	out.Plan.Mode = "execute"
 	out.Help = nil
 	ctx = beginProjectResolution(ctx, resolver)
-	current, currentDestination, err := moveResolve(ctx, resolver, in, identity.Selector{LUID: identity.LUID(source.LUID)}, identity.Selector{LUID: identity.LUID(destination.LUID)})
-	if err != nil {
-		return MoveOutput{}, err
-	}
-	if current.Name != source.Name || current.ProjectLUID != source.ProjectLUID || current.OwnerLUID != source.OwnerLUID || currentDestination.LUID != destination.LUID {
-		return MoveOutput{}, moveOperationError("datasource.move.target_changed", in, source.LUID, "The datasource move source or destination changed during revalidation.", "Review a new preview before moving.", errors.New("datasource move identity changed during revalidation"))
-	}
-	if err = moveCollision(ctx, resolver, in, current, currentDestination); err != nil {
+	if _, _, err := moveResolve(ctx, resolver, in, &out.Plan); err != nil {
 		return MoveOutput{}, err
 	}
 	if out.Plan.NoOp {
@@ -65,32 +54,35 @@ func Move(ctx context.Context, resolver MoveResolver, mover Mover, in MoveInput,
 	out.Help = []string{commandhint.Environment(in.Environment, "content", "datasource", "inspect", "--id", source.LUID)}
 	return out, nil
 }
-func moveResolve(ctx context.Context, resolver MoveResolver, in MoveInput, sourceSelector, projectSelector identity.Selector) (Record, Project, error) {
-	source, err := resolver.ResolveDatasource(ctx, sourceSelector)
-	if err != nil {
-		return Record{}, Project{}, moveOperationError("datasource.move.resolve", in, "", "Datasource resolution failed.", "Review the exact datasource selector, then retry.", err)
+
+func moveResolve(ctx context.Context, resolver MoveResolver, input MoveInput, plan *MovePlan) (Record, Project, error) {
+	if plan != nil {
+		input.DatasourceSelector = identity.Selector{LUID: identity.LUID(plan.Source.LUID)}
+		input.ProjectSelector = identity.Selector{LUID: identity.LUID(plan.Destination.LUID)}
 	}
-	destination, err := resolver.ResolveProject(ctx, projectSelector)
+	source, occupied, err := resolver.ResolveDatasourceMoveSource(ctx, input.DatasourceSelector)
 	if err != nil {
-		return Record{}, Project{}, moveOperationError("datasource.move.project", in, source.LUID, "Destination project resolution failed.", "Review the exact destination project, then retry.", err)
+		return Record{}, Project{}, moveOperationError("datasource.move.resolve", input, "", "Datasource resolution failed.", "Review the exact datasource selector, then retry.", err)
+	}
+	destination, err := resolver.ResolveProject(ctx, input.ProjectSelector)
+	if err != nil {
+		return Record{}, Project{}, moveOperationError("datasource.move.project", input, source.LUID, "Destination project resolution failed.", "Review the exact destination project, then retry.", err)
+	}
+	if plan != nil && (source.Name != plan.Source.Name || source.ProjectLUID != plan.Source.ProjectLUID || source.OwnerLUID != plan.Source.OwnerLUID || destination.LUID != plan.Destination.LUID) {
+		return Record{}, Project{}, moveOperationError("datasource.move.target_changed", input, plan.Source.LUID, "The datasource move source or destination changed during revalidation.", "Review a new preview before moving.", errors.New("datasource move identity changed during revalidation"))
+	}
+	if source.ProjectLUID != destination.LUID {
+		collision, err := occupied(destination.LUID)
+		if err != nil {
+			return Record{}, Project{}, moveOperationError("datasource.move.collision", input, source.LUID, "Datasource collision check failed.", "Review the exact destination before moving.", err)
+		}
+		if collision {
+			return Record{}, Project{}, moveOperationError("datasource.move.collision", input, source.LUID, "The destination already contains this datasource name.", "Rename the datasource or choose another destination.", errors.New("exact datasource name collision in destination project"))
+		}
 	}
 	return source, destination, nil
 }
-func moveCollision(ctx context.Context, resolver MoveResolver, in MoveInput, source Record, destination Project) error {
-	if source.ProjectLUID == destination.LUID {
-		return nil
-	}
-	matches, err := resolver.FindDatasources(ctx, source.Name, destination.LUID)
-	if err != nil {
-		return moveOperationError("datasource.move.collision", in, source.LUID, "Datasource collision check failed.", "Review the exact destination before moving.", err)
-	}
-	for _, match := range matches {
-		if match.LUID != source.LUID {
-			return moveOperationError("datasource.move.collision", in, source.LUID, "The destination already contains this datasource name.", "Rename the datasource or choose another destination.", errors.New("exact datasource name collision in destination project"))
-		}
-	}
-	return nil
-}
+
 func moveValidate(in MoveInput) error {
 	if strings.TrimSpace(in.Environment) == "" || (strings.TrimSpace(in.Site) == "" && !in.TargetResolved) {
 		return moveUsage("environment", "datasource move requires an explicit resolved environment and site")
@@ -122,8 +114,13 @@ func ValidateMoveInput(in MoveInput) error {
 	if in.ProjectSelector.LUID == "" && strings.TrimSpace(in.ProjectSelector.ProjectPath) == "" {
 		return moveUsage("project", "datasource move requires a destination project LUID or exact path")
 	}
-	if in.ProjectSelector.LUID != "" && strings.TrimSpace(in.ProjectSelector.ProjectPath) != "" {
-		return moveUsage("project", "a project LUID cannot be combined with a project path")
+	if in.ProjectSelector.LUID != "" {
+		if strings.TrimSpace(in.ProjectSelector.ProjectPath) != "" {
+			return moveUsage("project", "a project LUID cannot be combined with a project path")
+		}
+		if err := identity.ValidateLUIDShape("destination project", string(in.ProjectSelector.LUID)); err != nil {
+			return moveUsage("project", err.Error())
+		}
 	}
 	return nil
 }

@@ -254,13 +254,17 @@ func (s *previewActionSpy) RemoveAdminGroupMember(_ context.Context, input group
 func (s *previewActionSpy) InspectAdminPermission(_ context.Context, input a_admin_permission_inspect.Input) (a_admin_permission_inspect.Output, error) {
 	panic("unexpected read action")
 }
-func (s *previewActionSpy) CreateAdminPermission(_ context.Context, input permission.Input, preview bool) (permission.Output, error) {
-	s.record(preview)
-	return permission.Output{}, nil
+func (s *previewActionSpy) PrepareAdminPermissionCreate(_ context.Context, input permission.Input, preview bool) (admincli.RunPermissionCapability, error) {
+	return func(context.Context, string) (permission.Output, error) {
+		s.record(preview)
+		return permission.Output{}, nil
+	}, nil
 }
-func (s *previewActionSpy) DeleteAdminPermission(_ context.Context, input permission.Input, preview bool) (permission.Output, error) {
-	s.record(preview)
-	return permission.Output{}, nil
+func (s *previewActionSpy) PrepareAdminPermissionDelete(_ context.Context, input permission.Input, preview bool) (admincli.RunPermissionCapability, error) {
+	return func(context.Context, string) (permission.Output, error) {
+		s.record(preview)
+		return permission.Output{}, nil
+	}, nil
 }
 func (s *previewActionSpy) ListPulseDefinitions(_ context.Context, input pulsedefinition.ListInput) (pulsedefinition.ListOutput, error) {
 	panic("unexpected read action")
@@ -272,7 +276,11 @@ func (s *previewActionSpy) PullPulseDefinition(_ context.Context, input pulsedef
 	panic("unexpected read action")
 }
 
-func (s *previewActionSpy) PublishPulseDefinition(_ context.Context, input pulsedefinition.PublishInput) (pulsedefinition.PublishOutput, error) {
+func (*previewActionSpy) PreparePulseDefinitionPublish(context.Context, *pulsedefinition.PublishInput) (pulsedefinition.PublishPlan, error) {
+	return pulsedefinition.PublishPlan{}, nil
+}
+
+func (s *previewActionSpy) PublishPulseDefinition(_ context.Context, input pulsedefinition.PublishInput, _ pulsedefinition.PublishPlan) (pulsedefinition.PublishOutput, error) {
 	s.record(input.Preview)
 	return pulsedefinition.PublishOutput{}, nil
 }
@@ -415,7 +423,7 @@ func TestEveryRemoteMutationDispatchesPreviewWithoutWrites(t *testing.T) {
 		"admin.group.update":        "--id group --name Renamed",
 		"admin.permission.create":   "--kind workbook --id book --principal-type user --principal-id user --capability Read --mode Allow",
 		"admin.permission.delete":   "--kind workbook --id book --principal-type user --principal-id user --capability Read --mode Allow",
-		"admin.user.create":         "--name person@example.com --site-role Unlicensed",
+		"admin.user.create":         "--name person@example.com --site-role Unlicensed --auth-setting SAML",
 		"admin.user.delete":         "--id user",
 		"admin.user.update":         "--id user --site-role Unlicensed",
 		"datasource.delete":         "--id source",

@@ -18,6 +18,9 @@ import (
 )
 
 func TestPulseCreateValidationThroughCLI(t *testing.T) {
+	const first = `{"definitions":[{"metadata":{"id":"other","name":"Metric"},"specification":{"datasource":{"id":"ds-2"}}}],"next_page_token":"next"}`
+	const overlap = `{"definitions":[{"metadata":{"id":"other","name":"Metric"},"specification":{"datasource":{"id":"ds-2"}}}]}`
+	const stalled = `{"definitions":[],"next_page_token":"next"}`
 	for _, test := range []struct {
 		name        string
 		measure     string
@@ -25,7 +28,13 @@ func TestPulseCreateValidationThroughCLI(t *testing.T) {
 		dimensions  []string
 		extra       []string
 		wantError   string
+		pages       []string
 	}{
+		{name: "collision distinct pages", measure: "Revenue", aggregation: "SUM", dimensions: []string{"Region"}, pages: []string{first, `{"definitions":[{"metadata":{"id":"existing","name":"Other"},"specification":{"datasource":{"id":"ds-1"}}}]}`}},
+		{name: "collision overlapping pages", measure: "Revenue", aggregation: "SUM", dimensions: []string{"Region"}, pages: []string{first, overlap}, wantError: "pulse.definition.create.collision"},
+		{name: "collision stalled token", measure: "Revenue", aggregation: "SUM", dimensions: []string{"Region"}, pages: []string{stalled, stalled}, wantError: "pulse.definition.create.collision"},
+		{name: "collision token cycle", measure: "Revenue", aggregation: "SUM", dimensions: []string{"Region"}, pages: []string{stalled, `{"definitions":[],"next_page_token":"third"}`, stalled}, wantError: "pulse.definition.create.collision"},
+		{name: "collision blank token", measure: "Revenue", aggregation: "SUM", dimensions: []string{"Region"}, pages: []string{`{"definitions":[],"next_page_token":" "}`}, wantError: "pulse.definition.create.collision"},
 		{name: "dimension count", measure: "Customer ID", aggregation: "COUNT", dimensions: []string{"Region"}},
 		{name: "dimension distinct count", measure: "Customer ID", aggregation: "COUNT_DISTINCT", dimensions: []string{"Region"}},
 		{name: "stable dimension order", measure: "Revenue", aggregation: "SUM", dimensions: []string{"Region", " Category ", "Region"}},
@@ -70,8 +79,12 @@ func TestPulseCreateValidationThroughCLI(t *testing.T) {
 						{"fieldName":"Duplicate ID","dataType":"STRING","fieldRole":"DIMENSION"}
 					]}`)
 				case r.Method == http.MethodGet && r.URL.Path == "/api/-/pulse/definitions":
+					page := `{"definitions":[]}`
+					if len(test.pages) != 0 {
+						page = test.pages[collisionReads%len(test.pages)]
+					}
 					collisionReads++
-					_, _ = io.WriteString(w, `{"definitions":[]}`)
+					_, _ = io.WriteString(w, page)
 				case r.Method == http.MethodPost && r.URL.Path == "/api/-/pulse/definitions":
 					creates++
 					if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
@@ -102,6 +115,9 @@ func TestPulseCreateValidationThroughCLI(t *testing.T) {
 			options := withSiteMutationConsent(t, app.Options{ConfigPath: configPath, HTTPClient: server.Client()}, true)
 			var stdout bytes.Buffer
 			code := app.Run(context.Background(), append(append([]string(nil), args...), "--preview"), &stdout, options)
+			if len(test.pages) != 0 && collisionReads != len(test.pages) {
+				t.Fatalf("preview read %d collision pages, want %d", collisionReads, len(test.pages))
+			}
 			if test.wantError != "" {
 				if code == 0 || !strings.Contains(stdout.String(), test.wantError) || creates != 0 {
 					t.Fatalf("preview code=%d creates=%d output=%s; want %q", code, creates, stdout.String(), test.wantError)
@@ -121,7 +137,7 @@ func TestPulseCreateValidationThroughCLI(t *testing.T) {
 			if code != 0 || creates != 1 {
 				t.Fatalf("create code=%d creates=%d output=%s", code, creates, stdout.String())
 			}
-			if fieldReads != 2 || collisionReads != 2 {
+			if fieldReads != 2 || collisionReads != 2*max(1, len(test.pages)) {
 				t.Fatalf("preview plus fresh execute must each validate once: fields=%d collisions=%d", fieldReads, collisionReads)
 			}
 			wantDimensions := []string{"Region"}

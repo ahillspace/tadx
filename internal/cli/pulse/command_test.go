@@ -39,7 +39,11 @@ func (*actions) PullPulseDefinition(context.Context, pulsedefinition.PullInput) 
 	return pulsedefinition.PullOutput{}, nil
 }
 
-func (a *actions) PublishPulseDefinition(_ context.Context, input pulsedefinition.PublishInput) (pulsedefinition.PublishOutput, error) {
+func (*actions) PreparePulseDefinitionPublish(context.Context, *pulsedefinition.PublishInput) (pulsedefinition.PublishPlan, error) {
+	return pulsedefinition.PublishPlan{}, nil
+}
+
+func (a *actions) PublishPulseDefinition(_ context.Context, input pulsedefinition.PublishInput, _ pulsedefinition.PublishPlan) (pulsedefinition.PublishOutput, error) {
 	a.definitionPublishInput = input
 	return pulsedefinition.PublishOutput{}, nil
 }

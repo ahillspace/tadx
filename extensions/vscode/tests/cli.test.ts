@@ -231,3 +231,13 @@ test('runner bounds combined output, timeout, and cancellation', async () => {
   await assert.rejects(runCommand(process.execPath, ['-e', 'process.exit(0)'], { signal: controller.signal }),
     (error: unknown) => error instanceof TadxError && error.reason === 'aborted');
 });
+
+test('invalid executable settings fail at invocation without starting a process', async () => {
+  let calls = 0;
+  for (const path of ['', '   ', 'bad\0path', 'bad\npath']) {
+    const client = new TadxClient(path, { runner: async () => { calls++; throw new Error('Unexpected invocation'); } });
+    await assert.rejects(client.version(), { reason: 'start' });
+    await assert.rejects(client.checkCompatibility(), { reason: 'start' });
+  }
+  assert.equal(calls, 0);
+});

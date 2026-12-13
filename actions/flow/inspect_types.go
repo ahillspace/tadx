@@ -91,18 +91,14 @@ func (o InspectOutput) CacheFlow() InspectFlow {
 	return InspectFlow{LUID: item.LUID, Name: item.Name, ProjectLUID: item.ProjectLUID, ProjectPath: item.ProjectPath, FileType: item.FileType, UpdatedAt: item.UpdatedAt, Description: item.Description, OwnerLUID: item.OwnerLUID, CreatedAt: item.CreatedAt, Tags: append([]string(nil), item.Tags...), Parameters: append([]InspectParameter(nil), item.Parameters...), OutputSteps: append([]InspectOutputStep(nil), item.OutputSteps...), RequestID: item.RequestID}
 }
 func (o InspectOutput) FullOutput() any {
+	// Limit the receiver copy before CacheFlow copies the detail slices.
+	item := o.Flow
+	o.Flow.Tags = item.Tags[:min(len(item.Tags), inspectDetailLimit)]
+	o.Flow.Parameters = item.Parameters[:min(len(item.Parameters), inspectDetailLimit)]
+	o.Flow.OutputSteps = item.OutputSteps[:min(len(item.OutputSteps), inspectDetailLimit)]
 	flow := o.CacheFlow()
-	if len(flow.Tags) > inspectDetailLimit {
-		flow.TagsOmitted = len(flow.Tags) - inspectDetailLimit
-		flow.Tags = flow.Tags[:inspectDetailLimit]
-	}
-	if len(flow.Parameters) > inspectDetailLimit {
-		flow.ParametersOmitted = len(flow.Parameters) - inspectDetailLimit
-		flow.Parameters = flow.Parameters[:inspectDetailLimit]
-	}
-	if len(flow.OutputSteps) > inspectDetailLimit {
-		flow.OutputStepsOmitted = len(flow.OutputSteps) - inspectDetailLimit
-		flow.OutputSteps = flow.OutputSteps[:inspectDetailLimit]
-	}
+	flow.TagsOmitted = len(item.Tags) - len(flow.Tags)
+	flow.ParametersOmitted = len(item.Parameters) - len(flow.Parameters)
+	flow.OutputStepsOmitted = len(item.OutputSteps) - len(flow.OutputSteps)
 	return InspectFullResult{Status: o.Status, Environment: o.Environment, Site: o.Site, Flow: flow, RequestID: o.RequestID, Help: o.Help, Source: o.Source}
 }

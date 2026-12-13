@@ -22,12 +22,18 @@ var errTestSessionRenewal = errors.New("test session cannot sign in again")
 
 type updateDefinitionStub struct {
 	item        value.LabelValue
+	inventories [][]value.LabelValue
+	lists       int
 	writes      int
 	readbackErr bool
 	oldName     string
 }
 
 func (s *updateDefinitionStub) ListLabelValues(context.Context) ([]value.LabelValue, error) {
+	s.lists++
+	if s.lists <= len(s.inventories) {
+		return s.inventories[s.lists-1], nil
+	}
 	if s.item.Name == "" {
 		return nil, nil
 	}
@@ -69,11 +75,54 @@ func TestUpdatePreservesExistenceSensitiveVocabularyRules(t *testing.T) {
 	}
 }
 
+func TestUpdateRenameChecksBothNamesBeforeWriting(t *testing.T) {
+	source := value.LabelValue{Name: "Definition", Category: "Category", Description: "Old"}
+	destination := value.LabelValue{Name: "Renamed", Category: "Other", Description: "Existing"}
+	free := []value.LabelValue{source}
+	occupied := []value.LabelValue{destination, source}
+	for _, tc := range []struct {
+		name, mode  string
+		inventories [][]value.LabelValue
+		step        string
+	}{
+		{"occupied preview", "preview", [][]value.LabelValue{occupied}, "conflict"},
+		{"occupied perform", "perform", [][]value.LabelValue{occupied}, "conflict"},
+		{"destination appeared", "perform", [][]value.LabelValue{free, {source, destination}}, "conflict"},
+		{"source disappeared", "perform", [][]value.LabelValue{free, {}}, "conflict"},
+		{"source absent", "perform", [][]value.LabelValue{{destination}}, "baseline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &updateDefinitionStub{inventories: tc.inventories}
+			out, err := Update(t.Context(), s, s, UpdateInput{Name: source.Name, NewName: &destination.Name}, tc.mode == "preview")
+			failure, ok := errors.AsType[*errs.Error](err)
+			if !ok || failure.ID != "admin.label.value.update."+tc.step || failure.Phase != errs.PhaseValidation || failure.Outcome != errs.OutcomeNotAttempted {
+				t.Fatalf("error=%+v", err)
+			}
+			if out.Plan.Mode != tc.mode || out.Result != nil || s.writes != 0 || s.lists != len(tc.inventories) {
+				t.Fatalf("output=%+v error=%+v lists=%d writes=%d", out, err, s.lists, s.writes)
+			}
+			if tc.step == "conflict" && (out.Plan.Before == nil || out.Plan.Before.Name != source.Name || out.Plan.Desired.Name != destination.Name) {
+				t.Fatalf("missing rename evidence: %+v", out.Plan)
+			}
+		})
+	}
+}
+
+func TestUpdateRenameToSameNameIsUnchanged(t *testing.T) {
+	s := &updateDefinitionStub{item: value.LabelValue{Name: "Definition", Category: "Category", Description: "Old"}}
+	out, err := Update(t.Context(), s, s, UpdateInput{Name: s.item.Name, NewName: new("Definition")}, false)
+	if err != nil || !out.Plan.NoOp || out.Result == nil || out.Result.Status != "unchanged" || s.writes != 0 || s.lists != 1 {
+		t.Fatalf("output=%+v error=%v stub=%+v", out, err, s)
+	}
+}
+
 func TestUpdateRenameKeepsOldIdentityForSubmission(t *testing.T) {
 	s := &updateDefinitionStub{item: value.LabelValue{Name: "Definition", Category: "Category", Description: "Old", BuiltIn: true, ElevatedDefault: true}}
+	available := []value.LabelValue{s.item, {Name: "renamed", Category: "Category", Description: "Distinct"}}
+	s.inventories = [][]value.LabelValue{available, available}
 	in := UpdateInput{Name: "Definition", NewName: new("Renamed")}
 	out, err := Update(t.Context(), s, s, in, false)
-	if err != nil || s.oldName != "Definition" || s.writes != 1 || out.Result == nil || out.Result.Item.Name != "Renamed" || !out.Result.Item.BuiltIn || !out.Result.Item.ElevatedDefault {
+	if err != nil || s.oldName != "Definition" || s.lists != 2 || s.writes != 1 || out.Result == nil || out.Result.Item.Name != "Renamed" || !out.Result.Item.BuiltIn || !out.Result.Item.ElevatedDefault {
 		t.Fatalf("output=%+v error=%v writer=%+v", out, err, s)
 	}
 }

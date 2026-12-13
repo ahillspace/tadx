@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/ahillspace/tadx/internal/errs"
 )
 
 type reader struct {
@@ -103,5 +105,70 @@ func TestListEmptyUserNeverRequestsUnfilteredSubscriptions(t *testing.T) {
 	r := &reader{}
 	if _, err := List(t.Context(), r, Input{}); err == nil || len(r.queries) != 0 {
 		t.Fatalf("empty user sent a request: err=%v queries=%+v", err, r.queries)
+	}
+}
+
+func TestListResumedCursorMustAdvance(t *testing.T) {
+	r := &reader{pages: []Page{
+		{Subscriptions: []Subscription{{LUID: "sub-1", MetricLUID: "metric-1"}}, NextPageToken: "a"},
+		{Subscriptions: []Subscription{{LUID: "sub-2", MetricLUID: "metric-1"}}, NextPageToken: "a"},
+		{Subscriptions: []Subscription{{LUID: "sub-2", MetricLUID: "metric-1"}}, NextPageToken: "b"},
+		{Subscriptions: []Subscription{{LUID: "sub-3", MetricLUID: "metric-1"}}},
+	}, metrics: []Metric{{LUID: "metric-1", DefinitionLUID: "definition-1", Specification: map[string]any{}}}, definitions: []Definition{{LUID: "definition-1", Name: "Revenue"}}}
+	input := Input{UserLUID: "user-1", Limit: 1}
+	first, err := List(t.Context(), r, input)
+	if err != nil || first.Coverage.NextCursor == "" {
+		t.Fatalf("first=%+v err=%v", first, err)
+	}
+	input.Cursor = first.Coverage.NextCursor
+	repeated, err := List(t.Context(), r, input)
+	var failure *errs.Error
+	if !errors.As(err, &failure) || failure.ID != "pulse.subscription.list.invalid_response" || repeated.Status != "partial" || repeated.Coverage.Complete || repeated.Coverage.NextCursor != "" || len(repeated.Help) != 0 {
+		t.Fatalf("repeated=%+v err=%v", repeated, err)
+	}
+	if repeated.Count != 1 || len(repeated.Subscriptions) != 1 || repeated.Subscriptions[0].SubscriptionLUID != "sub-2" {
+		t.Fatalf("missing confirmed subscription: %+v", repeated)
+	}
+	next, err := List(t.Context(), r, input)
+	if err != nil || next.Coverage.NextCursor == "" || next.Coverage.NextCursor == input.Cursor || len(next.Help) != 1 || r.queries[2].PageToken != "a" {
+		t.Fatalf("next=%+v queries=%+v err=%v", next, r.queries, err)
+	}
+	input.Cursor = next.Coverage.NextCursor
+	last, err := List(t.Context(), r, input)
+	if err != nil || !last.Coverage.Complete || last.Coverage.NextCursor != "" || len(last.Help) != 0 || r.queries[3].PageToken != "b" {
+		t.Fatalf("last=%+v queries=%+v err=%v", last, r.queries, err)
+	}
+}
+
+func TestListDistinguishesMissingAndEmptySpecification(t *testing.T) {
+	for _, tc := range []struct {
+		name                               string
+		specification                      map[string]any
+		definitionName, status, enrichment string
+		warnings                           int
+	}{
+		{"missing", nil, "Revenue", "partial", "partial", 1},
+		{"also missing definition", nil, "", "partial", "partial", 2},
+		{"empty", map[string]any{}, "Revenue", "listed", "complete", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &reader{
+				pages:       []Page{{Subscriptions: []Subscription{{LUID: "sub-1", MetricLUID: "metric-1"}}}},
+				metrics:     []Metric{{LUID: "metric-1", DefinitionLUID: "definition-1", Specification: tc.specification}},
+				definitions: []Definition{{LUID: "definition-1", Name: tc.definitionName}},
+			}
+			out, err := List(t.Context(), r, Input{UserLUID: "user-1"})
+			if err != nil || out.Status != tc.status || !out.Coverage.Complete || len(out.Subscriptions) != 1 || len(out.Warnings) != tc.warnings {
+				t.Fatalf("out=%+v err=%v", out, err)
+			}
+			item := out.Subscriptions[0]
+			if item.Enrichment != tc.enrichment || item.SubscriptionLUID != "sub-1" || item.MetricLUID != "metric-1" || item.DefinitionLUID != "definition-1" || item.DefinitionName != tc.definitionName {
+				t.Fatalf("item=%+v", item)
+			}
+			warnings := strings.Join(out.Warnings, " ")
+			if tc.specification == nil && !strings.Contains(warnings, "specification") || tc.definitionName == "" && !strings.Contains(warnings, "definition") {
+				t.Fatalf("warnings=%v", out.Warnings)
+			}
+		})
 	}
 }

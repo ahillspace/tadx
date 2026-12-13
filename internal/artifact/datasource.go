@@ -26,6 +26,7 @@ const (
 
 	maxDatasourceMetadataBytes = 64 * 1024
 	datasourceBackupPrefix     = ".tadx-datasource-backup-"
+	datasourcePendingSuffix    = ".pending"
 	datasourceStagePrefix      = ".tadx-datasource-stage-"
 )
 
@@ -156,54 +157,18 @@ func (m *DatasourceManager) Pull(ctx context.Context, input DatasourcePull) (_ D
 	if err != nil {
 		return DatasourcePullResult{}, err
 	}
-	target, existing, err := findDatasourceBySourceIdentity(root, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
+	lookup := newDatasourceLookup(input.Metadata.TableauID)
+	target, existing, err := lookup.findManaged(ctx, root, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
 	if err != nil {
 		return DatasourcePullResult{}, err
 	}
 	if target == "" {
 		target = filepath.Join(root, datasourceIdentityComponent(input.Metadata.Name, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID))
-		if info, statErr := os.Lstat(target); statErr == nil {
-			if err := validateDatasourceContainedPath(root, target); err != nil {
-				return DatasourcePullResult{}, err
-			}
-			if !info.IsDir() {
-				return DatasourcePullResult{}, fmt.Errorf("artifact path %q is not a managed datasource directory", target)
-			}
-			metadata, readErr := readDatasourceMetadata(target)
-			if readErr != nil {
-				return DatasourcePullResult{}, fmt.Errorf("artifact path %q is not a managed datasource artifact: %w", target, readErr)
-			}
-			if !sameDatasourceSourceIdentity(metadata, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID) {
-				return DatasourcePullResult{}, fmt.Errorf("artifact path %q belongs to a different Tableau source identity", target)
-			}
-			if err := validateManagedDatasource(target, metadata); err != nil {
-				return DatasourcePullResult{}, fmt.Errorf("artifact path %q is not a managed datasource artifact: %w", target, err)
-			}
-			existing = &metadata
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return DatasourcePullResult{}, statErr
-		}
-	}
-	if existing != nil {
-		canonical, err := canonicalDatasourcePath(target, existing.CanonicalPayload)
+		existing, err = inspectDatasourceTarget(root, target, origin, input.Metadata.SourceSiteLUID, input.Metadata.TableauID)
 		if err != nil {
 			return DatasourcePullResult{}, err
 		}
-		current, err := fingerprintFile(ctx, canonical)
-		if err != nil {
-			return DatasourcePullResult{}, fmt.Errorf("fingerprint existing canonical datasource: %w", err)
-		}
-		dirty := current != existing.LocalBaselineFingerprint
-		if dirty && !input.Overwrite {
-			return DatasourcePullResult{}, fmt.Errorf("datasource artifact %q is dirty; use --overwrite to replace local edits", target)
-		}
-		if dirty {
-			warnings = append(warnings, "dirty datasource artifact replaced because --overwrite was provided")
-		} else {
-			warnings = append(warnings, "clean datasource artifact refreshed from Tableau")
-		}
 	}
-
 	baseline, err := fingerprintFile(ctx, input.PayloadPath)
 	if err != nil {
 		return DatasourcePullResult{}, fmt.Errorf("fingerprint downloaded datasource: %w", err)
@@ -247,7 +212,11 @@ func (m *DatasourceManager) Pull(ctx context.Context, input DatasourcePull) (_ D
 	if err != nil {
 		return DatasourcePullResult{}, fmt.Errorf("create datasource artifact staging directory: %w", err)
 	}
-	defer os.RemoveAll(staging)
+	defer func() {
+		if validateManagedDirectory(workspace, root) == nil {
+			_ = os.RemoveAll(staging)
+		}
+	}()
 	if err := stagePayload(staging, filename, input.PayloadPath, operations); err != nil {
 		return DatasourcePullResult{}, err
 	}
@@ -259,10 +228,14 @@ func (m *DatasourceManager) Pull(ctx context.Context, input DatasourcePull) (_ D
 	if err := writeStagedArtifact(staging, files, operations); err != nil {
 		return DatasourcePullResult{}, err
 	}
-	if _, err := commitguard.Admit(ctx); err != nil {
+	admitted, err := commitguard.Admit(ctx)
+	if err != nil {
 		return DatasourcePullResult{}, err
 	}
-	replaceWarnings, err := replaceDatasourceDirectory(staging, target, operations)
+	if err := validateArtifactDirectory(workspace, "datasource", target); err != nil {
+		return DatasourcePullResult{}, err
+	}
+	replaceWarnings, err := replaceDatasourceDirectory(admitted, workspace, staging, target, existing, input.Overwrite, operations)
 	if err != nil {
 		return DatasourcePullResult{}, err
 	}
@@ -285,20 +258,9 @@ func (m *DatasourceManager) Pull(ctx context.Context, input DatasourcePull) (_ D
 
 // Read validates a datasource artifact and returns its current native payload.
 func (m *DatasourceManager) Read(ctx context.Context, path string) (DatasourceArtifact, error) {
-	absolute, err := filepath.Abs(path)
+	directory, info, err := inspectArtifactSelector("datasource", path)
 	if err != nil {
 		return DatasourceArtifact{}, err
-	}
-	info, err := os.Lstat(absolute)
-	if err != nil {
-		return DatasourceArtifact{}, fmt.Errorf("inspect datasource artifact: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return DatasourceArtifact{}, fmt.Errorf("datasource artifact selector %q must not be a symbolic link", path)
-	}
-	directory := absolute
-	if !info.IsDir() {
-		directory = filepath.Dir(absolute)
 	}
 	metadata, err := readDatasourceMetadata(directory)
 	if err != nil {
@@ -325,7 +287,7 @@ func (m *DatasourceManager) Read(ctx context.Context, path string) (DatasourceAr
 	if err != nil {
 		return DatasourceArtifact{}, fmt.Errorf("fingerprint canonical datasource: %w", err)
 	}
-	contentURL, err := readDatasourceContentURL(ctx, canonical)
+	definition, err := readDatasourceFile(ctx, metadata.CanonicalPayload, canonical)
 	if err != nil {
 		return DatasourceArtifact{}, fmt.Errorf("read canonical datasource definition: %w", err)
 	}
@@ -348,29 +310,18 @@ func (m *DatasourceManager) Read(ctx context.Context, path string) (DatasourceAr
 		SourceServerOrigin: metadata.SourceServerOrigin, SourceSiteLUID: metadata.SourceSiteLUID,
 		SourceEnvironment: metadata.SourceEnvironment, SourceSite: metadata.SourceSite,
 		SourceProjectName: metadata.SourceProjectName, SourceProjectID: metadata.SourceProjectID,
-		CompositionStatus:    metadata.CompositionStatus,
-		ParentDataSourceURLs: append([]string(nil), metadata.ParentDataSourceURLs...),
-		ContentURL:           contentURL,
+		CompositionStatus:    definition.CompositionStatus,
+		ParentDataSourceURLs: definition.ParentDataSourceURLs,
+		ContentURL:           definition.ContentURL,
 		Lineage:              lineage,
 	}, nil
 }
 
 // ReadMetadata returns validated datasource provenance without reading payload bytes.
 func (m *DatasourceManager) ReadMetadata(_ context.Context, path string) (DatasourceMetadata, error) {
-	absolute, err := filepath.Abs(path)
+	directory, _, err := inspectArtifactSelector("datasource", path)
 	if err != nil {
 		return DatasourceMetadata{}, err
-	}
-	info, err := os.Lstat(absolute)
-	if err != nil {
-		return DatasourceMetadata{}, fmt.Errorf("inspect datasource artifact: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return DatasourceMetadata{}, fmt.Errorf("datasource artifact selector %q must not be a symbolic link", path)
-	}
-	directory := absolute
-	if !info.IsDir() {
-		directory = filepath.Dir(absolute)
 	}
 	metadata, err := readDatasourceMetadata(directory)
 	if err != nil {
@@ -527,47 +478,98 @@ func ensureDatasourceRoot(workspace string) (string, error) {
 	return current, nil
 }
 
-func findDatasourceBySourceIdentity(root, origin, siteLUID, datasourceLUID string) (string, *DatasourceMetadata, error) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
+// A lookup belongs to one preview, locked pull, or move. Filter by requested LUIDs
+// during discovery, then validate exact matches in dependency order.
+type datasourceLookup struct {
+	includeBackups bool
+	requested      map[string]bool
+	matches        map[string]datasourceMatch
+}
+
+func newDatasourceLookup(luids ...string) *datasourceLookup {
+	lookup := &datasourceLookup{requested: make(map[string]bool, len(luids))}
+	for _, luid := range luids {
+		lookup.requested[luid] = true
+	}
+	return lookup
+}
+
+type datasourceMatch struct {
+	path      string
+	metadata  *DatasourceMetadata
+	duplicate bool
+}
+
+func (lookup *datasourceLookup) findManaged(ctx context.Context, root, origin, siteLUID, datasourceLUID string) (string, *DatasourceMetadata, error) {
+	match, err := lookup.find(ctx, root, origin, siteLUID, datasourceLUID)
+	if err != nil || match.metadata == nil {
 		return "", nil, err
 	}
-	var path string
-	var found *DatasourceMetadata
+	if err := validateManagedDirectory(root, match.path); err != nil {
+		return "", nil, err
+	}
+	if err := validateManagedDatasource(match.path, *match.metadata); err != nil {
+		return "", nil, fmt.Errorf("invalid datasource artifact %q: %w", match.path, err)
+	}
+	return match.path, match.metadata, nil
+}
+
+func (lookup *datasourceLookup) find(ctx context.Context, root, origin, siteLUID, datasourceLUID string) (datasourceMatch, error) {
+	if lookup.matches == nil {
+		if err := lookup.scan(ctx, root); err != nil {
+			return datasourceMatch{}, err
+		}
+	}
+	match := lookup.matches[datasourceIdentityKey(origin, siteLUID, datasourceLUID)]
+	if match.duplicate {
+		return datasourceMatch{}, errors.New("multiple local datasource artifacts claim one Tableau source identity")
+	}
+	return match, nil
+}
+
+func (lookup *datasourceLookup) scan(ctx context.Context, root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	matches := make(map[string]datasourceMatch)
 	for _, entry := range entries {
-		if hiddenArtifactEntry(entry.Name()) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !identityLookupEntry(entry, datasourceBackupPrefix, lookup.includeBackups) {
 			continue
 		}
 		candidate := filepath.Join(root, entry.Name())
 		if entry.Type()&os.ModeSymlink != 0 {
-			return "", nil, fmt.Errorf("datasource artifact path %q escapes artifact root %q", candidate, root)
+			return fmt.Errorf("datasource artifact path %q escapes artifact root %q", candidate, root)
 		}
 		if !entry.IsDir() {
 			continue
 		}
 		if err := validateDatasourceContainedPath(root, candidate); err != nil {
-			return "", nil, err
+			return err
 		}
 		metadata, err := readDatasourceMetadata(candidate)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return "", nil, err
+			return err
 		}
-		if !sameDatasourceSourceIdentity(metadata, origin, siteLUID, datasourceLUID) {
+		if !lookup.requested[metadata.TableauID] {
 			continue
 		}
-		if err := validateManagedDatasource(candidate, metadata); err != nil {
-			return "", nil, fmt.Errorf("invalid datasource artifact %q: %w", candidate, err)
+		key := datasourceIdentityKey(metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.TableauID)
+		if previous, ok := matches[key]; ok {
+			previous.duplicate = true
+			matches[key] = previous
+			continue
 		}
-		if found != nil {
-			return "", nil, errors.New("multiple local datasource artifacts claim one Tableau source identity")
-		}
-		copy := metadata
-		path, found = candidate, &copy
+		matches[key] = datasourceMatch{path: candidate, metadata: &metadata}
 	}
-	return path, found, nil
+	lookup.matches = matches
+	return nil
 }
 
 func validateManagedDatasource(directory string, metadata DatasourceMetadata) error {
@@ -603,29 +605,7 @@ func canonicalDatasourcePath(directory, payload string) (string, error) {
 	if extension != ".tds" && extension != ".tdsx" {
 		return "", fmt.Errorf("unsupported datasource canonical payload %q", payload)
 	}
-	canonical := filepath.Join(directory, payload)
-	info, err := os.Lstat(canonical)
-	if err != nil {
-		return "", fmt.Errorf("inspect canonical datasource: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("datasource canonical payload %q must not be a symbolic link", payload)
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("datasource canonical payload %q must be a regular file", payload)
-	}
-	resolvedDirectory, err := filepath.EvalSymlinks(directory)
-	if err != nil {
-		return "", fmt.Errorf("resolve datasource artifact directory: %w", err)
-	}
-	resolvedCanonical, err := filepath.EvalSymlinks(canonical)
-	if err != nil {
-		return "", fmt.Errorf("resolve canonical datasource: %w", err)
-	}
-	if !pathContained(resolvedDirectory, resolvedCanonical) {
-		return "", fmt.Errorf("datasource canonical payload %q escapes its artifact directory", payload)
-	}
-	return canonical, nil
+	return inspectCanonicalPayload("datasource", directory, payload)
 }
 
 func validateDatasourceView(directory string) error {
@@ -654,37 +634,101 @@ func sameDatasourceSourceIdentity(metadata DatasourceMetadata, origin, siteLUID,
 	return metadata.SourceServerOrigin == origin && metadata.SourceSiteLUID == siteLUID && metadata.TableauID == datasourceLUID
 }
 
-func replaceDatasourceDirectory(staging, target string, operations directoryOperations) ([]string, error) {
-	operations = operations.withDefaults()
+func replaceDatasourceDirectory(ctx context.Context, workspace, staging, target string, existing *DatasourceMetadata, overwrite bool, operations directoryOperations) ([]string, error) {
 	parent := filepath.Dir(target)
-	if _, err := operations.stat(target); errors.Is(err, os.ErrNotExist) {
-		if err := operations.rename(staging, target); err != nil {
-			return nil, fmt.Errorf("install datasource artifact: %w", err)
+	var warnings []string
+	var backup string
+	if existing == nil {
+		if _, err := os.Lstat(target); err == nil {
+			return nil, fmt.Errorf("datasource artifact path %q appeared during pull", target)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
-		if err := operations.syncDir(parent); err != nil {
-			return nil, fmt.Errorf("sync datasource artifact root: %w", err)
+	} else {
+		// A live copy alone cannot prove that a failed rollback committed.
+		// Keep the backup pending until the new directory is installed.
+		backup = filepath.Join(parent, datasourceBackupPrefix+uniqueSuffix()+datasourcePendingSuffix)
+		if err := operations.rename(target, backup); err != nil {
+			return nil, fmt.Errorf("stage existing datasource artifact: %w", err)
 		}
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	backup := filepath.Join(parent, datasourceBackupPrefix+filepath.Base(target)+"-"+uniqueSuffix())
-	if err := operations.rename(target, backup); err != nil {
-		return nil, fmt.Errorf("stage existing datasource artifact: %w", err)
+		dirty, err := displacedDatasourceDirty(ctx, backup, *existing)
+		if err != nil {
+			return nil, restoreDatasourceDirectory(backup, target, operations, err)
+		}
+		if dirty && !overwrite {
+			err := fmt.Errorf("datasource artifact %q is dirty; use --overwrite to replace local edits", target)
+			return nil, restoreDatasourceDirectory(backup, target, operations, err)
+		}
+		if dirty {
+			warnings = append(warnings, "dirty datasource artifact replaced because --overwrite was provided")
+		} else {
+			warnings = append(warnings, "clean datasource artifact refreshed from Tableau")
+		}
 	}
 	if err := operations.rename(staging, target); err != nil {
-		if restoreErr := operations.rename(backup, target); restoreErr != nil {
-			return nil, fmt.Errorf("install datasource artifact: %w; restore previous datasource artifact from %q: %v", err, backup, restoreErr)
+		err = fmt.Errorf("install datasource artifact: %w", err)
+		if backup != "" {
+			err = restoreDatasourceDirectory(backup, target, operations, err)
 		}
-		return nil, fmt.Errorf("install datasource artifact: %w", err)
+		return nil, err
 	}
 	if err := operations.syncDir(parent); err != nil {
-		return nil, fmt.Errorf("sync datasource artifact root: %w", err)
+		return nil, installedArtifactSyncError(workspace, target, backup, err)
 	}
-	if err := operations.removeAll(backup); err != nil {
-		return []string{fmt.Sprintf("datasource artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error"))}, nil
+	if backup != "" {
+		// An editor can still save through an open file during installation.
+		// Keep the backup pending if we can no longer confirm it is clean.
+		if !overwrite {
+			if dirty, err := displacedDatasourceDirty(ctx, backup, *existing); err != nil || dirty {
+				return []string{fmt.Sprintf("datasource artifact replacement committed, but the previous files changed or could not be verified. Review backup %q for local edits", filepath.Base(backup))}, nil
+			}
+		}
+		if err := operations.removeAll(backup); err != nil {
+			// Allow ordinary recovery to retry cleanup of this committed backup.
+			committed := strings.TrimSuffix(backup, datasourcePendingSuffix)
+			if markErr := operations.rename(backup, committed); markErr == nil {
+				backup = committed
+			} else {
+				warnings = append(warnings, fmt.Sprintf("could not mark datasource backup %q for cleanup: %s", filepath.Base(backup), warningCause(markErr, "unexpected error")))
+			}
+			warnings = append(warnings, fmt.Sprintf("datasource artifact replacement committed, but backup %q could not be removed: %s", filepath.Base(backup), warningCause(err, "unexpected error")))
+		}
 	}
-	return nil, nil
+	return warnings, nil
+}
+
+// Editors do not hold the workspace lock. Hash the directory actually moved
+// aside so completed saves up to the rename participate in the overwrite check.
+func displacedDatasourceDirty(ctx context.Context, backup string, existing DatasourceMetadata) (bool, error) {
+	if err := validateManagedDirectory(filepath.Dir(backup), backup); err != nil {
+		return false, err
+	}
+	metadata, err := readDatasourceMetadata(backup)
+	if err != nil {
+		return false, fmt.Errorf("read displaced datasource metadata: %w", err)
+	}
+	if !sameDatasourceSourceIdentity(metadata, existing.SourceServerOrigin, existing.SourceSiteLUID, existing.TableauID) ||
+		metadata.CanonicalPayload != existing.CanonicalPayload || metadata.LocalBaselineFingerprint != existing.LocalBaselineFingerprint {
+		return false, errors.New("datasource source identity or canonical baseline changed during pull")
+	}
+	if err := validateManagedDatasource(backup, metadata); err != nil {
+		return false, err
+	}
+	dirty, err := pullDirty(ctx, filepath.Join(backup, metadata.CanonicalPayload), metadata.LineageSidecar, metadata.LocalBaselineFingerprint)
+	if err != nil {
+		return false, fmt.Errorf("inspect displaced datasource: %w", err)
+	}
+	return dirty, nil
+}
+
+func restoreDatasourceDirectory(backup, target string, operations directoryOperations, cause error) error {
+	if err := operations.rename(backup, target); err != nil {
+		cause = fmt.Errorf("%w; failed to restore previous datasource artifact from %q: %w", cause, backup, err)
+	}
+	if err := operations.syncDir(filepath.Dir(target)); err != nil {
+		return fmt.Errorf("%w; sync datasource artifact root after rollback: %w", cause, err)
+	}
+	return cause
 }
 
 func recoverDatasourceRoot(root string, operations directoryOperations) ([]string, error) {
@@ -693,7 +737,6 @@ func recoverDatasourceRoot(root string, operations directoryOperations) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	live := map[string]bool{}
 	var backups, stages, warnings []string
 	for _, entry := range entries {
 		if (strings.HasPrefix(entry.Name(), datasourceBackupPrefix) || strings.HasPrefix(entry.Name(), datasourceStagePrefix)) && !isRealDirectory(entry) {
@@ -705,18 +748,24 @@ func recoverDatasourceRoot(root string, operations directoryOperations) ([]strin
 			backups = append(backups, entry.Name())
 		case strings.HasPrefix(entry.Name(), datasourceStagePrefix):
 			stages = append(stages, entry.Name())
-		case hiddenArtifactEntry(entry.Name()):
-			continue
-		case entry.IsDir() && entry.Type()&os.ModeSymlink == 0:
-			metadata, err := readDatasourceMetadata(filepath.Join(root, entry.Name()))
-			if err == nil {
-				live[datasourceIdentityKey(metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.TableauID)] = true
-			}
 		}
 	}
 	for _, name := range stages {
 		if err := operations.removeAll(filepath.Join(root, name)); err != nil {
 			warnings = append(warnings, fmt.Sprintf("stale datasource staging directory %q could not be removed: %s", name, warningCause(err, "unexpected error")))
+		}
+	}
+	if len(backups) == 0 {
+		return warnings, nil
+	}
+	live := map[string]bool{}
+	for _, entry := range entries {
+		if hiddenArtifactEntry(entry.Name()) || !isRealDirectory(entry) {
+			continue
+		}
+		metadata, err := readDatasourceMetadata(filepath.Join(root, entry.Name()))
+		if err == nil {
+			live[datasourceIdentityKey(metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.TableauID)] = true
 		}
 	}
 	changed := false
@@ -729,6 +778,10 @@ func recoverDatasourceRoot(root string, operations directoryOperations) ([]strin
 		}
 		key := datasourceIdentityKey(metadata.SourceServerOrigin, metadata.SourceSiteLUID, metadata.TableauID)
 		if live[key] {
+			if strings.HasSuffix(name, datasourcePendingSuffix) {
+				warnings = append(warnings, fmt.Sprintf("unconfirmed datasource backup %q conflicts with a live artifact and was left in place", name))
+				continue
+			}
 			if err := operations.removeAll(backup); err != nil {
 				warnings = append(warnings, fmt.Sprintf("committed datasource backup %q could not be removed: %s", name, warningCause(err, "unexpected error")))
 			}

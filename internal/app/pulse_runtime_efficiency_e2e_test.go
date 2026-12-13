@@ -133,7 +133,7 @@ func TestPulseCompactMetricRowsHaveStableColumnsThroughCLI(t *testing.T) {
 	for _, extra := range [][]string{nil, {"--limit", "1"}, {"--limit", "25"}} {
 		var output bytes.Buffer
 		code := app.Run(context.Background(), append([]string{"pulse", "metric", "list", "--definition-id", "definition-1"}, extra...), &output, options)
-		if code != 0 || !strings.Contains(output.String(), "{luid,name,is_default}:") {
+		if code != 0 || !strings.Contains(output.String(), "{luid,name}:") {
 			t.Fatalf("code=%d output=%s", code, output.String())
 		}
 	}

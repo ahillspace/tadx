@@ -107,6 +107,29 @@ func TestAdapterResolvesManyPathsWithOneHierarchyTraversal(t *testing.T) {
 	}
 }
 
+func TestAdapterMissingParentRequiresCompleteHierarchy(t *testing.T) {
+	child := tableauproject.Project{LUID: "child", Name: "Ops", ParentLUID: "root"}
+	for _, tt := range []struct {
+		name   string
+		second tableauproject.Project
+		want   string
+	}{
+		{"overlapping pages", child, "project hierarchy is incomplete"},
+		{"complete inventory", tableauproject.Project{LUID: "other", Name: "Other"}, "references a missing parent"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &projectClient{pages: map[int]tableauproject.Page{
+				1: {Number: 1, Size: 1, Total: 2, Items: []tableauproject.Project{child}},
+				2: {Number: 2, Size: 1, Total: 2, Items: []tableauproject.Project{tt.second}},
+			}}
+			_, err := resourceproject.NewAdapter(client).ResolveProjectPath(context.Background(), "child")
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestAdapterRejectsConflictingProjectRowsAndCycles(t *testing.T) {
 	for name, pages := range map[string]map[int]tableauproject.Page{
 		"conflict": {

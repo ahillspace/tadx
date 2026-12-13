@@ -61,6 +61,8 @@ func (w *GenerationWriter) WriteBatch(ctx context.Context, b Batch) error {
 		return err
 	}
 	defer prepared.Close()
+	args := make([]any, len(expected)+1)
+	args[0] = w.key
 	for index, row := range b.Rows {
 		if len(row) != len(expected) {
 			return fmt.Errorf("cache scope %q row %d has %d values, expected %d", b.Scope, index, len(row), len(expected))
@@ -68,7 +70,8 @@ func (w *GenerationWriter) WriteBatch(ctx context.Context, b Batch) error {
 		if err := validateBatchRow(b.Scope, index, row); err != nil {
 			return err
 		}
-		if _, err := prepared.ExecContext(ctx, append([]any{w.key}, row...)...); err != nil {
+		copy(args[1:], row)
+		if _, err := prepared.ExecContext(ctx, args...); err != nil {
 			return fmt.Errorf("insert cache scope %q row %d: %w", b.Scope, index, err)
 		}
 		w.stagedRows++
@@ -226,7 +229,21 @@ func (w *GenerationWriter) replaceResourceEntries(ctx context.Context, generatio
 	if err != nil {
 		return err
 	}
-	selectedKinds := `SELECT CASE scope WHEN 'users' THEN 'user' WHEN 'groups' THEN 'group' WHEN 'projects' THEN 'project' WHEN 'workbooks' THEN 'workbook' WHEN 'datasources' THEN 'datasource' WHEN 'flows' THEN 'flow' WHEN 'views' THEN 'view' END FROM generation_scopes WHERE generation_key=? AND requested=1 AND scope<>'permissions'`
+	for scope, selected := range requested {
+		if !selected || scope == "permissions" {
+			continue
+		}
+		if err := checkResourceScopeOrder(ctx, w.tx, w.metadata.Environment, w.metadata.Site, strings.TrimSuffix(scope, "s"), w.metadata.GeneratedAt); err != nil {
+			return err
+		}
+	}
+	const selectedScopes = `SELECT CASE scope
+		WHEN 'users' THEN 'user' WHEN 'groups' THEN 'group' WHEN 'projects' THEN 'project'
+		WHEN 'workbooks' THEN 'workbook' WHEN 'datasources' THEN 'datasource'
+		WHEN 'flows' THEN 'flow' WHEN 'views' THEN 'view'
+		END AS kind, complete
+		FROM generation_scopes WHERE generation_key=? AND requested=1 AND scope<>'permissions'`
+	const selectedKinds = `SELECT kind FROM (` + selectedScopes + `)`
 	if _, err := w.tx.ExecContext(ctx, `DELETE FROM resource_entries WHERE environment=? AND site=? AND kind IN (`+selectedKinds+`)`, w.metadata.Environment, w.metadata.Site, w.key); err != nil {
 		return fmt.Errorf("replace cache resource entries: %w", err)
 	}
@@ -264,11 +281,9 @@ func (w *GenerationWriter) replaceResourceEntries(ctx context.Context, generatio
 		return fmt.Errorf("replace cache resource scope snapshots: %w", err)
 	}
 	_, err = w.tx.ExecContext(ctx, `INSERT INTO resource_scope_snapshots(environment,site,kind,generation_id,generated_at,complete,source,record_count)
-		SELECT ?,?,
-			CASE scope WHEN 'users' THEN 'user' WHEN 'groups' THEN 'group' WHEN 'projects' THEN 'project' WHEN 'workbooks' THEN 'workbook' WHEN 'datasources' THEN 'datasource' WHEN 'flows' THEN 'flow' WHEN 'views' THEN 'view' END,
-			?,?,complete,?,
-			(SELECT count(*) FROM catalog_records r WHERE r.generation_key=? AND r.requested=1 AND r.kind=CASE generation_scopes.scope WHEN 'users' THEN 'user' WHEN 'groups' THEN 'group' WHEN 'projects' THEN 'project' WHEN 'workbooks' THEN 'workbook' WHEN 'datasources' THEN 'datasource' WHEN 'flows' THEN 'flow' WHEN 'views' THEN 'view' END)
-		FROM generation_scopes WHERE generation_key=? AND requested=1 AND scope<>'permissions'`,
+		SELECT ?,?,selected.kind,?,?,selected.complete,?,
+			(SELECT count(*) FROM catalog_records r WHERE r.generation_key=? AND r.requested=1 AND r.kind=selected.kind)
+		FROM (`+selectedScopes+`) AS selected`,
 		w.metadata.Environment, w.metadata.Site, generationID, w.metadata.GeneratedAt.UTC().Format(generationTimeLayout), w.metadata.Source, w.key, w.key)
 	if err != nil {
 		return fmt.Errorf("seed cache resource scope snapshots: %w", err)
@@ -308,8 +323,8 @@ func (w *GenerationWriter) writeRecords(ctx context.Context, records []Record) e
 			return fmt.Errorf("cache record %d requires LUID, kind, and name", index)
 		}
 		for name, value := range map[string]string{"LUID": r.LUID, "kind": r.Kind, "name": r.Name, "project path": r.ProjectPath, "owner": r.Owner} {
-			if err := validateField(fmt.Sprintf("cache record %d %s", index, name), value); err != nil {
-				return err
+			if err := checkFieldSize(value); err != nil {
+				return fmt.Errorf("cache record %d %s %v", index, name, err)
 			}
 		}
 		if _, err := statement.ExecContext(ctx, w.key, r.LUID, r.Kind, r.Name, r.ProjectPath, r.Owner); err != nil {
@@ -333,36 +348,31 @@ func (w *GenerationWriter) buildCacheRecords(ctx context.Context) error {
 		return err
 	}
 	defer insert.Close()
-	type resource struct {
-		scope, kind, query string
-		relation           func([]string) (string, string, error)
-	}
-	empty := func([]string) (string, string, error) { return "", "", nil }
-	resources := []resource{
-		{"users", "user", `SELECT id,name FROM users WHERE generation_key=? ORDER BY id`, empty},
-		{"groups", "group", `SELECT id,name FROM groups WHERE generation_key=? ORDER BY id`, empty},
-		{"projects", "project", `SELECT id,name,id,owner_id FROM projects WHERE generation_key=? ORDER BY id`, func(v []string) (string, string, error) { return paths[v[2]], v[3], nil }},
-		{"workbooks", "workbook", `SELECT id,name,project_id,owner_id FROM workbooks WHERE generation_key=? ORDER BY id`, relation(paths)},
-		{"datasources", "datasource", `SELECT id,name,project_id,owner_id FROM datasources WHERE generation_key=? ORDER BY id`, relation(paths)},
-		{"flows", "flow", `SELECT id,name,project_id,owner_id FROM flows WHERE generation_key=? ORDER BY id`, relation(paths)},
+	resources := []struct{ scope, kind, query string }{
+		{"users", "user", `SELECT id,name,'','' FROM users WHERE generation_key=? ORDER BY id`},
+		{"groups", "group", `SELECT id,name,'','' FROM groups WHERE generation_key=? ORDER BY id`},
+		{"projects", "project", `SELECT id,name,id,owner_id FROM projects WHERE generation_key=? ORDER BY id`},
+		{"workbooks", "workbook", `SELECT id,name,project_id,owner_id FROM workbooks WHERE generation_key=? ORDER BY id`},
+		{"datasources", "datasource", `SELECT id,name,project_id,owner_id FROM datasources WHERE generation_key=? ORDER BY id`},
+		{"flows", "flow", `SELECT id,name,project_id,owner_id FROM flows WHERE generation_key=? ORDER BY id`},
 	}
 	for _, resource := range resources {
 		rows, err := w.tx.QueryContext(ctx, resource.query, w.key)
 		if err != nil {
 			return err
 		}
+		var id, name, projectID, owner string
 		for rows.Next() {
-			values, err := scanStrings(rows)
-			if err != nil {
+			if err := rows.Scan(&id, &name, &projectID, &owner); err != nil {
 				rows.Close()
 				return err
 			}
-			path, owner, err := resource.relation(values)
-			if err != nil {
+			path, ok := paths[projectID]
+			if projectID != "" && !ok {
 				rows.Close()
-				return err
+				return fmt.Errorf("content %q references project %q outside the generation", id, projectID)
 			}
-			if _, err := insert.ExecContext(ctx, w.key, values[0], resource.kind, values[1], path, owner, requested[resource.scope]); err != nil {
+			if _, err := insert.ExecContext(ctx, w.key, id, resource.kind, name, path, owner, requested[resource.scope]); err != nil {
 				rows.Close()
 				return err
 			}
@@ -473,30 +483,6 @@ func (w *GenerationWriter) projectPaths(ctx context.Context) (map[string]string,
 	}
 	return paths, nil
 }
-func relation(paths map[string]string) func([]string) (string, string, error) {
-	return func(v []string) (string, string, error) {
-		path, ok := paths[v[2]]
-		if v[2] != "" && !ok {
-			return "", "", fmt.Errorf("content %q references project %q outside the generation", v[0], v[2])
-		}
-		return path, v[3], nil
-	}
-}
-func scanStrings(rows *sql.Rows) ([]string, error) {
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	values := make([]string, len(columns))
-	targets := make([]any, len(columns))
-	for i := range values {
-		targets[i] = &values[i]
-	}
-	if err := rows.Scan(targets...); err != nil {
-		return nil, err
-	}
-	return values, nil
-}
 
 // totalHydratedRows reports the number of gettable cache records. It counts
 // catalog_records (built by buildCacheRecords, or written directly by the
@@ -542,13 +528,13 @@ func (w *GenerationWriter) fingerprint(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		values := make([]any, len(columns))
+		targets := make([]any, len(columns))
+		for index := range values {
+			targets[index] = &values[index]
+		}
 		firstRow := true
 		for rows.Next() {
-			values := make([]any, len(columns))
-			targets := make([]any, len(columns))
-			for index := range values {
-				targets[index] = &values[index]
-			}
 			if err := rows.Scan(targets...); err != nil {
 				rows.Close()
 				return "", err
@@ -604,8 +590,8 @@ func validateBatchRow(scope string, index int, row []any) error {
 	}
 	for i, value := range row {
 		if text, ok := value.(string); ok {
-			if err := validateField(fmt.Sprintf("cache scope %q row %d column %q", scope, index, batchColumns[scope][i]), text); err != nil {
-				return err
+			if err := checkFieldSize(text); err != nil {
+				return fmt.Errorf("cache scope %q row %d column %q %v", scope, index, batchColumns[scope][i], err)
 			}
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -29,10 +30,13 @@ func (s *Store) UpsertResources(ctx context.Context, entries []ResourceEntry) er
 	}
 	defer tx.Rollback()
 	statement, err := tx.PrepareContext(ctx, `INSERT INTO resource_entries(environment,site,kind,luid,name,project_path,project_luid,owner,payload,coverage,observed_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11
+		WHERE NOT EXISTS (SELECT 1 FROM resource_scope_snapshots
+			WHERE environment=?1 AND site=?2 AND kind=?3 AND generated_at>?11)
 		ON CONFLICT(environment,site,kind,luid) DO UPDATE SET
 		name=excluded.name,project_path=excluded.project_path,project_luid=excluded.project_luid,owner=excluded.owner,
-		payload=excluded.payload,coverage=excluded.coverage,observed_at=excluded.observed_at`)
+		payload=excluded.payload,coverage=excluded.coverage,observed_at=excluded.observed_at
+		WHERE resource_entries.observed_at<=excluded.observed_at`)
 	if err != nil {
 		return err
 	}
@@ -52,8 +56,14 @@ func (s *Store) UpsertResources(ctx context.Context, entries []ResourceEntry) er
 		if entry.Payload == nil {
 			entry.Payload = []byte{}
 		}
-		if _, err := statement.ExecContext(ctx, entry.Environment, entry.Site, entry.Kind, entry.LUID, entry.Name, entry.ProjectPath, entry.ProjectLUID, entry.Owner, entry.Payload, entry.Coverage, entry.ObservedAt.UTC().Format(generationTimeLayout)); err != nil {
+		result, err := statement.ExecContext(ctx, entry.Environment, entry.Site, entry.Kind, entry.LUID, entry.Name, entry.ProjectPath, entry.ProjectLUID, entry.Owner, entry.Payload, entry.Coverage, entry.ObservedAt.UTC().Format(generationTimeLayout))
+		if err != nil {
 			return fmt.Errorf("upsert cache resource entry %d: %w", index, err)
+		}
+		if count, err := result.RowsAffected(); err != nil {
+			return err
+		} else if count == 0 {
+			return fmt.Errorf("cache %s inventory superseded by a newer observation", entry.Kind)
 		}
 		touched[[3]string{entry.Environment, entry.Site, entry.Kind}] = struct{}{}
 	}
@@ -84,6 +94,7 @@ func (s *Store) ReadResources(ctx context.Context, query ResourceQuery) (Resourc
 // Other commands may continue publishing cache generations through SQLite WAL.
 type ResourceReadSession struct {
 	store             *Store
+	owner             context.Context
 	db                *sql.DB
 	tx                *sql.Tx
 	environment, site string
@@ -91,10 +102,11 @@ type ResourceReadSession struct {
 }
 
 type resourceReadPlan struct {
-	query  ResourceQuery
-	where  string
-	args   []any
-	result ResourceResult
+	query      ResourceQuery
+	from       string
+	pathColumn string
+	args       []any
+	result     ResourceResult
 }
 
 // OpenResourceRead validates the cache once and begins a bounded read snapshot.
@@ -104,7 +116,12 @@ func (s *Store) OpenResourceRead(ctx context.Context, environment, site string) 
 	if environment == "" {
 		return nil, errors.New("cache resource read requires environment")
 	}
-	db, err := s.open(ctx)
+	session := &ResourceReadSession{owner: ctx, store: s, environment: environment, site: site}
+	db, err := s.connect(ctx, true)
+	if errors.Is(err, os.ErrNotExist) {
+		// Search needs a consistent missing snapshot to report each unavailable scope.
+		return session, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -113,12 +130,22 @@ func (s *Store) OpenResourceRead(ctx context.Context, environment, site string) 
 		_ = db.Close()
 		return nil, err
 	}
-	return &ResourceReadSession{store: s, db: db, tx: tx, environment: environment, site: site, plans: make(map[ResourceQuery]resourceReadPlan)}, nil
+	session.db, session.tx = db, tx
+	if err := validateSchema(ctx, tx); err != nil {
+		_ = session.Close()
+		return nil, err
+	}
+	session.plans = make(map[ResourceQuery]resourceReadPlan)
+	return session, nil
 }
 
 // Close releases the read transaction and its database connections.
 func (s *ResourceReadSession) Close() error {
-	if s == nil || s.tx == nil {
+	if s == nil {
+		return nil
+	}
+	s.owner = nil
+	if s.tx == nil {
 		return nil
 	}
 	err := s.tx.Rollback()
@@ -151,16 +178,32 @@ func normalizedResourceQuery(query ResourceQuery) (ResourceQuery, error) {
 }
 
 func (s *ResourceReadSession) readResources(ctx context.Context, query ResourceQuery) (ResourceResult, error) {
-	if s == nil || s.tx == nil {
+	if s == nil || s.owner == nil {
 		return ResourceResult{}, sql.ErrTxDone
 	}
 	if err := ctx.Err(); err != nil {
 		return ResourceResult{}, err
 	}
+	if err := s.owner.Err(); err != nil {
+		return ResourceResult{}, err
+	}
 	if query.Environment != s.environment || query.Site != s.site {
 		return ResourceResult{}, errors.New("cache read session target does not match query")
 	}
-	if strings.HasPrefix(query.Cursor, partialInventoryCursorPrefix) {
+	partialInventory := strings.HasPrefix(query.Cursor, partialInventoryCursorPrefix)
+	if s.tx == nil {
+		switch {
+		case partialInventory:
+			return ResourceResult{}, invalidCursorError{}
+		case query.needsProjectPath():
+			return ResourceResult{}, unavailableScopeError{"projects"}
+		case query.ProjectName != "":
+			return ResourceResult{}, projectFilterUnavailableError{}
+		default:
+			return ResourceResult{}, uninitializedError{}
+		}
+	}
+	if partialInventory {
 		return s.readPartialInventory(ctx, query)
 	}
 	key := query
@@ -186,7 +229,7 @@ func (s *ResourceReadSession) readResources(ctx context.Context, query ResourceQ
 		query.Offset = offset
 	}
 	args := append(append([]any(nil), plan.args...), query.Limit, query.Offset)
-	rows, err := s.tx.QueryContext(ctx, `SELECT environment,site,kind,luid,name,project_path,project_luid,owner,payload,coverage,observed_at FROM resource_entries `+plan.where+` ORDER BY name,project_path,luid LIMIT ? OFFSET ?`, args...)
+	rows, err := s.tx.QueryContext(ctx, `SELECT environment,site,kind,luid,name,`+plan.pathColumn+`,project_luid,owner,payload,coverage,observed_at `+plan.from+` ORDER BY name,`+plan.pathColumn+`,luid LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return ResourceResult{}, err
 	}
@@ -231,6 +274,10 @@ func (s *ResourceReadSession) readResources(ctx context.Context, query ResourceQ
 	return result, nil
 }
 
+func (query ResourceQuery) needsProjectPath() bool {
+	return query.LUID == "" && query.Name != "" && query.ProjectPath != "" && (query.Kind == "workbook" || query.Kind == "datasource" || query.Kind == "flow")
+}
+
 func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) (resourceReadPlan, error) {
 	tx := s.tx
 	snapshot, snapshotErr := currentResourceScopeSnapshot(ctx, tx, query.Environment, query.Site, query.Kind)
@@ -240,11 +287,6 @@ func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) 
 	meta, metaErr := currentGeneration(ctx, tx, query.Environment, query.Site)
 	if metaErr != nil && !errors.Is(metaErr, sql.ErrNoRows) {
 		return resourceReadPlan{}, metaErr
-	}
-	if query.LUID == "" && query.Name != "" && query.ProjectPath != "" && (query.Kind == "workbook" || query.Kind == "datasource" || query.Kind == "flow") {
-		if err := validateCachedProjectPath(ctx, tx, query, meta); err != nil {
-			return resourceReadPlan{}, err
-		}
 	}
 	complete := snapshotErr == nil && snapshot.complete
 	generationID := snapshot.id
@@ -262,22 +304,51 @@ func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) 
 			return resourceReadPlan{}, err
 		}
 	}
-	where, args := resourceWhere(query)
-	if query.ProjectName != "" {
-		if !complete {
-			return resourceReadPlan{}, projectFilterUnavailableError{}
-		}
-		filter, filterArgs, err := cachedProjectNameFilter(ctx, tx, &query, meta)
+	from := "FROM resource_entries"
+	pathColumn := "project_path"
+	var args []any
+	var projectStale bool
+	if query.needsProjectPath() || query.ProjectName != "" {
+		projects, statement, projectArgs, err := cachedProjects(ctx, tx, query, meta)
 		if err != nil {
 			return resourceReadPlan{}, err
 		}
-		where += " AND " + filter
-		args = append(args, filterArgs...)
+		if query.ProjectName != "" && (!complete || !projects.complete) {
+			return resourceReadPlan{}, projectFilterUnavailableError{}
+		}
+		if !projects.complete {
+			return resourceReadPlan{}, unavailableScopeError{"projects"}
+		}
+		if query.needsProjectPath() {
+			if err := bindCachedProjectPath(ctx, tx, &query, statement, projectArgs); err != nil {
+				return resourceReadPlan{}, err
+			}
+		}
+		query.projectSnapshot = projects.id
+		projectStale, _ = staleness(s.store.now, projects.generatedAt, projects.id)
+		from += " LEFT JOIN (" + statement + ") ON project_id=project_luid"
+		pathColumn = "current_path"
+		args = projectArgs
+	}
+	where, filters := resourceWhere(query)
+	from += " " + where
+	args = append(args, filters...)
+	if query.ProjectName != "" {
+		// Orphaned identities cannot safely be classified as non-matches.
+		var missing bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 "+from+" AND project_id IS NULL)", args...).Scan(&missing); err != nil {
+			return resourceReadPlan{}, err
+		}
+		if missing {
+			return resourceReadPlan{}, projectFilterUnavailableError{}
+		}
+		from += " AND project_name=?"
+		args = append(args, query.ProjectName)
 	}
 
 	var total int
 	var inventoryObserved sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT count(*),max(observed_at) FROM resource_entries `+where, args...).Scan(&total, &inventoryObserved); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*),max(observed_at) `+from, args...).Scan(&total, &inventoryObserved); err != nil {
 		return resourceReadPlan{}, err
 	}
 	if snapshotErr != nil && metaErr != nil && total == 0 {
@@ -301,7 +372,8 @@ func (s *ResourceReadSession) prepare(ctx context.Context, query ResourceQuery) 
 		result.Stale, _ = staleness(s.store.now, generatedAt, generationID)
 	}
 
-	return resourceReadPlan{query: query, where: where, args: args, result: result}, nil
+	result.Stale = result.Stale || projectStale
+	return resourceReadPlan{query: query, from: from, pathColumn: pathColumn, args: args, result: result}, nil
 }
 
 type ambiguousProjectPathError struct {
@@ -315,28 +387,8 @@ func (e ambiguousProjectPathError) Error() string {
 func (ambiguousProjectPathError) AmbiguousCacheSelector() bool { return true }
 
 // Validate projects independently of the content name, including implicitly hydrated projects.
-func validateCachedProjectPath(ctx context.Context, tx *sql.Tx, query ResourceQuery, meta generationMeta) error {
-	snapshot, err := currentResourceScopeSnapshot(ctx, tx, query.Environment, query.Site, "project")
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	statement := `SELECT luid FROM resource_entries WHERE environment=? AND site=? AND kind='project' AND project_path=? ORDER BY luid`
-	args := []any{query.Environment, query.Site, query.ProjectPath}
-	if err != nil {
-		var complete bool
-		err = tx.QueryRowContext(ctx, `SELECT complete FROM generation_scopes WHERE generation_key=? AND scope='projects'`, meta.key).Scan(&complete)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if !complete {
-			return unavailableScopeError{"projects"}
-		}
-		statement = `SELECT luid FROM catalog_records WHERE generation_key=? AND kind='project' AND project_path=? ORDER BY luid`
-		args = []any{meta.key, query.ProjectPath}
-	} else if !snapshot.complete {
-		return unavailableScopeError{"projects"}
-	}
-	rows, err := tx.QueryContext(ctx, statement, args...)
+func bindCachedProjectPath(ctx context.Context, tx *sql.Tx, query *ResourceQuery, statement string, args []any) error {
+	rows, err := tx.QueryContext(ctx, "SELECT project_id FROM ("+statement+") WHERE current_path=? ORDER BY project_id", append(args, query.ProjectPath)...)
 	if err != nil {
 		return err
 	}
@@ -355,9 +407,11 @@ func validateCachedProjectPath(ctx context.Context, tx *sql.Tx, query ResourceQu
 	if len(ids) > 1 {
 		return ambiguousProjectPathError{query.ProjectPath, ids}
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 || (query.ProjectLUID != "" && query.ProjectLUID != ids[0]) {
 		return resourceNotFoundError{}
 	}
+	query.ProjectLUID = ids[0]
+	query.ProjectPath = "" // The retained content path may predate a project rename.
 	return nil
 }
 

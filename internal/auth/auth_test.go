@@ -339,6 +339,23 @@ func TestPATProviderPreservesRedactedUpstreamMetadata(t *testing.T) {
 	}
 }
 
+func TestPATProviderRedactsSignInSetupError(t *testing.T) {
+	t.Parallel()
+
+	cause := retryableCredentialError{upstreamCredentialError{message: "failed agent-name", requestID: "request-503"}}
+	provider := auth.NewPATProvider(auth.LookupEnvFunc(func(key string) (string, bool) {
+		return map[string]string{"PAT_NAME": "agent-name", "PAT_SECRET": "highly-secret"}[key], true
+	}), &recordingSigner{err: &auth.SignInSetupError{Cause: cause}})
+	_, err := provider.Authenticate(t.Context(), auth.Target{PATNameVariable: "PAT_NAME", PATSecretVariable: "PAT_SECRET"})
+	if _, setup := errors.AsType[*auth.SignInSetupError](err); !setup || errors.Is(err, cause) || strings.Contains(err.Error(), "agent-name") {
+		t.Fatal("expected only a sanitized setup failure")
+	}
+	retryable, advice := errs.RetryAdvice(err)
+	if retryable == nil || !*retryable || strings.Contains(advice, "highly-secret") || !strings.Contains(advice, "[REDACTED]") || errs.TableauRequestID(err) != "request-503" {
+		t.Fatal("setup failure lost safe retry advice or request ID")
+	}
+}
+
 func TestPATProviderPreservesRedactedRetryAdvice(t *testing.T) {
 	t.Parallel()
 

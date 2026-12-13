@@ -76,9 +76,7 @@ func referenceLeaf(command *cobra.Command) bool {
 func writeOperationalReference(out io.Writer, owner, focus *cobra.Command) {
 	if owner.Name() == "completion" && owner.Parent() == owner.Root() {
 		fmt.Fprintf(out, "Usage: %s <bash|zsh|fish|powershell>\n", owner.CommandPath())
-		for _, note := range referenceActionNotes(owner) {
-			fmt.Fprintln(out, note)
-		}
+		fmt.Fprintln(out, owner.Long)
 		return
 	}
 	actions := directHelpActions(owner)
@@ -128,7 +126,7 @@ func writeOperationalReference(out io.Writer, owner, focus *cobra.Command) {
 				continue
 			}
 			text := referenceSharedText(shared[name])
-			if name == "workspace" || name == "cache" || name == "preview" {
+			if focus == nil && !referenceLeaf(owner) && (name == "workspace" || name == "cache" || name == "preview") {
 				var scope []string
 				for _, action := range actions {
 					if action.Flags().Lookup(name) != nil {
@@ -299,6 +297,9 @@ func referenceSharedText(flag *pflag.Flag) string {
 	case "preview":
 		return "--preview (no writes; mutation gate can be off)"
 	case "workspace":
+		if helpRequired(flag) {
+			return "--workspace (--ws,-w) <name> (required registered workspace)"
+		}
 		return "--workspace (--ws,-w) <name> (registered; directory > env > global)"
 	}
 	return referenceFlagSyntax(flag)
@@ -427,6 +428,7 @@ func referenceActionNotes(action *cobra.Command) []string {
 		return contentReferenceActionNotes(action)
 	}
 	path := strings.TrimPrefix(action.CommandPath(), action.Root().Name()+" ")
+	const catalogUpdateNote = "If supplied, --description and --contact-id must be nonempty. Repeat tag flags with exact values."
 	notes := map[string][]string{
 		"policy install":            {"Installs generated managed-policy.json (default: superuser) in --output or the platform directory: Windows native Program Files/TADX, Linux /etc/tadx, or macOS /Library/Application Support/TADX.", "Replaces any policy there with a generated template; customized JSON is not imported. See tadx policy samples -h for manual deployment.", "All templates allow reads, including administrative reads. read-only blocks Tableau mutations; read-write-no-admin blocks administrative mutations; superuser allows supported operations.", "Remote mutations also require saved consent for the selected site. User configuration cannot override the installed policy.", "Windows requests UAC approval. Unix uses sudo from an interactive terminal unless already root; enter any password only in that terminal, never through an agent.", "On Unix, the parent directory must exist and the path must be root-owned, without group or world write access, unsafe ACLs, or symlinks.", "For manual Unix elevation, use the example below: sudo might not have tadx in its PATH."},
 		"policy samples":            {"--output creates inactive read-only.json, read-write-no-admin.json, and superuser.json without overwriting files.", "Customize a candidate and run tadx policy validate <file>. To deploy it, rename it managed-policy.json and place it at the path shown by tadx policy status with administrator rights and protected permissions.", "Default paths: Windows native Program Files/TADX/managed-policy.json, Linux /etc/tadx/managed-policy.json, and macOS /Library/Application Support/TADX/managed-policy.json."},
@@ -441,8 +443,8 @@ func referenceActionNotes(action *cobra.Command) []string {
 		"catalog database inspect":  {"--id: REST LUID; --metadata-id: Metadata API identity."},
 		"catalog table inspect":     {"--id: REST LUID; --metadata-id: Metadata API identity."},
 		"catalog column inspect":    {"--id: column LUID with --table-id; --metadata-id selects directly."},
-		"catalog database update":   {"Empty --description/contact-id clears it. Tags: repeated exact values."},
-		"catalog table update":      {"Empty --description/contact-id clears it. Tags: repeated exact values."},
+		"catalog database update":   {catalogUpdateNote},
+		"catalog table update":      {catalogUpdateNote},
 		"catalog column update":     {"Changes upstream column metadata, not the published field override. Empty --description clears."},
 		"cache refresh":             {"Default: all inventory except permissions. --scope permissions opts into per-item permission reads.", "Refresh replaces requested inventory; independent schema/Pulse observations keep their timestamps."},
 		"auth login":                {"Interactive terminal: prompts for PAT name/secret. Configured environment credentials take precedence."},
@@ -451,10 +453,10 @@ func referenceActionNotes(action *cobra.Command) []string {
 		"auth logout":               {"Does not revoke the Tableau PAT; configured environment credentials remain usable."},
 		"mutation status":           {"Default: environment and enabled. --full adds canonical server_url, exact site_content_url, and source.", "Enabled reports site consent only. Managed policy restrictions appear separately; other execution checks still apply."},
 		"mutation set":              {"Changes write permission, not credentials. Obtain explicit approval for the requested scope."},
-		"workspace create":          {"Default root: <home>/TADX/workspaces/<name>."},
+		"workspace create":          {"Choose a new workspace root or existing empty real directory.", "Default root: <home>/TADX/workspaces/<name>."},
 		"workspace clone":           {"Source: registered workspace name; destination root must not exist.", "Default root: <home>/TADX/workspaces/<name>."},
 		"workspace delete":          {"Deletes the registered root; --force acknowledges dirty/invalid artifacts. Unregister keeps files."},
-		"workspace register":        {"Uses existing tadx.yaml identity; optional name must agree."},
+		"workspace register":        {"The optional local alias defaults to the name in tadx.yaml."},
 		"workspace clean":           {"Only disposable state; canonical artifact files are preserved."},
 		"admin group inspect":       {"The external-user setting applies to Embedded Analytics usage- or capacity-based licensing with Cloud+ or Tableau+. An omitted provider value is unknown, not false."},
 		"admin group create":        {"--external-user-enabled requests on-demand external users for Embedded Analytics usage- or capacity-based licensing with Cloud+ or Tableau+. If Tableau omits the setting, its value is unknown, not false."},
@@ -484,7 +486,6 @@ func referenceActionNotes(action *cobra.Command) []string {
 		"pulse metric list":         {"--all: <=10000; incomplete traversal fails."},
 		"pulse subscription list":   {"Current authenticated user only. Default: 25 subscriptions. --all: <=10000 across 100 pages; continuation is available with --cursor and the same --limit.", "A user-filtered Tableau response does not establish whether group-derived follows are included. Missing metric or definition details retain subscription IDs with a partial warning."},
 		"last":                      {"Displays the last saved result; never repeats its command or writes."},
-		"completion":                {"Writes a shell script to stdout (not JSON). Installers normally enable it automatically.", "Session: Bash source <(tadx completion bash); Fish tadx completion fish | source.", "Zsh: autoload -Uz compinit; compinit; source <(tadx completion zsh)", "PowerShell: tadx completion powershell | Out-String | Invoke-Expression.", "For persistence, put the corresponding command in your shell profile."},
 	}
 	switch path {
 	case "capability list", "admin label-value list", "admin label-category list", "catalog label list", "env list", "workspace list", "workspace status":

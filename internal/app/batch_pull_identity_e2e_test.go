@@ -217,3 +217,214 @@ func requirePullIdentityArtifacts(t *testing.T, root, kind string, count int) []
 	}
 	return paths
 }
+
+func TestContentPullBatchRejectsAliasedDestinations(t *testing.T) {
+	for _, tc := range []struct{ kind, items string }{
+		{"workbook", `[{"id":"wb-1","include-extract":true},{"name":"Shared Workbook","project":"Operations","include-extract":false}]`},
+		{"flow", `[{"name":"Shared Flow","project":"Operations"},{"id":"flow-1"}]`},
+		{"flow", `[{"id":["other","flow-1"],"workspace":"work"},{"name":"Shared Flow","project":"Operations","workspace":"WORK"}]`},
+		{"datasource", `[{"id":"ds-1"},{"name":"Shared Datasource","project":"Operations"}]`},
+		{"workbook", `[{"id":"wb-1","workspace":"work"},{"id":"wb-1","workspace":"WORK"}]`},
+		{"workbook", `[{"id":"wb-1","workspace":"work"},{"id":"wb-1"}]`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			fixture := projectSelectorFixture(t)
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/3.29/sites/site-1/workbooks/wb-1":
+					fmt.Fprint(w, `<tsResponse><workbook id="wb-1" name="Shared Workbook"><project id="project-1" name="Operations"/></workbook></tsResponse>`)
+				case "/api/3.29/sites/site-1/workbooks/wb-1/content":
+					w.Header().Set("Content-Disposition", `attachment; filename="Shared.twb"`)
+					fmt.Fprintf(w, `<workbook extract="%s"/>`, r.URL.Query().Get("includeExtract"))
+				default:
+					fixture(w, r)
+				}
+			}))
+			defer server.Close()
+			options := diagnosticOptions(t, server)
+			root := createNamedWorkspace(t, options.ConfigPath, "work")
+			runGroupOneCLI(t, options, "workspace", "set-default", "work")
+			var out bytes.Buffer
+			code := app.Run(t.Context(), []string{"content", tc.kind, "pull", "--environment", "test", "--batch-file", writePullIdentityBatch(t, tc.items), "--json"}, &out, options)
+			if code == 0 || !strings.Contains(out.String(), "batch item 2 duplicates batch item 1") {
+				t.Fatalf("code=%d output=%s", code, out.String())
+			}
+			requirePullIdentityArtifacts(t, root, tc.kind, 0)
+		})
+	}
+}
+
+func TestContentPullBatchKeepsIndependentRows(t *testing.T) {
+	server, _ := newGroupOneTableauServer(t)
+	defer server.Close()
+	options := diagnosticOptions(t, server)
+	first := createNamedWorkspace(t, options.ConfigPath, "first")
+	second := createNamedWorkspace(t, options.ConfigPath, "second")
+	items := `[{"name":"Daily Copy","project":"Department/Operations","workspace":"first"},{"id":"flow-1","workspace":"first"},{"name":"Daily Prep","project":"Department/Operations","workspace":"second"},{"id":"flow-1","workspace":"missing"}]`
+	code, doc := resultContractJSON(t, []string{"content", "flow", "pull", "--batch-file", writePullIdentityBatch(t, items)}, options)
+	rows, _ := doc["items"].([]any)
+	if code != 1 || len(rows) != 4 {
+		t.Fatalf("code=%d doc=%v", code, doc)
+	}
+	for i, want := range []string{"failed", "succeeded", "succeeded", "failed"} {
+		if contractObject(t, rows[i])["status"] != want {
+			t.Fatalf("row %d doc=%v", i+1, doc)
+		}
+	}
+	for _, root := range []string{first, second} {
+		requirePullIdentityArtifacts(t, root, "flow", 1)
+	}
+}
+
+func TestContentPullBatchKeepsNestedIDs(t *testing.T) {
+	for _, kind := range []string{"workbook", "datasource", "flow"} {
+		t.Run(kind, func(t *testing.T) {
+			fixture := projectSelectorFixture(t)
+			server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/3.29/sites/site-1/"+kind+"s/found" {
+					fmt.Fprintf(w, `<tsResponse><%[1]s id="found" name="Found"><project id="project-1" name="Operations"/></%[1]s></tsResponse>`, kind)
+					return
+				}
+				fixture(w, r)
+			}))
+			defer server.Close()
+			options := diagnosticOptions(t, server)
+			root := createNamedWorkspace(t, options.ConfigPath, "work")
+			args := []string{"content", kind, "pull", "--workspace", "work", "--preview"}
+			items := `[{"id":["missing","found","invalid "]}]`
+			if kind == "flow" {
+				args = append(args, "--id", "missing", "--id", "found", "--id", "invalid ")
+				items = `[{}]`
+			}
+			code, doc := resultContractJSON(t, append(args, "--batch-file", writePullIdentityBatch(t, items)), options)
+			rows, _ := doc["items"].([]any)
+			if code != 1 || len(rows) != 1 || contractObject(t, rows[0])["status"] != "failed" {
+				t.Fatalf("code=%d doc=%v", code, doc)
+			}
+			row := contractObject(t, rows[0])
+			results, _ := contractObject(t, row["result"])["items"].([]any)
+			want := []struct{ selector, status string }{
+				{"missing", "failed"},
+				{"found", "succeeded"},
+				{"invalid ", "failed"}, // An inexact LUID fails during preparation.
+			}
+			if len(results) != len(want) {
+				t.Fatalf("doc=%v", doc)
+			}
+			for i, expected := range want {
+				item := contractObject(t, results[i])
+				if item["selector"] != expected.selector || item["status"] != expected.status {
+					t.Fatalf("item %d=%v", i+1, item)
+				}
+			}
+			requirePullIdentityArtifacts(t, root, kind, 0)
+		})
+	}
+}
+
+func TestContentPullRejectsReplacedWorkspace(t *testing.T) {
+	for _, kind := range []string{"workbook", "datasource", "flow"} {
+		for _, phase := range []string{"lookup", "download"} {
+			t.Run(kind+"/"+phase, func(t *testing.T) {
+				var root, replacement string
+				fixture := projectSelectorFixture(t)
+				detail := "/api/3.29/sites/site-1/" + kind + "s/found"
+				server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case detail:
+						if phase == "lookup" {
+							if err := os.Rename(root, root+".old"); err != nil {
+								t.Error(err)
+							}
+							if err := os.Rename(replacement, root); err != nil {
+								t.Error(err)
+							}
+						}
+						fmt.Fprintf(w, `<tsResponse><%[1]s id="found" name="Found"><project id="project-1" name="Operations"/></%[1]s></tsResponse>`, kind)
+					case detail + "/content":
+						if phase == "download" {
+							// Leave the staged payload available, but change its workspace identity.
+							manifest, err := os.ReadFile(filepath.Join(replacement, "tadx.yaml"))
+							if err != nil {
+								t.Error(err)
+							}
+							if err := os.WriteFile(filepath.Join(root, "tadx.yaml"), manifest, 0o600); err != nil {
+								t.Error(err)
+							}
+						}
+						ext := map[string]string{"workbook": "twb", "datasource": "tds", "flow": "tfl"}[kind]
+						w.Header().Set("Content-Disposition", `attachment; filename="Found.`+ext+`"`)
+						if kind == "flow" {
+							fmt.Fprint(w, `{"nodes":{}}`)
+						} else {
+							fmt.Fprintf(w, "<%s/>", kind)
+						}
+					default:
+						fixture(w, r)
+					}
+				}))
+				defer server.Close()
+				options := diagnosticOptions(t, server)
+				root = createNamedWorkspace(t, options.ConfigPath, "work")
+				replacement = createNamedWorkspace(t, options.ConfigPath, "replacement")
+				args := []string{"content", kind, "pull", "--workspace", "work", "--batch-file", writePullIdentityBatch(t, `[{"id":"found"}]`)}
+				code, doc := resultContractJSON(t, args, options)
+				if code != 1 || !strings.Contains(fmt.Sprint(doc), "workspace identity changed") {
+					t.Errorf("code=%d doc=%v", code, doc)
+				}
+				requirePullIdentityArtifacts(t, root, kind, 0)
+				if phase == "lookup" {
+					if _, err := os.Stat(filepath.Join(root, ".tadx", "tmp")); !os.IsNotExist(err) {
+						t.Errorf("staging created in replacement workspace: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+type replaceWorkspaceTransport struct {
+	http.RoundTripper
+	path, root, replacement string
+}
+
+func (tr replaceWorkspaceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path == tr.path {
+		if err := os.Rename(tr.root, tr.root+".old"); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(tr.replacement, tr.root); err != nil {
+			return nil, err
+		}
+	}
+	return tr.RoundTripper.RoundTrip(req)
+}
+
+func TestSinglePullRejectsReplacedWorkspace(t *testing.T) {
+	for _, kind := range []string{"lineage/flow", "pulse-definition"} {
+		t.Run(kind, func(t *testing.T) {
+			var options app.Options
+			var path string
+			var args []string
+			if kind == "lineage/flow" {
+				server, _ := newGroupOneTableauServer(t)
+				defer server.Close()
+				options = diagnosticOptions(t, server)
+				path = "/api/3.29/sites/site-1/flows/flow-1"
+				args = []string{"catalog", "lineage", "pull", "--kind", "flow", "--id", "flow-1", "--environment", "test"}
+			} else {
+				options = newPulsePreflightFixture(t).options
+				path = "/api/-/pulse/definitions/source-definition"
+				args = []string{"pulse", "definition", "pull", "--id", "source-definition"}
+			}
+			root := createNamedWorkspace(t, options.ConfigPath, "work")
+			replacement := createNamedWorkspace(t, options.ConfigPath, "replacement")
+			options.HTTPClient.Transport = replaceWorkspaceTransport{options.HTTPClient.Transport, path, root, replacement}
+			code, doc := resultContractJSON(t, append(args, "--workspace", "work"), options)
+			if code != 1 || !strings.Contains(fmt.Sprint(doc), "workspace identity changed") {
+				t.Errorf("code=%d doc=%v", code, doc)
+			}
+			requirePullIdentityArtifacts(t, root, kind, 0)
+		})
+	}
+}

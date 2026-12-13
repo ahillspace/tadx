@@ -34,7 +34,10 @@ func MutationFailure(failure Error, status string) *Error {
 			error
 			HTTPStatus() int
 		}](failure.Cause); ok && response.HTTPStatus() >= 400 && response.HTTPStatus() < 500 {
-			failure.Outcome = OutcomeNotApplied
+			// Only the primary response matters. A secondary failure can come from session renewal.
+			if _, incomplete := response.(interface{ IncompleteResponse() }); !incomplete {
+				failure.Outcome = OutcomeNotApplied
+			}
 		}
 	}
 	return &failure

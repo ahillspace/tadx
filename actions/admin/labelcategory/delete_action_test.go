@@ -10,37 +10,44 @@ import (
 )
 
 type deleteDeleteStub struct {
-	writes   int
-	writeErr bool
-	members  bool
+	writes           int
+	writeErr         bool
+	members          bool
+	reads            int
+	missing, changed bool
 }
 
 func (s *deleteDeleteStub) GetLabelCategory(context.Context, string) (value.LabelCategory, error) {
-	return value.LabelCategory{Name: "Definition"}, nil
+	s.reads++
+	if s.missing {
+		return value.LabelCategory{}, errors.New("missing")
+	}
+	item := value.LabelCategory{Name: "Definition"}
+	if s.changed && s.reads > 1 {
+		item.Description = "new"
+	}
+	return item, nil
 }
 
-func (s *deleteDeleteStub) ListLabelValues(context.Context) ([]value.LabelValue, error) {
-	if s.members {
-		return []value.LabelValue{{Name: "Member", Category: "Definition"}}, nil
-	}
-	return nil, nil
+func (s *deleteDeleteStub) LabelCategoryHasValues(_ context.Context, name string) (bool, error) {
+	return s.members && name == "Definition", nil
 }
-func (s *deleteDeleteStub) DeleteLabelCategory(context.Context, string) error {
+func (s *deleteDeleteStub) DeleteLabelCategory(context.Context, string) (string, error) {
 	s.writes++
 	if s.writeErr {
-		return errors.New("connection lost")
+		return "unknown", errors.New("connection lost")
 	}
-	return nil
+	return "succeeded", nil
 }
 func TestDeletePreviewPerformAndUnknownSubmission(t *testing.T) {
 	in := DeleteInput{Environment: "test", Name: "Definition"}
 	s := &deleteDeleteStub{}
 	out, e := Delete(t.Context(), s, s, in, true)
-	if e != nil || s.writes != 0 || out.Mode != "preview" {
+	if e != nil || s.writes != 0 || out.Mode != "preview" || out.Status != "planned" {
 		t.Fatalf("preview: %+v %v", out, e)
 	}
 	out, e = Delete(t.Context(), s, s, in, false)
-	if e != nil || s.writes != 1 || out.Status != "deleted" {
+	if e != nil || s.writes != 1 || out.Mode != "perform" || out.Status != "deleted" {
 		t.Fatalf("delete: %+v %v", out, e)
 	}
 	s.writeErr = true
@@ -56,9 +63,33 @@ func TestDeleteInvalidInputCannotWrite(t *testing.T) {
 		t.Fatal("invalid write")
 	}
 }
-func TestDeleteNonemptyCategoryCannotBeDeleted(t *testing.T) {
-	s := &deleteDeleteStub{members: true}
-	if _, e := Delete(t.Context(), s, s, DeleteInput{Environment: "test", Name: "Definition"}, false); e == nil || s.writes != 0 {
-		t.Fatal("nonempty category deleted")
+
+func TestDeleteValidationReceipts(t *testing.T) {
+	in := DeleteInput{Name: "Definition"}
+	for _, tc := range []struct {
+		step, mode string
+	}{
+		{"read", "preview"}, {"read", "perform"},
+		{"members", "preview"}, {"members", "perform"},
+		{"conflict", "perform"},
+	} {
+		t.Run(tc.step+"/"+tc.mode, func(t *testing.T) {
+			s := &deleteDeleteStub{missing: tc.step == "read", members: tc.step == "members", changed: tc.step == "conflict"}
+			out, err := Delete(t.Context(), s, s, in, tc.mode == "preview")
+			if err == nil || s.writes != 0 || out.Mode != tc.mode || out.Status != "not_attempted" {
+				t.Fatalf("out=%+v err=%v writes=%d", out, err, s.writes)
+			}
+			failure := errs.Structure(err).Error
+			if failure.ID != out.Operation+"."+tc.step || failure.Phase != errs.PhaseValidation || failure.Outcome != errs.OutcomeNotAttempted {
+				t.Fatalf("failure=%+v", failure)
+			}
+			if s.missing {
+				if out.Item != nil || out.Effect != "" {
+					t.Fatalf("unobserved item: %+v", out)
+				}
+			} else if out.Item == nil || out.Item.Name != in.Name || out.Item.Description != "" {
+				t.Fatalf("missing baseline: %+v", out.Item)
+			}
+		})
 	}
 }

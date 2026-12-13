@@ -34,16 +34,20 @@ func TestWindowsInstallDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, data, err := prepareInstall(InstallOptions{}, testCatalog())
+	out, err := prepareInstall(InstallOptions{})
 	if err != nil || out.Path != defaultPath || out.Template != "superuser" {
 		t.Fatalf("receipt=%+v err=%v", out, err)
 	}
-	doc, err := Parse(data, testCatalog())
+	fixture := &fixtureInstaller{}
+	if _, err := installWith(t.Context(), out, testCatalog(), fixture); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Parse(fixture.data, testCatalog())
 	if err != nil || !doc.RemoteMutations || len(doc.AllowedCapabilities) != len(testCatalog()) {
 		t.Fatalf("document=%+v err=%v", doc, err)
 	}
 	for _, dir := range []string{"relative", `C:\`, `\\server\share\policy`, `C:\policy.`, `C:\policy:stream`, `C:\policy\..\other`} {
-		if _, _, err := prepareInstall(InstallOptions{Directory: dir}, testCatalog()); err == nil {
+		if _, err := prepareInstall(InstallOptions{Directory: dir}); err == nil {
 			t.Errorf("accepted %q", dir)
 		}
 	}
@@ -51,20 +55,24 @@ func TestWindowsInstallDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := prepareInstall(InstallOptions{Directory: home}, testCatalog()); err == nil {
+	if _, err := prepareInstall(InstallOptions{Directory: home}); err == nil {
 		t.Fatal("accepted user home")
 	}
-	if _, _, err := prepareInstall(InstallOptions{Template: "unknown"}, testCatalog()); err == nil {
+	if _, err := prepareInstall(InstallOptions{Template: "unknown"}); err == nil {
 		t.Fatal("accepted unknown template")
 	}
 }
 
 func TestWindowsInstallNormalizesLegacyTemplate(t *testing.T) {
-	out, data, err := prepareInstall(InstallOptions{Template: "admin"}, testCatalog())
+	out, err := prepareInstall(InstallOptions{Template: "admin"})
 	if err != nil || out.Template != "superuser" {
 		t.Fatalf("receipt=%+v err=%v", out, err)
 	}
-	doc, err := Parse(data, testCatalog())
+	fixture := &fixtureInstaller{}
+	if _, err := installWith(t.Context(), out, testCatalog(), fixture); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Parse(fixture.data, testCatalog())
 	if err != nil || !doc.RemoteMutations || len(doc.AllowedCapabilities) != len(testCatalog()) {
 		t.Fatalf("document=%+v err=%v", doc, err)
 	}

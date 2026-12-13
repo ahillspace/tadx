@@ -10,6 +10,7 @@ import (
 	"github.com/ahillspace/tadx/internal/cli/clierr"
 	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/contentbatch"
 	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/operationrun"
 )
@@ -126,5 +127,45 @@ func TestPublicationBatchReconciliationClassifiesAllFailuresAndMixedOutcomes(t *
 				t.Fatalf("reconciled status = %#v, want %q", result["status"], test.wantStatus)
 			}
 		})
+	}
+}
+
+func TestOversizedPublicationKeepsCompletedBatch(t *testing.T) {
+	out := contentbatch.Output{Operation: "workbook.publish", Status: "succeeded", Total: 1, Succeeded: 1,
+		Items: []contentbatch.Item{{Selector: "selected", Status: "succeeded", Result: workbook.PublishOutput{Result: &workbook.PublishResult{
+			Status: "succeeded", WorkbookLUID: "published", TableauRequestID: strings.Repeat("x", int(operationrun.MaxRecordBytes)/3),
+		}}}}}
+	compact, full, err := publicationSnapshots(out, "")
+	if err == nil || len(full) != 0 {
+		t.Fatal("expected expanded snapshot to exceed the storage limit")
+	}
+	record := operationrun.Record{Operation: out.Operation, Phase: operationrun.PhaseRemotePending, CompactResult: compact,
+		LiveResults: json.RawMessage(`{"status":"running","pending":1,"items":[{"status":"running"}]}`)}
+	foreground := publicationRunOutput{record: record}
+	view := operationView(record, false)
+	for _, result := range []any{foreground.CompactOutput(), foreground.FullOutput(), view.Snapshot, view.FullSnapshot} {
+		snapshot := result.(map[string]any)
+		data, err := json.Marshal(snapshot)
+		if err != nil || snapshot["status"] != "succeeded" || snapshot["succeeded"] != float64(1) || snapshot["pending"] != nil || !strings.Contains(string(data), "published") {
+			t.Fatalf("lost completed batch: %s (%v)", data, err)
+		}
+	}
+}
+
+func TestCompactOnlyPublicationDestinationRecovery(t *testing.T) {
+	record := operationrun.Record{ID: "run-test", Operation: "workbook.publish", Phase: operationrun.PhaseCompleted,
+		CompactResult: json.RawMessage(`{"status":"succeeded","result":{"verification":"destination_pending"}}`)}
+	for _, want := range []string{"tadx job inspect --operation-id run-test", ""} {
+		view := operationView(record, false)
+		if view.CheckStatus != want {
+			t.Errorf("operation check_status = %q, want %q", view.CheckStatus, want)
+		}
+		for _, result := range []any{view.Snapshot, view.FullSnapshot} {
+			snapshot := result.(map[string]any)
+			if got, _ := snapshot["check_status"].(string); got != want {
+				t.Errorf("snapshot check_status = %q, want %q", got, want)
+			}
+		}
+		record.CompactResult = json.RawMessage(`{"status":"succeeded","result":{"verification":"confirmed"}}`)
 	}
 }

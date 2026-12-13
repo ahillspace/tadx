@@ -136,6 +136,9 @@ No-term search calls list services with `Limit`/`Cursor`, not `All`; those bound
 
 The separate `catalog search` command is implemented by `actions/catalog/search/action.go`, `internal/app/catalog.go`, `internal/resources/catalog/adapter.go`, and `internal/tableau/metadataassets/graphql.go`.
 It uses `POST /api/metadata/graphql` to discover databases/tables and optionally columns within a specified table, preserving Metadata API identities alongside available LUIDs.
+Catalog search reports the number of emitted matches in `page.returned` and the total matches across requested types in `page.total`.
+Database and table counts come from filtered Metadata API totals, while a complete column scan counts distinct substring matches even beyond the output limit.
+A skipped type, incomplete column scan, or source failure makes `page.total` unknown (`-1`).
 It is distinct from both `search --cache` and `/api/-/search`; success in one path does not validate another path's decoder.
 Tableau's [UI search documentation](https://help.tableau.com/current/pro/desktop/en-us/search.htm) distinguishes quick/full search and mixed/single-type views, including Tables and Objects and Databases and Files.
 The observed connection records are not sufficient evidence to assign them to a particular UI tab or claim exact API/UI parity.

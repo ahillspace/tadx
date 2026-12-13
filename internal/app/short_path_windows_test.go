@@ -215,11 +215,11 @@ func TestWindowsShortPathDownloadsRetainLifecycleAndCleanupOwnership(t *testing.
 		t.Fatalf("download was staged outside the physical workspace: %v, %v", actualErr, wantErr)
 	}
 	for _, root := range []string{long, short} {
-		if _, err := workspace.Clean(t.Context(), root, "temporary"); err == nil || !strings.Contains(err.Error(), "in use") {
-			t.Fatalf("cleanup entered through an alias while download was active: %v", err)
-		}
 		selected := created
 		selected.Root = root
+		if _, err := workspace.Clean(t.Context(), selected, "temporary"); err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("cleanup entered through an alias while download was active: %v", err)
+		}
 		if _, err := manager.Delete(t.Context(), workspace.DeleteRequest{Expected: selected}); !errors.Is(err, workspace.ErrWorkspaceInUse) {
 			t.Fatalf("deletion entered through an alias while download was active: %v", err)
 		}
@@ -231,7 +231,7 @@ func TestWindowsShortPathDownloadsRetainLifecycleAndCleanupOwnership(t *testing.
 	if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("closing staged downloads retained the payload: %v", err)
 	}
-	cleaned, err := workspace.Clean(t.Context(), short, "temporary")
+	cleaned, err := workspace.Clean(t.Context(), created, "temporary")
 	if err != nil || len(cleaned.Removed) != 1 || cleaned.Removed[0] != ".tadx/tmp" {
 		t.Fatalf("cleanup after closing the alias owner: %+v, %v", cleaned, err)
 	}
@@ -244,7 +244,7 @@ func TestWindowsShortPathCleanupErrorsRemainRelativeWithFilesystemCause(t *testi
 		t.Fatal(err)
 	}
 	for _, root := range []string{long, short} {
-		_, err := workspace.Clean(t.Context(), root, "temporary")
+		_, err := workspace.Clean(t.Context(), workspace.Record{Root: root}, "temporary")
 		cause, ok := errors.AsType[*fs.PathError](err)
 		if !ok || !errors.Is(err, cause.Err) || !strings.Contains(err.Error(), ".tadx/tmp.lock") {
 			t.Fatalf("cleanup lost the relative path or inspectable filesystem cause: %v", err)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -16,8 +15,9 @@ import (
 // Move recovery evidence cannot be reconciled from one workspace alone: the
 // other workspace may have committed. Snapshot validation shares these names.
 const (
-	moveStagePrefix  = ".tadx-move-stage-"
-	moveSourcePrefix = ".tadx-move-source-"
+	maxMovePreviewEntries = 100000
+	moveStagePrefix       = ".tadx-move-stage-"
+	moveSourcePrefix      = ".tadx-move-source-"
 )
 
 // MoveRequest moves one exact managed artifact between named workspace roots.
@@ -61,43 +61,70 @@ func PreviewMove(ctx context.Context, request MoveRequest) (_ Item, err error) {
 	if sameFilesystemPath(sourceRoot, destinationRoot) {
 		return Item{}, errors.New("source and destination workspaces must differ")
 	}
-	source, err := Resolve(ctx, sourceRoot, request.Selector)
+	source, err := resolveArtifactSnapshot(ctx, sourceRoot, request.Selector, maxMovePreviewEntries)
 	if err != nil {
 		return Item{}, err
 	}
-	if pathspec.Escapes(source.Path) {
-		return Item{}, errors.New("artifact path escapes workspace root")
-	}
-	destination := filepath.Join(destinationRoot, filepath.FromSlash(source.Path))
-	if err := validateArtifactDirectory(destinationRoot, source.Kind, destination); err != nil {
+	if _, err := removalBackups(ctx, sourceRoot, source); err != nil {
 		return Item{}, err
 	}
-	if _, err := os.Lstat(destination); err == nil {
-		return Item{}, errors.New("destination artifact already exists")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return Item{}, err
-	}
-	entries := 0
-	err = filepath.WalkDir(filepath.Join(sourceRoot, filepath.FromSlash(source.Path)), func(_ string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		entries++
-		if entries > 100000 {
-			return errors.New("artifact move preview exceeds 100000 entries")
-		}
-		if entry.Type()&os.ModeSymlink != 0 || (!entry.IsDir() && !entry.Type().IsRegular()) {
-			return errors.New("artifact entries must be real directories or regular files")
-		}
-		return nil
-	})
-	if err != nil {
+	if _, err := moveDestination(ctx, destinationRoot, source); err != nil {
 		return Item{}, err
 	}
 	return source, nil
+}
+
+// moveDestination is read-only. Execution repeats the preview checks under
+// both workspace locks, before creating any staging directory.
+func moveDestination(ctx context.Context, root string, source Item) (string, error) {
+	if pathspec.Escapes(source.Path) {
+		return "", fmt.Errorf("artifact path escapes workspace root: %q", source.Path)
+	}
+	destination := filepath.Join(root, filepath.FromSlash(source.Path))
+	if err := validateArtifactDirectory(root, source.Kind, destination); err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(destination); err == nil {
+		return "", errors.New("destination artifact already exists")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	// A rename can give the same Tableau source a different directory.
+	// Include standalone backups without running pull recovery. Installing
+	// a live identity can cause recovery to discard its displaced backup.
+	parent := filepath.Dir(destination)
+	if _, err := os.Lstat(parent); errors.Is(err, os.ErrNotExist) {
+		return destination, nil
+	} else if err != nil {
+		return "", err
+	}
+	var existing string
+	var err error
+	switch source.Kind {
+	case "lineage":
+		existing, _, err = findStandaloneLineage(parent, filepath.Base(parent), source.ServerOrigin, source.SiteLUID, source.LUID)
+	case "workbook":
+		existing, _, err = findWorkbookIdentity(parent, source.ServerOrigin, source.SiteLUID, source.LUID, true)
+	case "datasource":
+		lookup := newDatasourceLookup(source.LUID)
+		lookup.includeBackups = true
+		existing, _, err = lookup.findManaged(ctx, parent, source.ServerOrigin, source.SiteLUID, source.LUID)
+	case "flow":
+		existing, _, err = findFlow(parent, source.ServerOrigin, source.SiteLUID, source.LUID)
+	case "pulse-definition":
+		existing, _, err = findPulseDefinition(parent, source.ServerOrigin, source.SiteLUID, source.LUID)
+	}
+	if err != nil {
+		return "", err
+	}
+	if existing != "" {
+		if hiddenArtifactEntry(filepath.Base(existing)) {
+			return "", fmt.Errorf("destination %s backup %q has the same Tableau source identity. Complete recovery before moving", source.Kind, filepath.Base(existing))
+		}
+		return "", fmt.Errorf("destination already contains a %s artifact with the same Tableau source identity", source.Kind)
+	}
+	return destination, nil
 }
 
 func moveWithOperations(ctx context.Context, request MoveRequest, operations moveOperations) (Item, error) {
@@ -131,19 +158,11 @@ func moveWithOperations(ctx context.Context, request MoveRequest, operations mov
 	if err != nil {
 		return Item{}, err
 	}
-	// Defense in depth: Resolve only ever yields a validated, within-root
-	// artifacts/<kind>/<component> path, but this is a destructive mutation
-	// boundary, so assert non-escape locally before joining onto either root.
-	if pathspec.Escapes(source.Path) {
-		return Item{}, fmt.Errorf("artifact path escapes workspace root: %q", source.Path)
-	}
-	destinationPath := filepath.Join(destinationRoot, filepath.FromSlash(source.Path))
-	if err := validateArtifactDirectory(destinationRoot, source.Kind, destinationPath); err != nil {
+	destinationPath, err := moveDestination(ctx, destinationRoot, source)
+	if err != nil {
 		return Item{}, err
 	}
-	if _, err := os.Lstat(destinationPath); err == nil {
-		return Item{}, errors.New("destination artifact already exists")
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := retireRefreshBackups(ctx, sourceRoot, source, operations.removeAll); err != nil {
 		return Item{}, err
 	}
 	destinationParent := filepath.Dir(destinationPath)
@@ -197,13 +216,27 @@ func moveWithOperations(ctx context.Context, request MoveRequest, operations mov
 		return Item{}, fmt.Errorf("install destination artifact: %w", err)
 	}
 	moved, err := inspectArtifact(ctx, destinationRoot, source.Kind, destinationPath)
-	if err != nil {
-		rollbackErr := operations.rename(destinationPath, stage)
-		restoreErr := operations.rename(tombstone, sourcePath)
-		if rollbackErr != nil || restoreErr != nil {
-			return Item{}, fmt.Errorf("verify installed destination artifact: %w; rollback failed: destination=%v source=%v", err, rollbackErr, restoreErr)
+	if err == nil && !sameArtifactSnapshot(moved, staged) {
+		err = errors.New("artifact identity or fingerprint changed")
+	}
+	verification := "verify installed destination artifact"
+	if err == nil {
+		// An editor can still save through a file opened before the rename.
+		verification = "verify source artifact before cleanup"
+		var tree string
+		tree, err = artifactTreeFingerprint(ctx, tombstone)
+		if err == nil && tree != source.TreeFingerprint {
+			err = errors.New("source artifact changed during destination installation")
 		}
-		return Item{}, fmt.Errorf("verify installed destination artifact: %w", err)
+	}
+	if err != nil {
+		// The installed directory may contain concurrent edits. Leave it
+		// in place rather than moving it back under deferred stage cleanup.
+		if restoreErr := operations.rename(tombstone, sourcePath); restoreErr != nil {
+			recovery := filepath.ToSlash(filepath.Join(filepath.Dir(source.Path), filepath.Base(tombstone)))
+			return Item{}, fmt.Errorf("%s %q: %w. Inspect the destination. Source restoration failed, recover from %q: %v", verification, source.Path, err, recovery, restoreErr)
+		}
+		return Item{}, fmt.Errorf("%s %q: %w. Source restored. Inspect the destination before retrying", verification, source.Path, err)
 	}
 	if err := operations.removeAll(tombstone); err != nil {
 		moved.Warnings = append(moved.Warnings, "The artifact moved successfully, but source transaction cleanup is incomplete.")
@@ -259,6 +292,10 @@ func copyManagedFile(ctx context.Context, source, destination string, mode os.Fi
 		return err
 	}
 	_, copyErr := io.Copy(output, &contextReader{ctx: ctx, reader: input})
+	if copyErr == nil {
+		// Creation applies the process umask, but the snapshot includes permissions.
+		copyErr = output.Chmod(mode)
+	}
 	if copyErr == nil {
 		copyErr = output.Sync()
 	}

@@ -41,7 +41,7 @@ func TestCleanLockFailureRendersRelativePathsAndPreservesCause(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, err = workspacecore.Clean(t.Context(), selected, "temporary")
+			_, err = workspacecore.Clean(t.Context(), workspacecore.Record{Root: selected}, "temporary")
 			if err == nil || strings.Contains(err.Error(), root) || strings.Contains(err.Error(), filepath.ToSlash(root)) || strings.Contains(err.Error(), canonical) || strings.Contains(err.Error(), filepath.ToSlash(canonical)) || !strings.Contains(err.Error(), ".tadx/tmp.lock") {
 				t.Fatalf("unsafe or incomplete cleanup error: %v", err)
 			}

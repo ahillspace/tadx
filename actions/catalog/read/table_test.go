@@ -2,6 +2,7 @@ package read
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/ahillspace/tadx/internal/value"
@@ -80,5 +81,34 @@ func TestTableInspectReadMetadataIdentity(t *testing.T) {
 	o.FullOutput()
 	if r.calls != 1 {
 		t.Fatal("output fetched again")
+	}
+}
+
+func TestTableListOffersExpansionOnlyBelowCeiling(t *testing.T) {
+	pages := make([]value.MetadataPage[value.MetadataTable], 100)
+	for i := range pages {
+		items := make([]value.MetadataTable, 100)
+		for j := range items {
+			items[j].MetadataID = strconv.Itoa(i*100 + j)
+			items[j].Name = "Orders"
+		}
+		pages[i] = value.MetadataPage[value.MetadataTable]{Items: items, Total: 10001, NextCursor: strconv.Itoa(i + 1)}
+	}
+	for _, tc := range []struct {
+		limit    int
+		all      bool
+		returned int
+		next     string
+	}{
+		{100, false, 100, "tadx catalog table list --all --name Orders --database-id parent --environment dev"},
+		{0, true, 10000, ""},
+		{10000, false, 10000, ""},
+	} {
+		r := &tableListReaderStub{pages: pages}
+		in := TableListInput{DatabaseID: "parent", Name: "Orders", Environment: "dev", Limit: tc.limit, All: tc.all}
+		out, err := ListTables(t.Context(), r, in)
+		if err != nil || out.Complete || !out.Page.MoreAvailable || out.Page.Total != 10001 || out.Page.Returned != tc.returned || out.Page.Limit != tc.returned || r.calls != tc.returned/100 || out.NextCommand != tc.next {
+			t.Fatalf("input %+v: page %+v, complete %t, calls %d, next %q, error %v", in, out.Page, out.Complete, r.calls, out.NextCommand, err)
+		}
 	}
 }

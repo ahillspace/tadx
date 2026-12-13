@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,25 +21,38 @@ func (transport *warningTestNoNetwork) RoundTrip(*http.Request) (*http.Response,
 }
 
 func TestSecondEnvironmentAddWarnsAboutExplicitWriteTargetThroughCLI(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	transport := &warningTestNoNetwork{}
-	options := Options{ConfigPath: path, HTTPClient: &http.Client{Transport: transport}, PATStore: &fakePATStore{}}
-	for index, alias := range []string{"first", "second"} {
-		var out strings.Builder
-		exit := Run(context.Background(), []string{"env", "add", alias, "--url", "https://tableau.example.test", "--site", alias}, &out, options)
-		if exit != 0 {
-			t.Fatalf("add %s exit=%d output=%s", alias, exit, out.String())
-		}
-		if index == 0 && strings.Contains(out.String(), "warnings[") {
-			t.Fatalf("first environment unexpectedly warned: %s", out.String())
-		}
-		if index == 1 && (!strings.Contains(out.String(), "warnings[") || !strings.Contains(out.String(), "Multiple environments") || !strings.Contains(out.String(), "Remote writes require --env <name>")) {
-			t.Fatalf("second environment omitted target warning: %s", out.String())
-		}
-	}
-	stored, err := config.Load(path)
-	if err != nil || len(stored.Environments) != 2 || transport.calls != 0 {
-		t.Fatalf("environments=%d requests=%d err=%v", len(stored.Environments), transport.calls, err)
+	for _, state := range []string{"implicit", "default", "quarantined"} {
+		t.Run(state, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			transport := &warningTestNoNetwork{}
+			options := Options{ConfigPath: path, HTTPClient: &http.Client{Transport: transport}, PATStore: &fakePATStore{}}
+			for index, alias := range []string{"first", "second", "third"} {
+				args := []string{"env", "add", alias, "--url", "https://tableau.example.test", "--site", alias}
+				if index == 0 && state == "quarantined" {
+					if err := os.WriteFile(path, []byte("version: 1\nenvironments:\n  first: {url: http://example.test, auth: {type: pat}}\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if code, out := resilienceRun(t, options, args...); code == 0 || !strings.Contains(out, "already exists") {
+						t.Fatalf("duplicate quarantined alias exit=%d output=%s", code, out)
+					}
+					continue
+				}
+				out := resilienceRequire(t, options, args...)
+				if index != 1 && strings.Contains(out, "warnings[") && (state != "quarantined" || strings.Contains(out, "Multiple environments")) {
+					t.Fatalf("unexpected target warning: %s", out)
+				}
+				if index == 1 && (!strings.Contains(out, "warnings[") || !strings.Contains(out, "Multiple environments") || !strings.Contains(out, "Remote writes require --env <name>") || !strings.Contains(out, "Reads require --env <name> or a saved default")) {
+					t.Fatalf("second environment omitted target warning: %s", out)
+				}
+				if index == 0 && state == "default" {
+					resilienceRequire(t, options, "env", "default", alias)
+				}
+			}
+			stored, err := config.Load(path)
+			if err != nil || len(stored.EnvironmentAliases()) != 3 || transport.calls != 0 {
+				t.Fatalf("environments=%v requests=%d err=%v", stored.EnvironmentAliases(), transport.calls, err)
+			}
+		})
 	}
 }
 

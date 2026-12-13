@@ -27,6 +27,13 @@ They do not establish the earliest supported Cloud release, a universal rate-lim
 The frontend's own search additionally restricts hits to default or followed metrics; TADX does not add that restriction.
 Search remains subject to Tableau permissions, index freshness, provider pagination, and the native 2,000-hit window.
 
+### Newly created default metrics
+
+On 2026-12-13, a definition-scoped read returned a new default metric before an indexed search for the same fixture returned its identity.
+A subsequent search with unchanged terms found the same metric, and two consecutive TADX searches matched the independently observed definition and metric identities.
+Use the creation receipt and exact Pulse reads to confirm a new metric while the search index catches up.
+This observation establishes no fixed indexing delay.
+
 ## TADX guarantees and regression evidence
 
 Term-based metric discovery uses indexed native search and never calls the per-definition metric-list endpoint.

@@ -1,5 +1,10 @@
 package value
 
+// DefaultCacheScopes returns the inventory collected without explicit permission reads.
+func DefaultCacheScopes() []string {
+	return []string{"users", "groups", "projects", "workbooks", "datasources", "flows", "views"}
+}
+
 // CacheCoverage describes evidence retained for one bounded inventory scope.
 // Requested false identifies a dependency collected for another scope.
 type CacheCoverage struct {

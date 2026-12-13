@@ -185,10 +185,9 @@ func TestWorkflowEvidence(t *testing.T) {
 		t.Fatalf("unsupported workflow %q; use workbook.pull or all", workflow)
 	}
 
-	selection, trace, summary, selectionRules, limitations := workbookPullSelection(t, root)
-	allGoFiles := allRepositoryGoFiles(t, root)
-	packageFiles, packagePaths := packageIndexes(t, root, allGoFiles)
-	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packagePaths)
+	allGoFiles, packageFiles, packagePaths := packageIndexes(t, root)
+	selection, trace, summary, selectionRules, limitations := workbookPullSelection(t, root, allGoFiles)
+	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packageFiles)
 	compiledTargets, diagnostics := compiledTargetIndex(t, root)
 
 	files := collectWorkflowFileEvidence(t, root, selection, packageFiles, packagePaths, packageConsumers, compiledTargets)
@@ -325,7 +324,7 @@ func evidenceDisplayPath(root, path string) string {
 	return filepath.ToSlash(filepath.Join(relativeRootLabel(root), relative))
 }
 
-func workbookPullSelection(t *testing.T, root string) (workflowSelection, []workflowTraceEdge, string, []string, []string) {
+func workbookPullSelection(t *testing.T, root string, allGoFiles []string) (workflowSelection, []workflowTraceEdge, string, []string, []string) {
 	t.Helper()
 	selection := newWorkflowSelection()
 	add := func(role, reason string, paths ...string) {
@@ -368,14 +367,14 @@ func workbookPullSelection(t *testing.T, root string) (workflowSelection, []work
 	addDir("guidance platform", "controls the executable's platform-specific guidance notice", "internal/guidancenotice", false)
 	addDir("release notice", "controls the executable's release notice around app.Run", "internal/releasenotice", false)
 
-	addDir("workflow action", "contains the workbook.pull validation, orchestration, contracts, and output behavior", "actions/workbook/pull", false)
+	add("workflow action", "contains the workbook.pull validation, orchestration, contracts, and output behavior", "actions/workbook/pull.go", "actions/workbook/pull_types.go", "actions/workbook/workbook.go")
 	add("workbook resource adapter", "resolves authoritative workbooks and normalizes project identity", "internal/resources/workbook/adapter.go")
-	add("published dependency adapter", "reads direct published datasource references", "internal/resources/workbook/references.go")
+	add("published dependency reader", "reads direct published datasource references", "internal/artifact/workbook_datasources.go")
 	add("lineage resource adapter", "captures and bounds Metadata API lineage", "internal/resources/lineage/adapter.go")
-	add("datasource resource adapter", "downloads optional direct published datasource dependencies", "internal/resources/datasource/adapter.go")
+	add("datasource resource adapter", "resolves content URLs and downloads optional direct published datasource dependencies", "internal/resources/datasource/adapter.go")
 	add("project resource adapter", "resolves exact Tableau project paths used by workbook identity", "internal/resources/project/adapter.go")
 	add("workbook Tableau client", "performs workbook REST resolution and native download", "internal/tableau/workbook/client.go")
-	add("metadata Tableau client", "performs direct dependency and lineage Metadata API requests", "internal/tableau/metadata/client.go", "internal/tableau/metadata/lineage.go")
+	add("metadata Tableau client", "performs lineage Metadata API requests", "internal/tableau/metadata/client.go", "internal/tableau/metadata/lineage.go")
 	add("datasource Tableau client", "performs optional published datasource downloads", "internal/tableau/datasource/client.go")
 	add("project Tableau client", "lists project hierarchy for exact project paths", "internal/tableau/project/client.go", "internal/tableau/project/types.go")
 	addDir("Tableau transport", "performs authenticated bounded HTTP transport", "internal/tableau", false)
@@ -395,25 +394,25 @@ func workbookPullSelection(t *testing.T, root string) (workflowSelection, []work
 
 	// These platform files are deliberately both in the context. The current
 	// host is not evidence that the other supported targets can be removed.
-	add("platform compatibility", "provides durable directory synchronization on supported Unix targets", "internal/artifact/fsync_unix.go")
-	add("platform compatibility", "provides the Windows directory synchronization implementation", "internal/artifact/fsync_windows.go")
+	add("platform compatibility", "provides durable directory synchronization on supported Unix targets", "internal/fsreplace/fsreplace_unix.go")
+	add("platform compatibility", "defines directory synchronization as a no-op on Windows", "internal/fsreplace/fsreplace_windows.go")
 	add("platform compatibility", "provides platform-specific workspace locking implementations", "internal/lock/lock_unix.go", "internal/lock/lock_windows.go")
 	add("background execution", "provides platform-specific detached process launching", "internal/operationrun/launch_unix.go", "internal/operationrun/launch_windows.go")
 
 	// Tests are selected by an explicit workflow marker or by their ownership of
 	// a branch-specific package. They are evidence, not automatic deletion
 	// candidates.
-	addDir("workflow tests", "tests the workbook.pull action directly", "actions/workbook/pull", true)
+	add("workflow tests", "tests the workbook.pull action directly", "actions/workbook/pull_test.go")
 	for _, directory := range []string{
 		"internal/resources/workbook", "internal/resources/lineage", "internal/resources/datasource", "internal/resources/project",
 		"internal/tableau/workbook", "internal/tableau/metadata",
 	} {
 		addDir("workflow tests", "tests the selected resource or Tableau dependency", directory, true)
 	}
-	add("workflow tests", "tests the workbook artifact persistence contract", "internal/artifact/bundle_test.go", "internal/artifact/datasource_composition_test.go", "internal/artifact/datasource_test.go", "internal/artifact/lineage_test.go", "internal/artifact/pull_preview_test.go", "internal/artifact/workbook_internal_test.go", "internal/artifact/workbook_test.go")
+	add("workflow tests", "tests the workbook artifact persistence contract", "internal/artifact/bundle_test.go", "internal/artifact/datasource_composition_test.go", "internal/artifact/datasource_test.go", "internal/artifact/lineage_test.go", "internal/artifact/pull_preview_test.go", "internal/artifact/workbook_datasources_test.go", "internal/artifact/workbook_datasources_cancellation_test.go", "internal/artifact/workbook_internal_test.go", "internal/artifact/workbook_test.go")
 	add("workflow tests", "tests the optional background worker and operation recovery branch", "internal/app/publication_worker_e2e_test.go", "internal/app/publication_batch_worker_e2e_test.go", "internal/app/publication_status_recovery_e2e_test.go", "internal/app/pull_quiet_e2e_test.go")
 	terms := []string{"workbook.pull", "workbookpull", "WorkbookPull", "pullService", "include-pds", "nativeDownload"}
-	for _, relative := range allRepositoryGoFiles(t, root) {
+	for _, relative := range allGoFiles {
 		if !strings.HasSuffix(relative, "_test.go") {
 			continue
 		}
@@ -435,13 +434,14 @@ func workbookPullSelection(t *testing.T, root string) (workflowSelection, []work
 	trace := []workflowTraceEdge{
 		{From: "cmd/tadx/main.go", To: "internal/app/app.go", Relationship: "invokes app.Run after executable notices", Evidence: "main calls app.Run(ctx, args, stdout, app.Options{...})"},
 		{From: "internal/app/app.go", To: "internal/cli/root.go", Relationship: "constructs the root command and supplies WorkbookPuller", Evidence: "Run calls cli.NewRoot with WorkbookPuller: &pullService{runtime: runtime}"},
-		{From: "internal/cli/content/command.go", To: "actions/workbook/pull/action.go", Relationship: "forwards parsed input through Puller.Execute", Evidence: "newPull.RunE invokes deps.Puller.Execute(ctx, item)"},
-		{From: "internal/app/app.go", To: "actions/workbook/pull/action.go", Relationship: "validates setup and constructs the action", Evidence: "pullService.Execute calls ValidateInput and workbookpull.New(...).Execute"},
-		{From: "actions/workbook/pull/action.go", To: "internal/resources/workbook/adapter.go", Relationship: "resolves and downloads workbook data through Reader", Evidence: "Action.Reader contract is implemented by app.pullReader"},
-		{From: "actions/workbook/pull/action.go", To: "internal/artifact/workbook.go", Relationship: "materializes the canonical local workbook artifact", Evidence: "Action.ArtifactWriter contract is implemented by app.artifactWriter"},
-		{From: "actions/workbook/pull/action.go", To: "internal/artifact/bundle.go", Relationship: "materializes workbook plus direct datasource siblings when --include-pds is set", Evidence: "Action selects WriteBundle when dependencies were acquired"},
-		{From: "internal/app/app.go", To: "internal/tableau/workbook/client.go", Relationship: "constructs the authenticated workbook client", Evidence: "runtime.clients creates tableauworkbook.NewClient"},
-		{From: "internal/app/app.go", To: "internal/tableau/metadata/client.go", Relationship: "constructs the Metadata API client", Evidence: "runtime.clients creates tableaumetadata.NewClient"},
+		{From: "internal/cli/content/command.go", To: "internal/app/app.go", Relationship: "forwards parsed input through Puller.Execute", Evidence: "newPull.RunE invokes deps.Puller.Execute(ctx, item)"},
+		{From: "internal/app/app.go", To: "actions/workbook/pull.go", Relationship: "validates input and runs the pull action", Evidence: "pullService.Execute calls workbookops.ValidatePullInput and workbookops.Pull"},
+		{From: "actions/workbook/pull.go", To: "internal/resources/workbook/adapter.go", Relationship: "resolves and downloads workbook data through PullReader", Evidence: "app.pullReader forwards ResolveWorkbook and DownloadWorkbook to the workbook adapter"},
+		{From: "internal/app/app.go", To: "internal/artifact/workbook_datasources.go", Relationship: "reads direct published datasource references from the download", Evidence: "pullReader.PublishedDatasources calls artifact.ReadWorkbookDatasources"},
+		{From: "actions/workbook/pull.go", To: "internal/artifact/workbook.go", Relationship: "materializes the canonical local workbook artifact", Evidence: "app.artifactWriter.WriteWorkbook calls WorkbookManager.Pull"},
+		{From: "actions/workbook/pull.go", To: "internal/artifact/bundle.go", Relationship: "materializes workbook plus direct datasource siblings when --include-pds is set", Evidence: "Pull selects WriteBundle when dependencies were acquired"},
+		{From: "internal/app/command_runtime.go", To: "internal/tableau/workbook/client.go", Relationship: "constructs the authenticated workbook client", Evidence: "runtimeDependencies.clients creates tableauworkbook.NewClient"},
+		{From: "internal/app/command_runtime.go", To: "internal/tableau/metadata/client.go", Relationship: "constructs the Metadata API client", Evidence: "runtimeDependencies.clients creates tableaumetadata.NewClient"},
 	}
 	selectionRules := []string{
 		"Include the executable entrypoint and the composition/CLI files that select workbook.pull.",
@@ -462,9 +462,8 @@ func workbookPullSelection(t *testing.T, root string) (workflowSelection, []work
 func writeWorkflowCatalogEvidence(t *testing.T, root string) {
 	t.Helper()
 	definitions := capability.All()
-	allGoFiles := allRepositoryGoFiles(t, root)
-	packageFiles, packagePaths := packageIndexes(t, root, allGoFiles)
-	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packagePaths)
+	allGoFiles, packageFiles, packagePaths := packageIndexes(t, root)
+	packageConsumers, packageImportEdges := importIndexes(t, root, allGoFiles, packageFiles)
 	compiledTargets, diagnostics := compiledTargetIndex(t, root)
 	selection := newWorkflowSelection()
 	workflowPaths := make(map[string]map[string]struct{}, len(definitions))
@@ -725,60 +724,42 @@ func renderWorkflowCatalogContext(evidence workflowCatalogEvidence) string {
 	return builder.String()
 }
 
-func allRepositoryGoFiles(t *testing.T, root string) []string {
+func packageIndexes(t *testing.T, root string) ([]string, map[string][]string, map[string]string) {
 	t.Helper()
 	sources, err := architecture.GoSourceFiles(root)
 	if err != nil {
 		t.Fatalf("scan repository Go files: %v", err)
 	}
-	var result []string
-	for _, source := range sources {
-		result = append(result, source.Path)
-	}
-	return result
-}
-
-func packageIndexes(t *testing.T, root string, files []string) (map[string][]string, map[string]string) {
-	t.Helper()
+	files := make([]string, 0, len(sources))
 	packageFiles := make(map[string][]string)
-	packagePaths := make(map[string]string)
-	sources, err := architecture.GoSourceFiles(root)
-	if err != nil {
-		t.Fatalf("resolve repository modules: %v", err)
-	}
+	packagePaths := make(map[string]string, len(sources))
 	for _, source := range sources {
+		files = append(files, source.Path)
 		packagePaths[source.Path] = source.PackagePath
-	}
-	for _, path := range files {
-		packagePath := packagePaths[path]
-		packageFiles[packagePath] = append(packageFiles[packagePath], path)
+		packageFiles[source.PackagePath] = append(packageFiles[source.PackagePath], source.Path)
 	}
 	for packagePath := range packageFiles {
 		sort.Strings(packageFiles[packagePath])
 	}
-	return packageFiles, packagePaths
+	return files, packageFiles, packagePaths
 }
 
-func importIndexes(t *testing.T, root string, files []string, packagePaths map[string]string) (map[string][]string, []workflowPackageImport) {
+func importIndexes(t *testing.T, root string, files []string, packageFiles map[string][]string) (map[string][]string, []workflowPackageImport) {
 	t.Helper()
 	consumers := make(map[string][]string)
 	var edges []workflowPackageImport
 	seenEdges := make(map[string]struct{})
 	for _, path := range files {
 		absolute := filepath.Join(root, filepath.FromSlash(path))
-		imports, _ := fileImports(t, absolute)
-		for _, imported := range imports {
-			if !strings.HasPrefix(imported, workflowEvidenceModule) {
-				continue
-			}
+		_, localImports := fileImports(t, absolute)
+		for _, imported := range localImports {
 			consumers[imported] = append(consumers[imported], path)
 			key := path + "\x00" + imported
 			if _, exists := seenEdges[key]; exists {
 				continue
 			}
 			seenEdges[key] = struct{}{}
-			resolved := append([]string(nil), packagePathsForImport(imported, packagePaths)...)
-			edges = append(edges, workflowPackageImport{FromFile: path, Imported: imported, ResolvedFiles: resolved, Evidence: "parsed import declaration"})
+			edges = append(edges, workflowPackageImport{FromFile: path, Imported: imported, ResolvedFiles: packageFiles[imported], Evidence: "parsed import declaration"})
 		}
 	}
 	for packagePath := range consumers {
@@ -791,17 +772,6 @@ func importIndexes(t *testing.T, root string, files []string, packagePaths map[s
 		return edges[i].Imported < edges[j].Imported
 	})
 	return consumers, edges
-}
-
-func packagePathsForImport(imported string, packagePaths map[string]string) []string {
-	var result []string
-	for path, packagePath := range packagePaths {
-		if packagePath == imported {
-			result = append(result, path)
-		}
-	}
-	sort.Strings(result)
-	return result
 }
 
 func compiledTargetIndex(t *testing.T, root string) (map[string][]string, []string) {
@@ -869,8 +839,6 @@ func fileImports(t *testing.T, path string) ([]string, []string) {
 			local = append(local, value)
 		}
 	}
-	sort.Strings(imports)
-	sort.Strings(local)
 	return uniqueSorted(imports), uniqueSorted(local)
 }
 

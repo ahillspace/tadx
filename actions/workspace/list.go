@@ -44,11 +44,12 @@ type ListOutput struct {
 }
 
 type listCompactWorkspace struct {
-	Name       string   `json:"name"`
-	Default    bool     `json:"default"`
-	Available  bool     `json:"available"`
-	Status     string   `json:"status,omitempty"`
-	Violations []string `json:"violations,omitempty"`
+	Name          string   `json:"name"`
+	Default       bool     `json:"default"`
+	Available     bool     `json:"available"`
+	ManifestValid bool     `json:"manifest_valid"`
+	Status        string   `json:"status,omitempty"`
+	Violations    []string `json:"violations,omitempty"`
 }
 
 type listCompactOutput struct {
@@ -64,11 +65,11 @@ type listFullOutput struct {
 	Help       []string          `json:"help"`
 }
 
-// CompactOutput returns workspace names and availability only.
+// CompactOutput returns workspace names and manifest health without local paths or IDs.
 func (o ListOutput) CompactOutput() any {
 	items := make([]listCompactWorkspace, len(o.Page.Items))
 	for index, item := range o.Page.Items {
-		items[index] = listCompactWorkspace{Name: item.Name, Default: item.Default, Available: item.Available, Status: item.Status, Violations: item.Violations}
+		items[index] = listCompactWorkspace{Name: item.Name, Default: item.Default, Available: item.Available, ManifestValid: item.ManifestValid, Status: item.Status, Violations: item.Violations}
 	}
 	page := output.Page{Returned: o.Page.Returned, Total: o.Page.Total, Limit: o.Page.Limit, NextCursor: o.Page.NextCursor}
 	return listCompactOutput{Page: page, Workspaces: items, Details: "--full", Help: o.Help}
@@ -111,8 +112,11 @@ func (a *Service) List(ctx context.Context, input ListInput) (ListOutput, error)
 		}
 	}
 	var help []string
-	if len(page.Items) > 0 {
-		help = []string{commandhint.Command("workspace", "status", "--workspace", page.Items[0].Name)}
+	for _, item := range page.Items {
+		if item.Available && item.ManifestValid {
+			help = []string{commandhint.Command("workspace", "status", "--workspace", item.Name)}
+			break
+		}
 	}
 	return ListOutput{Page: page, Help: help}, nil
 }

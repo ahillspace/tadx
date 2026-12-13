@@ -9,6 +9,8 @@ export interface PanelSource {
   label: string;
   status?: string;
   description?: string;
+  selected?: boolean;
+  pending?: boolean;
   complete?: boolean;
   warnings?: string[];
 }
@@ -107,6 +109,7 @@ export class PanelManager implements VSCode.Disposable {
   private readonly panels = new Map<PanelView, VSCode.WebviewPanel>();
   private snapshot: PanelSnapshot = { sources: { sites: [], workspaces: [] }, artifacts: [] };
   private artifactKey?: string;
+  private inventoryReady = false;
   private inventorySource?: { sourceKind: PanelSourceKind; sourceId?: string };
   private operation?: PanelOperation;
   private byKey = new Map<string, PanelArtifact>();
@@ -144,7 +147,6 @@ export class PanelManager implements VSCode.Disposable {
     if (!this.byKey.has(key)) return;
     this.artifactKey = key;
     const panel = this.open('artifact');
-    panel.title = this.byKey.get(key)?.name ?? 'TADX artifact';
     this.sendState('artifact', panel, true);
   }
 
@@ -153,6 +155,8 @@ export class PanelManager implements VSCode.Disposable {
     const panel = this.open('inventory');
     this.sendState('inventory', panel, true);
   }
+
+  isCurrentOperation(operation: PanelOperation): boolean { return this.operation === operation; }
 
   showOperation(operation: PanelOperation): void {
     this.operation = operation;
@@ -179,12 +183,19 @@ export class PanelManager implements VSCode.Disposable {
     });
     this.panels.set(view, panel);
     const receive = panel.webview.onDidReceiveMessage(async (message: unknown) => {
-      if (message && typeof message === 'object' && (message as Record<string, unknown>).type === 'ready') {
+      const value = message && typeof message === 'object' && !Array.isArray(message) ? message as Record<string, unknown> : undefined;
+      if (value?.type === 'ready') {
+        if (view === 'inventory') this.inventoryReady = true;
         if (view === 'inventory' && !this.inventorySource) {
-          const saved = message as Record<string, unknown>;
-          const request = validatePanelRequest({ ...saved, type: 'action', action: 'selectSource' }, this.snapshot, this.byKey);
+          const request = validatePanelRequest({ ...value, type: 'action', action: 'selectSource' }, this.snapshot, this.byKey);
           if (request?.action === 'selectSource') this.inventorySource = { sourceKind: request.sourceKind, sourceId: request.sourceId };
         }
+        this.sendState(view, panel);
+        return;
+      }
+      if (view === 'inventory' && value?.type === 'selectMode' && (value.sourceKind === 'sites' || value.sourceKind === 'workspaces')) {
+        // Discovery can finish before the empty mode's message arrives. Project the current selection either way.
+        this.inventorySource = { sourceKind: value.sourceKind };
         this.sendState(view, panel);
         return;
       }
@@ -208,6 +219,8 @@ export class PanelManager implements VSCode.Disposable {
       }
     });
     panel.onDidDispose(() => {
+      if (view === 'inventory') this.inventoryReady = false;
+      if (view === 'operation') this.operation = undefined;
       receive.dispose();
       this.panels.delete(view);
     });
@@ -227,6 +240,7 @@ export class PanelManager implements VSCode.Disposable {
     let inventorySource = this.inventorySource;
     if (view === 'artifact') {
       const selected = this.artifactKey ? this.byKey.get(this.artifactKey) : undefined;
+      panel.title = selected?.name ?? 'Artifact unavailable';
       if (selected) {
         const keys = new Set([selected.key, ...(selected.relatedKeys ?? [])]);
         artifacts = [...keys].map(key => this.byKey.get(key)).filter((row): row is PanelArtifact => !!row);
@@ -236,9 +250,12 @@ export class PanelManager implements VSCode.Disposable {
         }
       }
     } else if (view === 'inventory') {
+      if (!this.inventoryReady) return;
       Object.assign(sources, this.snapshot.sources);
       const sourceKind = this.inventorySource?.sourceKind ?? (sources.sites.length ? 'sites' : 'workspaces');
-      const sourceId = sources[sourceKind].find(source => source.id === this.inventorySource?.sourceId)?.id ?? sources[sourceKind][0]?.id;
+      const choices = sources[sourceKind];
+      const sourceId = choices.find(source => source.id === this.inventorySource?.sourceId)?.id
+        ?? choices.find(source => source.selected)?.id ?? choices[0]?.id;
       inventorySource = { sourceKind, sourceId };
       if (this.inventorySource) this.inventorySource = inventorySource;
       artifacts = this.bySource.get(`${sourceKind}:${sourceId}`) ?? [];

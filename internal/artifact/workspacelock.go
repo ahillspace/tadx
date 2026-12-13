@@ -115,21 +115,88 @@ func PrepareWorkspaceSnapshot(ctx context.Context, mutation *workspacecore.Mutat
 		for _, entry := range entries {
 			name := entry.Name()
 			if isArtifactRecoveryEntry(name) {
-				relative, _ := filepath.Rel(mutation.Root(), filepath.Join(directory, name))
-				action := "Preserve the source workspace recovery entry and complete or repair the interrupted artifact replacement before cloning."
-				if strings.HasPrefix(name, moveSourcePrefix) || strings.HasPrefix(name, moveStagePrefix) {
-					action = "Preserve the move recovery entry and inspect the source and destination workspaces before recovery; do not restore or remove it based on one workspace alone."
-				} else if strings.HasPrefix(name, deleteTombstonePrefix) {
-					action = "Preserve the deletion recovery entry and confirm whether deletion completed or was rejected before restoring or removing retained content; do not infer the outcome from its name."
-				}
-				return &errs.Error{Kind: errs.KindOperation, Summary: "Workspace snapshot has unresolved artifact recovery evidence: " + filepath.ToSlash(relative), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false), CorrectiveAction: action}
+				return unresolvedSnapshotEntry(mutation.Root(), filepath.Join(directory, name))
 			}
-			if directory == artifacts && (slices.Contains(directManagedArtifactKinds[:], name) || name == "lineage") || filepath.Base(directory) == "lineage" && isLineageResourceKind(name) {
+			if isSnapshotDirectory(artifacts, directory, name) {
 				directories = append(directories, filepath.Join(directory, name))
 			}
 		}
 	}
 	return nil
+}
+
+// PreviewWorkspaceSnapshot checks the source tree without reconciling or
+// changing recovery entries. Only execution can confirm a replacement succeeds.
+func PreviewWorkspaceSnapshot(ctx context.Context, root string) error {
+	const maxEntries = 100000
+	count := 0
+	artifacts := filepath.Join(root, "artifacts")
+	return filepath.WalkDir(artifacts, func(path string, entry os.DirEntry, walkErr error) error {
+		if errors.Is(walkErr, os.ErrNotExist) && path == artifacts {
+			return nil
+		}
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		count++
+		if count > maxEntries {
+			return errors.New("clone preview exceeds 100000 entries")
+		}
+		if entry.Type()&os.ModeSymlink != 0 || (!entry.IsDir() && !entry.Type().IsRegular()) {
+			return fmt.Errorf("workspace entry %q must be a real directory or regular file", entry.Name())
+		}
+		name := entry.Name()
+		parent := filepath.Dir(path)
+		if !isRealDirectory(entry) && (path == artifacts || isSnapshotDirectory(artifacts, parent, name)) {
+			return fmt.Errorf("workspace artifact snapshot entry %q must be a real directory", name)
+		}
+		if !isArtifactRecoveryEntry(name) {
+			return nil
+		}
+		if parent != artifacts && !isSnapshotDirectory(artifacts, filepath.Dir(parent), filepath.Base(parent)) {
+			return nil
+		}
+		// The standalone replacement owners reconcile real stages and
+		// backups in their own roots under the execution-time lock.
+		if isRealDirectory(entry) && filepath.Dir(parent) == artifacts {
+			switch filepath.Base(parent) {
+			case "workbook":
+				if strings.HasPrefix(name, backupPrefix) || strings.HasPrefix(name, stagePrefix) {
+					return nil
+				}
+			case "datasource":
+				if strings.HasPrefix(name, datasourceBackupPrefix) || strings.HasPrefix(name, datasourceStagePrefix) {
+					return nil
+				}
+			}
+		}
+		return unresolvedSnapshotEntry(root, path)
+	})
+}
+
+func isSnapshotDirectory(artifacts, parent, name string) bool {
+	if parent == artifacts {
+		return isDirectManagedArtifactKind(name) || name == "lineage"
+	}
+	return filepath.Base(parent) == "lineage" && filepath.Dir(parent) == artifacts && isLineageResourceKind(name)
+}
+
+func unresolvedSnapshotEntry(root, path string) error {
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return err
+	}
+	name := filepath.Base(path)
+	action := "Preserve the source workspace recovery entry and complete or repair the interrupted artifact replacement before cloning."
+	if strings.HasPrefix(name, moveSourcePrefix) || strings.HasPrefix(name, moveStagePrefix) {
+		action = "Preserve the move recovery entry and inspect the source and destination workspaces before recovery; do not restore or remove it based on one workspace alone."
+	} else if strings.HasPrefix(name, deleteTombstonePrefix) {
+		action = "Preserve the deletion recovery entry and confirm whether deletion completed or was rejected before restoring or removing retained content; do not infer the outcome from its name."
+	}
+	return &errs.Error{Kind: errs.KindOperation, Summary: "Workspace snapshot has unresolved artifact recovery evidence: " + filepath.ToSlash(relative), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false), CorrectiveAction: action}
 }
 
 func isArtifactRecoveryEntry(name string) bool {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/readsource"
 	tableaucache "github.com/ahillspace/tadx/internal/tableau/cache"
+	tableauproject "github.com/ahillspace/tadx/internal/tableau/project"
 )
 
 const inventoryRefreshHelp = "Complete live inventory refreshed the local cache; use --cache --all for all matching records, up to 10000."
@@ -35,13 +37,17 @@ type collectedResourceInventory struct {
 	kind        string
 }
 
-func collectResourceInventory(ctx context.Context, executor tableaucache.Executor, store *corecache.Store, scope tableaucache.Scope, environment, site string, observedAt time.Time, options ...inventoryCollectionOptions) (collectedResourceInventory, error) {
-	config := tableaucache.Config{}
-	option := inventoryCollectionOptions{}
-	if len(options) > 0 {
-		option = options[0]
+func collectResourceInventory(ctx context.Context, executor tableaucache.Executor, store *corecache.Store, scope tableaucache.Scope, environment, site string, observedAt time.Time, option inventoryCollectionOptions) (collectedResourceInventory, error) {
+	inventory, err := readResourceInventory(ctx, executor, scope, environment, site, observedAt, option)
+	if err != nil {
+		return collectedResourceInventory{}, err
 	}
-	config.MaxConcurrency = option.MaxConcurrency
+	inventory.publish(ctx, store, environment, site, observedAt)
+	return inventory, nil
+}
+
+func readResourceInventory(ctx context.Context, executor tableaucache.Executor, scope tableaucache.Scope, environment, site string, observedAt time.Time, option inventoryCollectionOptions) (collectedResourceInventory, error) {
+	config := tableaucache.Config{MaxConcurrency: option.MaxConcurrency}
 	engine, err := tableaucache.NewEngine(executor, config)
 	if err != nil {
 		return collectedResourceInventory{}, err
@@ -70,22 +76,24 @@ func collectResourceInventory(ctx context.Context, executor tableaucache.Executo
 		entries:  entries, requestIDs: append([]string(nil), snapshot.TableauRequestIDs...),
 		skippedRows: skippedRows, kind: inventoryKind(scope),
 	}
-	if skippedRows > 0 {
-		inventory.cacheErr = errors.New("incomplete live inventory cannot replace a complete cache scope")
-		return inventory, nil
-	}
 	if len(entries) > 10000 {
 		return collectedResourceInventory{}, errors.New("--all exceeds the 10000-record bound; use narrower filters")
 	}
-	if option.Filter != "" {
-		inventory.cacheErr = store.UpsertResources(ctx, entries)
-		return inventory, nil
-	}
-	result, err := store.ReplaceResourceScope(ctx, corecache.ResourceScopeReplacement{
-		Environment: environment, Site: site, Kind: inventoryKind(scope), Source: "tableau-rest", GeneratedAt: observedAt, Entries: entries,
-	})
-	inventory.published, inventory.cacheErr = result, err
 	return inventory, nil
+}
+
+func (i *collectedResourceInventory) publish(ctx context.Context, store *corecache.Store, environment, site string, observedAt time.Time) {
+	if i.skippedRows > 0 {
+		i.cacheErr = errors.New("incomplete live inventory cannot replace a complete cache scope")
+		return
+	}
+	if i.filtered {
+		i.cacheErr = store.UpsertResources(ctx, i.entries)
+		return
+	}
+	i.published, i.cacheErr = store.ReplaceResourceScope(ctx, corecache.ResourceScopeReplacement{
+		Environment: environment, Site: site, Kind: i.kind, Source: "tableau-rest", GeneratedAt: observedAt, Entries: i.entries,
+	})
 }
 
 func (i collectedResourceInventory) warningSource(observedAt time.Time) *readsource.Metadata {
@@ -154,9 +162,38 @@ func (r inventoryMemoryReader) ListFlows(_ context.Context, input flowops.ListPa
 	return flowops.ListPage{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Flows: items, RequestID: r.requestID}, err
 }
 
-func (r inventoryMemoryReader) ListProjects(_ context.Context, input projectops.PageRequest) (projectops.Page, error) {
-	items, err := decodeInventoryPage[projectops.ListProject](r.page(input.PageNumber, input.PageSize))
-	return projectops.Page{Number: input.PageNumber, Size: input.PageSize, Total: len(r.entries), Projects: items, RequestID: r.requestID}, err
+type projectInventoryReader struct {
+	executor          tableaucache.Executor
+	environment, site string
+	observedAt        time.Time
+	options           inventoryCollectionOptions
+	request           tableauproject.ListRequest
+	inventory         collectedResourceInventory
+}
+
+func (r *projectInventoryReader) ListProjects(ctx context.Context, input projectops.PageRequest) (projectops.Page, error) {
+	// A second first page requests the owner LUID fallback. A partial
+	// name match cannot establish that the owner name was absent.
+	if input.PageNumber == 1 && r.inventory.skippedRows == 0 {
+		options := r.options
+		if input.OwnerName != r.request.OwnerName {
+			request := r.request
+			request.OwnerName = input.OwnerName
+			filter, err := tableauproject.ListFilter(request)
+			if err != nil {
+				return projectops.Page{}, err
+			}
+			options.Filter = filter
+		}
+		inventory, err := readResourceInventory(ctx, r.executor, tableaucache.ScopeProjects, r.environment, r.site, r.observedAt, options)
+		if err != nil {
+			return projectops.Page{}, inventoryRefreshError("project.list", r.environment, r.site, err)
+		}
+		r.inventory = inventory
+	}
+	reader := r.inventory.memoryReader()
+	items, err := decodeInventoryPage[projectops.ListProject](reader.page(input.PageNumber, input.PageSize))
+	return projectops.Page{Number: input.PageNumber, Size: input.PageSize, Total: len(reader.entries), Projects: items, RequestID: reader.requestID}, err
 }
 
 func (r inventoryMemoryReader) ListUsers(_ context.Context, input userops.ListPageRequest) (userops.ListPage, error) {
@@ -170,14 +207,14 @@ func (r inventoryMemoryReader) ListGroups(_ context.Context, input groupops.List
 }
 
 func inventoryResourceEntries(snapshot tableaucache.InventorySnapshot, environment, site string, observedAt time.Time) ([]corecache.ResourceEntry, int, error) {
-	projects, err := inventoryProjects(snapshot, true)
+	projects, err := inventoryProjects(snapshot)
 	if err != nil {
 		return nil, 0, err
 	}
 	entries := make([]corecache.ResourceEntry, 0, len(snapshot.Rows))
 	skippedRows := snapshot.SkippedRows
 	for _, row := range snapshot.Rows {
-		entry, err := inventoryResourceEntry(snapshot.Scope, row, projects, environment, site, observedAt)
+		entry, err := inventoryResourceEntry(snapshot, row, projects, environment, site, observedAt)
 		if err != nil {
 			skippedRows++
 			continue
@@ -188,25 +225,29 @@ func inventoryResourceEntries(snapshot tableaucache.InventorySnapshot, environme
 }
 
 type inventoryProject struct {
-	name   string
-	parent string
-	path   string
+	name    string
+	parent  string
+	path    string
+	visited bool
 }
 
-func inventoryProjects(snapshot tableaucache.InventorySnapshot, tolerant ...bool) (map[string]inventoryProject, error) {
-	skipMalformed := len(tolerant) > 0 && tolerant[0]
+func inventoryProjects(snapshot tableaucache.InventorySnapshot) (map[string]inventoryProject, error) {
 	hasProjects := snapshot.Scope == tableaucache.ScopeProjects
 	var rows [][]any
-	if snapshot.Scope == tableaucache.ScopeProjects {
-		rows = snapshot.Rows
+	for _, dependency := range snapshot.Dependencies {
+		if dependency.Scope == tableaucache.ScopeProjects {
+			rows = dependency.Rows
+			hasProjects = true
+			break
+		}
 	}
-	{
-		for _, dependency := range snapshot.Dependencies {
-			if dependency.Scope == tableaucache.ScopeProjects {
-				rows = dependency.Rows
-				hasProjects = true
-				break
-			}
+	if snapshot.Scope == tableaucache.ScopeProjects {
+		// The selected identity and parent must also determine its path,
+		// even if the unfiltered hierarchy observed a move or rename.
+		if len(rows) == 0 {
+			rows = snapshot.Rows
+		} else {
+			rows = slices.Concat(rows, snapshot.Rows)
 		}
 	}
 	if !hasProjects && (snapshot.Scope == tableaucache.ScopeWorkbooks || snapshot.Scope == tableaucache.ScopeDatasources || snapshot.Scope == tableaucache.ScopeFlows) {
@@ -215,63 +256,48 @@ func inventoryProjects(snapshot tableaucache.InventorySnapshot, tolerant ...bool
 	projects := make(map[string]inventoryProject, len(rows))
 	for _, row := range rows {
 		if len(row) < 3 {
-			if skipMalformed {
-				continue
-			}
-			return nil, errors.New("project inventory row is incomplete")
+			continue
 		}
 		id, idOK := row[0].(string)
 		name, nameOK := row[1].(string)
 		parent, parentOK := row[2].(string)
 		if !idOK || !nameOK || !parentOK || strings.TrimSpace(id) == "" || strings.TrimSpace(name) == "" {
-			if skipMalformed {
-				continue
-			}
-			return nil, errors.New("project inventory returned incomplete authoritative identity")
+			continue
 		}
 		// A slash in a display name does not invalidate authoritative LUIDs.
 		// Path selection resolves ambiguity separately from inventory collection.
 		projects[id] = inventoryProject{name: name, parent: parent}
 	}
-	state := make(map[string]uint8, len(projects))
-	var resolve func(string) (string, error)
-	resolve = func(id string) (string, error) {
+	var resolve func(string) string
+	resolve = func(id string) string {
 		project, ok := projects[id]
-		if !ok {
-			return "", fmt.Errorf("project inventory omitted referenced project %q", id)
+		if !ok || project.visited {
+			return project.path
 		}
-		switch state[id] {
-		case 1:
-			return "", fmt.Errorf("project inventory contains a hierarchy cycle at %q", id)
-		case 2:
-			return project.path, nil
-		}
-		state[id] = 1
+		// Mark before following parents so a cycle returns an empty path,
+		// just like a missing parent. Both leave descendants unresolved.
+		project.visited = true
+		projects[id] = project
 		path := project.name
 		if project.parent != "" {
-			parentPath, err := resolve(project.parent)
-			if err != nil {
-				return "", err
+			parentPath := resolve(project.parent)
+			if parentPath == "" {
+				return ""
 			}
 			path = parentPath + "/" + project.name
 		}
 		project.path = path
 		projects[id] = project
-		state[id] = 2
-		return path, nil
+		return path
 	}
 	for id := range projects {
-		if _, err := resolve(id); err != nil {
-			if skipMalformed {
-				continue
-			}
-			return nil, err
-		}
+		resolve(id)
 	}
 	return projects, nil
 }
 
-func inventoryResourceEntry(scope tableaucache.Scope, row []any, projects map[string]inventoryProject, environment, site string, observedAt time.Time) (corecache.ResourceEntry, error) {
+func inventoryResourceEntry(snapshot tableaucache.InventorySnapshot, row []any, projects map[string]inventoryProject, environment, site string, observedAt time.Time) (corecache.ResourceEntry, error) {
+	scope := snapshot.Scope
 	text := func(index int) (string, error) {
 		if index >= len(row) {
 			return "", errors.New("inventory row is incomplete")
@@ -324,8 +350,9 @@ func inventoryResourceEntry(scope tableaucache.Scope, row []any, projects map[st
 			return corecache.ResourceEntry{}, err
 		}
 		projectID, ownerID, updatedAt := values[0], values[1], values[2]
-		project, ok := projects[projectID]
-		if !ok || project.path == "" {
+		project := projects[projectID]
+		_, personal := snapshot.PersonalSpaceWorkbooks[id]
+		if project.path == "" && !personal {
 			return corecache.ResourceEntry{}, fmt.Errorf("workbook %q references unknown project %q", id, projectID)
 		}
 		entry.ProjectPath, entry.Owner = project.path, ownerID
@@ -353,11 +380,11 @@ func inventoryResourceEntry(scope tableaucache.Scope, row []any, projects map[st
 		}
 		payload["luid"], payload["name"], payload["project_luid"], payload["project_name"], payload["project_path"], payload["owner_luid"], payload["updated_at"] = id, name, projectID, project.name, project.path, ownerID, updatedAt
 	case tableaucache.ScopeFlows:
-		values, err := texts(2, 3, 4, 5)
+		values, err := texts(2, 3)
 		if err != nil {
 			return corecache.ResourceEntry{}, err
 		}
-		projectID, ownerID, fileType, updatedAt := values[0], values[1], values[2], values[3]
+		projectID, ownerID := values[0], values[1]
 		project, ok := projects[projectID]
 		if !ok || project.path == "" {
 			return corecache.ResourceEntry{}, fmt.Errorf("flow %q references unknown project %q", id, projectID)
@@ -368,7 +395,7 @@ func inventoryResourceEntry(scope tableaucache.Scope, row []any, projects map[st
 		if err != nil {
 			return corecache.ResourceEntry{}, err
 		}
-		payload["luid"], payload["name"], payload["project_luid"], payload["project_name"], payload["project_path"], payload["owner_luid"], payload["file_type"], payload["updated_at"] = id, name, projectID, project.name, project.path, ownerID, fileType, updatedAt
+		payload["project_name"], payload["project_path"] = project.name, project.path
 	case tableaucache.ScopeProjects:
 		values, err := texts(2, 3, 4)
 		if err != nil {

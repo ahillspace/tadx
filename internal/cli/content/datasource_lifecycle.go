@@ -46,27 +46,32 @@ func addDatasourceLifecycle(command *cobra.Command, deps datasourceLifecycleDepe
 
 func newDatasourcePull(deps datasourceLifecycleDependencies) *cobra.Command {
 	var input datasourceops.PullInput
-	var ids []string
-	var name, projectPath string
+	var selection pullSelection
 	command := &cobra.Command{
 		Use: "pull", Short: "Pull unchanged native datasource artifacts in parallel.",
 		Annotations: map[string]string{"tadx.capability": "datasource.pull"},
-		Args:        batchPullArgs("datasource.pull", &ids, &name, &projectPath, input.SetSelector),
+		Args: func(command *cobra.Command, args []string) error {
+			return selection.bind(command, args, deps.batchTargets, "datasource", input.Environment, input.Workspace)
+		},
 		RunE: func(command *cobra.Command, _ []string) error {
-			return runContentSelection(command.Context(), "datasource.pull", ids, deps.renderer, func(ctx context.Context, id string) (datasourceops.PullOutput, error) {
-				item := input
-				if id != "" {
-					item.SetSelector(id, "", "")
+			return runContentSelection(command.Context(), "datasource.pull", selection.ids, deps.renderer, func(ctx context.Context, id string) (datasourceops.PullOutput, error) {
+				prepared := selection.prepared[id]
+				if prepared.err != nil {
+					return datasourceops.PullOutput{}, prepared.err
 				}
+				item := input
+				item.ExpectedWorkspaceID, item.ExpectedWorkspaceRoot = prepared.target.WorkspaceID, prepared.target.WorkspaceRoot
+				item.ExpectedLUID = prepared.target.ResourceID
+				item.SetSelector(id, selection.name, selection.projectPath)
 				return deps.puller.PullDatasource(ctx, item)
 			})
 		},
 	}
 	command.Flags().StringVar(&input.Environment, "environment", "", "exact environment alias; defaults to the configured read environment")
 	command.Flags().StringVar(&input.Workspace, "workspace", "", "logical workspace name; uses deterministic defaults when omitted")
-	command.Flags().StringArrayVar(&ids, "id", nil, "authoritative datasource LUID; repeat for up to 100 items, processed in parallel")
-	command.Flags().StringVar(&name, "name", "", "exact datasource name; requires --project instead of --id")
-	command.Flags().StringVar(&projectPath, "project", "", "exact slash-delimited project path; required with --name")
+	command.Flags().StringArrayVar(&selection.ids, "id", nil, "authoritative datasource LUID; repeat for up to 100 items, processed in parallel")
+	command.Flags().StringVar(&selection.name, "name", "", "exact datasource name; requires --project instead of --id")
+	command.Flags().StringVar(&selection.projectPath, "project", "", "exact slash-delimited project path; required with --name")
 	command.Flags().BoolVar(&input.Overwrite, "overwrite", false, "replace a dirty local datasource artifact")
 	command.Flags().BoolVar(&input.Preview, "preview", false, "resolve acquisition scope and local conflicts without writing artifacts")
 	command.Flags().Bool("no-wait", false, "start the local download in the background and return one check-status command without polling")
@@ -76,7 +81,7 @@ func newDatasourcePull(deps datasourceLifecycleDependencies) *cobra.Command {
 
 func newDatasourcePublish(deps datasourceLifecycleDependencies) *cobra.Command {
 	var input datasourceops.PublishInput
-	var prepared map[string]datasourceops.PublishInput
+	var prepared map[string]datasourceops.PublishOutput
 	var artifacts []string
 	var projectLUID, projectPath string
 	var create, overwrite, appendMode, replace bool
@@ -129,7 +134,11 @@ func newDatasourcePublish(deps datasourceLifecycleDependencies) *cobra.Command {
 				item := input
 				item.ArtifactPath = artifact
 				if prepared != nil {
-					item = prepared[artifact]
+					out := prepared[artifact]
+					if preview {
+						return out, nil
+					}
+					item = out.Plan.PrepareInput(item)
 				}
 				return deps.publisher.PublishDatasource(ctx, item, preview)
 			})

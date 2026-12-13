@@ -151,3 +151,41 @@ test('site read failures stay visible and do not hide other configured roots', a
   assert.deepEqual(labels(roots), ['dev', 'review']);
   assert.deepEqual(labels(await tree.getChildren(roots[1])), ['Cache cannot be read.']);
 });
+
+test('supplied flow paths remain searchable when the project list fails', async () => {
+  const { tree, inventory, site } = harness([], [
+    { ...artifact('flow-1', 'Revenue', 'leaf', 'flow'), projectPath: 'Finance/Analytics' },
+    artifact('flow-2', 'Costs', 'leaf', 'flow'),
+  ]);
+  site.complete = false;
+  site.warnings.push('Project list unavailable.');
+  inventory.filter = 'finance/analytics';
+  const [root] = await tree.getChildren();
+  const children = await tree.getChildren(root);
+  assert.deepEqual(labels(children), ['Project list unavailable.', 'Unknown project (leaf)']);
+  const groups = await tree.getChildren(children[1]);
+  assert.deepEqual(labels(groups), ['Flows']);
+  const flows = await tree.getChildren(groups[0]);
+  assert.deepEqual(labels(flows), ['Revenue']);
+  assert.equal(flows[0]?.key, JSON.stringify(['remote', 'dev', 'flow', 'flow-1']));
+});
+
+test('expansion reuses site matches until the filter or site inventory changes', async () => {
+  let reads = 0;
+  const other = { ...artifact('wb-3', 'Other', 'other'), get projectId() { reads++; return 'other'; } };
+  const { tree, inventory, site } = harness([project('root', 'Reports'), project('other', 'Other')],
+    [artifact('wb-1', 'Revenue', 'root'), artifact('wb-2', 'Costs', 'root'), other]);
+  inventory.filter = 'revenue';
+  const [root] = await tree.getChildren();
+  const [folder] = await tree.getChildren(root);
+  assert.equal(folder?.label, 'Reports');
+  reads = 0;
+  const [group] = await tree.getChildren(folder);
+  assert.deepEqual(labels(await tree.getChildren(group)), ['Revenue']);
+  assert.equal(reads, 0, 'expanding a folder and group must not revisit unrelated artifacts');
+
+  inventory.filter = 'cost';
+  assert.deepEqual(labels(await tree.getChildren(group)), ['Costs']);
+  inventory.sites.set('dev', { ...site, artifacts: [artifact('wb-4', 'New costs', 'root')] });
+  assert.deepEqual(labels(await tree.getChildren(group)), ['New costs']);
+});

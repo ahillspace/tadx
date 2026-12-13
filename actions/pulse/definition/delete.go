@@ -44,7 +44,15 @@ func Delete(ctx context.Context, reader DeleteReader, deleter Deleter, input Del
 	}
 	result, err := deleter.DeleteDefinition(ctx, target.LUID)
 	if err != nil {
-		return DeleteOutput{}, deleteFailure("failed", errs.KindOperation, input, "Pulse definition delete failed.", err)
+		failure := errs.MutationFailure(errs.Error{
+			ID: "pulse.definition.delete.failed", Kind: errs.KindOperation, Operation: "pulse.definition.delete",
+			Resource: target.LUID, Environment: input.Environment, Site: input.Site,
+			Summary: "Pulse definition delete failed.", Cause: err,
+		}, result.Status)
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.CorrectiveAction = "Inspect the exact Pulse definition and Tableau request outcome before attempting another deletion."
+		}
+		return DeleteOutput{}, failure
 	}
 	output.Result = &result
 	return output, nil
@@ -52,18 +60,13 @@ func Delete(ctx context.Context, reader DeleteReader, deleter Deleter, input Del
 
 func deleteFailure(suffix string, kind errs.Kind, input DeleteInput, summary string, cause error) error {
 	retryable, corrective := errs.CompleteRetryAdvice(cause, "Inspect the remote delete outcome before retrying.")
-	phase, outcome := errs.PhaseVerification, errs.OutcomeNotAttempted
-	if suffix == "usage" {
-		phase = errs.PhaseValidation
-	}
-	if suffix == "failed" {
-		phase, outcome = errs.PhaseSubmission, errs.OutcomeUnknown
-	}
+	phase := errs.PhaseVerification
 	if kind == errs.KindUsage {
+		phase = errs.PhaseValidation
 		retryable = errs.Bool(false)
 		corrective = "Provide an environment, site, and exact Pulse definition LUID."
 	}
-	return &errs.Error{ID: "pulse.definition.delete." + suffix, Kind: kind, Operation: "pulse.definition.delete", Resource: input.LUID, Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(cause), Phase: phase, Outcome: outcome}
+	return &errs.Error{ID: "pulse.definition.delete." + suffix, Kind: kind, Operation: "pulse.definition.delete", Resource: input.LUID, Environment: input.Environment, Site: input.Site, Summary: summary, Cause: cause, Retryable: retryable, CorrectiveAction: corrective, TableauRequestID: errs.TableauRequestID(cause), Phase: phase, Outcome: errs.OutcomeNotAttempted}
 }
 
 // Input identifies one authoritative target. Preview disables the mutation.

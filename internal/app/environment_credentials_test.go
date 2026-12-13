@@ -6,16 +6,18 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	profileupdate "github.com/ahillspace/tadx/actions/env/profile"
+	"github.com/ahillspace/tadx/internal/commandhint"
 	"github.com/ahillspace/tadx/internal/config"
 )
 
 func TestEnvironmentUpdateRejectsCredentialTargetChange(t *testing.T) {
 	t.Parallel()
 	path := credentialEnvironmentConfig(t)
-	store := configProfileStore{path: &path}
+	store := configProfileStore{runtime: &runtimeDependencies{configPath: path}}
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +49,7 @@ func TestEnvironmentUpdateRejectsCredentialTargetChange(t *testing.T) {
 func TestEnvironmentRemoveRejectsStoredCredential(t *testing.T) {
 	t.Parallel()
 	path := credentialEnvironmentConfig(t)
-	store := configProfileStore{path: &path}
+	store := configProfileStore{runtime: &runtimeDependencies{configPath: path}}
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -79,12 +81,12 @@ func TestEnvironmentGetAndListPreserveEffectiveAndStoredDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
-	store := configProfileStore{path: &path}
+	store := configProfileStore{runtime: &runtimeDependencies{configPath: path}}
 	got, err := store.Get(t.Context(), "dev")
 	if err != nil {
 		t.Fatalf("Get() error = %v", err)
 	}
-	listed, err := store.List(t.Context())
+	listed, _, err := store.List(t.Context(), 0, 1)
 	if err != nil {
 		t.Fatalf("List() error = %v", err)
 	}
@@ -119,4 +121,33 @@ func credentialEnvironmentConfig(t *testing.T) string {
 		t.Fatalf("Save() error = %v", err)
 	}
 	return path
+}
+
+func TestEnvironmentRemoveDefaultBeforeLogout(t *testing.T) {
+	path := credentialEnvironmentConfig(t)
+	options := Options{ConfigPath: path, PATStore: &fakePATStore{}}
+	resilienceRequire(t, options, "env", "default", "dev")
+	for _, alias := range []string{"dev", "other"} {
+		if alias == "other" {
+			resilienceRequire(t, options, "env", "add", "other", "--url", "https://other.example.test")
+			resilienceRequire(t, options, "env", "default", "other")
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range []string{"--preview", "--preview=false"} {
+			failure := profileRecoveryError(t, options, "env", "remove", "dev", mode, "--json")
+			if alias == "dev" {
+				if !strings.Contains(failure.CorrectiveAction, "another valid default") || strings.Contains(failure.CorrectiveAction, "logout") {
+					t.Fatalf("valid default recovery = %+v", failure)
+				}
+			} else if !strings.Contains(failure.CorrectiveAction, commandhint.Command("--config", path, "auth", "logout", "--environment", "dev")) {
+				t.Fatalf("stored credential recovery = %+v", failure)
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+				t.Fatal("blocked removal changed configuration", err)
+			}
+		}
+	}
 }

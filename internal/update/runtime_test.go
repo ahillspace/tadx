@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	action "github.com/ahillspace/tadx/actions/update"
 	"io"
 	"net"
 	"os"
@@ -15,6 +14,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	action "github.com/ahillspace/tadx/actions/update"
+	"github.com/ahillspace/tadx/internal/errs"
 )
 
 func TestInstallationTargetAcceptsArbitraryExecutableBasename(t *testing.T) {
@@ -29,6 +31,53 @@ func TestInstallationTargetAcceptsArbitraryExecutableBasename(t *testing.T) {
 	path, err := (Runtime{}).InstallationTarget()
 	if err != nil || path != filepath.ToSlash(want) {
 		t.Fatalf("path=%q error=%v want=%q", path, err, filepath.ToSlash(want))
+	}
+}
+
+type fixedReleaseRuntime struct{ Runtime }
+
+func (fixedReleaseRuntime) Latest(context.Context) (action.Release, error) {
+	return action.Release{Version: "1.1.0"}, nil
+}
+
+func TestInstallRejectsUnexpectedExecutableBeforeReplacement(t *testing.T) {
+	r := fixedReleaseRuntime{Runtime{CredentialVariables: func() []string {
+		t.Fatal("unexpected installer preparation")
+		return nil
+	}}}
+	updater := action.New(r)
+	checked, err := updater.Execute(t.Context(), action.Input{Check: true})
+	if err != nil || checked.Status != "checked" || checked.InstallationPath == "" {
+		t.Fatalf("check=%+v error=%v", checked, err)
+	}
+	if installerExecutableName(runtime.GOOS, filepath.Base(checked.InstallationPath)) {
+		t.Skip("test executable has the supported installer name")
+	}
+	out, err := updater.Execute(t.Context(), action.Input{})
+	failure, ok := errors.AsType[*errs.Error](err)
+	if !ok || failure.ID != "update.target.failed" || failure.Phase != errs.PhaseSetup || failure.Outcome != errs.OutcomeNotAttempted {
+		t.Fatalf("output=%+v failure=%+v", out, failure)
+	}
+	checked.Status = "not_attempted"
+	if out != checked {
+		t.Fatalf("output=%+v want=%+v", out, checked)
+	}
+}
+
+func TestInstallerExecutableName(t *testing.T) {
+	for _, tc := range []struct {
+		platform, name string
+		want           bool
+	}{
+		{"linux", "tadx", true},
+		{"linux", "TADX", false},
+		{"darwin", "Tadx", false},
+		{"windows", "TADX.EXE", true},
+		{"windows", "tadx", false},
+	} {
+		if got := installerExecutableName(tc.platform, tc.name); got != tc.want {
+			t.Errorf("%s installer accepts %q = %t, want %t", tc.platform, tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -233,6 +282,51 @@ func TestUpdaterProcessTreeHelper(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestLatestReadsOnlyGitHubCLIStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture requires /bin/sh")
+	}
+	const url = "https://github.com/ahillspace/tadx/releases/tag/v1.2.3"
+	const metadata = `{"tagName":"v1.2.3","url":"` + url + `"}`
+	for _, tc := range []struct {
+		name, stdout, stderr string
+		wantErr              bool
+	}{
+		{"clean", metadata, "", false},
+		{"warning", metadata, "warning", false},
+		{"malformed", "invalid", metadata, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			script := fmt.Sprintf("#!/bin/sh\necho '%s' >&2\necho '%s'\n", tc.stderr, tc.stdout)
+			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			got, err := (Runtime{}).Latest(t.Context())
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "invalid release identity") {
+					t.Fatalf("expected invalid release identity, got %v", err)
+				}
+				return
+			}
+			if err != nil || got.Version != "1.2.3" || got.URL != url {
+				t.Fatalf("release = %+v, error = %v", got, err)
+			}
+		})
+	}
+}
+
+func TestFailedProcessRetainsBoundedDiagnostics(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture requires /bin/sh")
+	}
+	output, err := runProcess(t.Context(), 30*time.Second, nil, "/bin/sh", "-c", "echo failed >&2; echo progress; printf '%20000s' x; exit 1")
+	if err == nil || len(output) > 16*1024 || !strings.Contains(string(output), "failed") || !strings.Contains(string(output), "progress") {
+		t.Fatalf("error = %v, output length = %d, prefix = %.40q", err, len(output), output)
+	}
+}
+
 func TestInstallerUsesPinnedReleaseAndTargets(t *testing.T) {
 	for _, platform := range []string{"windows", "linux"} {
 		t.Run(platform, func(t *testing.T) {
@@ -243,7 +337,11 @@ func TestInstallerUsesPinnedReleaseAndTargets(t *testing.T) {
 					t.Fatalf("installer program = %q, want the resolved path", program)
 				}
 				joined := strings.Join(args, " ")
-				if !strings.Contains(joined, "1.2.3") || !strings.Contains(joined, "codex") || !strings.Contains(joined, "claude") {
+				versionFlag := "--version"
+				if platform == "windows" {
+					versionFlag = "-Version"
+				}
+				if !strings.Contains(joined, versionFlag+" v1.2.3 ") || !strings.Contains(joined, "codex") || !strings.Contains(joined, "claude") {
 					t.Fatal(joined)
 				}
 				var path string

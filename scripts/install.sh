@@ -61,7 +61,7 @@ while [ "$#" -gt 0 ]; do
             shift 2
             ;;
         --install-dir)
-            [ "$#" -ge 2 ] || fail '--install-dir requires a value.'
+            [ "$#" -ge 2 ] && [ -n "$2" ] || fail '--install-dir requires a value.'
             install_dir=$2
             shift 2
             ;;
@@ -121,11 +121,30 @@ profile_path() {
     esac
 }
 
+# Lock and edit the same file, retaining the selected name for backups and messages.
+resolve_profile_target() {
+    # Resolve one hop at a time for systems without readlink -f.
+    link_count=0
+    while [ -L "$profile" ]; do
+        # Install can create a missing target, so bound traversal independently of existence.
+        link_count=$((link_count + 1))
+        [ "$link_count" -le 64 ] || fail "Too many links in shell profile '$profile_name'."
+        # Preserve trailing newlines in the name by stripping only readlink's newline and sentinel.
+        link=$(readlink "$profile" && printf .) || fail "Could not resolve linked shell profile '$profile_name'."
+        link=${link%??}
+        case "$link" in
+            /*) profile=$link ;;
+            *) profile=${profile%/*}/$link ;;
+        esac
+    done
+    if [ "$action" = uninstall ] || [ -e "$profile" ]; then
+        [ -f "$profile" ] || fail "Could not resolve linked shell profile '$profile_name'."
+    fi
+}
+
 prepare_profile() {
-    profile=$(profile_path)
-    mkdir -p "$(dirname "$profile")"
-    if [ -f "$profile" ] && [ ! -e "${profile}.tadx-backup" ]; then
-        cp -p "$profile" "${profile}.tadx-backup"
+    if [ -f "$profile" ] && [ ! -e "${profile_name}.tadx-backup" ]; then
+        cp -p "$profile" "${profile_name}.tadx-backup"
     fi
     if [ ! -e "$profile" ]; then
         (umask 077; : > "$profile")
@@ -135,24 +154,22 @@ prepare_profile() {
     fi
 }
 
-remove_managed_completion() {
-    profile=$(profile_path)
-    [ -f "$profile" ] || return 0
-    grep -Fq "$completion_marker" "$profile" || return 0
+profile_has_marker() {
+    [ -f "$profile" ] && grep -Fq "$1" "$profile"
+}
+
+remove_managed_lines() {
+    profile_has_marker "$1" || return 0
     prepare_profile
-    temporary_profile="${profile}.tadx.$$"
+    temporary_profile=$(mktemp "${profile}.tadx.XXXXXXXX")
     cp -p "$profile" "$temporary_profile"
-    awk -v marker="$completion_marker" 'substr($0, length($0)-length(marker)+1) != marker' "$profile" > "$temporary_profile"
+    awk -v marker="$1" 'substr($0, length($0)-length(marker)+1) != marker' "$profile" > "$temporary_profile"
     mv -f "$temporary_profile" "$profile"
 }
 
 add_managed_completion() {
-    case "${SHELL:-}" in
-        */bash|*/zsh|*/fish) ;;
-        *) printf '%s\n' 'Completion setup skipped: use tadx completion --help for supported shells.'; return 0 ;;
-    esac
     prepare_profile
-    remove_managed_completion
+    remove_managed_lines "$completion_marker"
     escaped_binary=$(printf '%s' "${install_dir}/tadx" | sed "s/'/'\\\\''/g")
     case "$SHELL" in
         */bash) printf "[ ! -x '%s' ] || source <('%s' completion bash) %s\n" "$escaped_binary" "$escaped_binary" "$completion_marker" >> "$profile" ;;
@@ -162,30 +179,12 @@ add_managed_completion() {
             printf "if test -x '%s'; '%s' completion fish | source; end %s\n" "$escaped_binary" "$escaped_binary" "$completion_marker" >> "$profile"
             ;;
     esac
-    printf 'Completion is enabled in %s. Open a new shell to load it.\n' "$profile"
-}
-
-remove_managed_path() {
-    profile=$(profile_path)
-    [ -f "$profile" ] || return 0
-    grep -Fq "$path_marker" "$profile" || return 0
-    prepare_profile
-    temporary_profile="${profile}.tadx.$$"
-    cp -p "$profile" "$temporary_profile"
-    awk -v marker="$path_marker" 'substr($0, length($0)-length(marker)+1) != marker' "$profile" > "$temporary_profile"
-    mv -f "$temporary_profile" "$profile"
+    printf 'Completion is enabled in %s. Open a new shell to load it.\n' "$profile_name"
 }
 
 add_managed_path() {
-    profile=$(profile_path)
-    if ! { [ -f "$profile" ] && grep -Fq "$path_marker" "$profile"; }; then
-        case ":${PATH}:" in
-            *":${install_dir}:"*) return 0 ;;
-        esac
-    fi
-
     prepare_profile
-    remove_managed_path
+    remove_managed_lines "$path_marker"
 
     escaped_dir=$(printf '%s' "$install_dir" | sed "s/'/'\\\\''/g")
     case "${SHELL:-}" in
@@ -196,12 +195,154 @@ add_managed_path() {
     esac
 }
 
+temporary_directory=''
+install_lock_path="${install_dir}/.tadx-install.lock"
+install_lock=''
+profile_lock=''
+install_lock_owner="$$ $(uname -n 2>/dev/null || printf '%s' unknown)"
+staged_binary=''
+backup_binary=''
+replacement_started=0
+installation_committed=0
+cleanup() {
+    cleanup_status=$?
+    trap - EXIT
+    # Rollback and lock release are one terminating path. A repeated signal must
+    # not release exclusion while the previous binary is still being restored.
+    trap '' HUP INT TERM
+    if [ "$replacement_started" -eq 1 ] && [ "$installation_committed" -eq 0 ]; then
+        if [ -n "$backup_binary" ] && [ -f "$backup_binary" ]; then
+            if ! mv -f "$backup_binary" "${install_dir}/tadx"; then
+                printf 'Could not restore the previous binary. Its backup remains at %s.\n' "$backup_binary" >&2
+                cleanup_status=1
+            fi
+        elif ! rm -f "${install_dir}/tadx"; then
+            printf '%s\n' 'Could not remove the interrupted first installation.' >&2
+            cleanup_status=1
+        fi
+    fi
+    if [ -n "$staged_binary" ]; then rm -f "$staged_binary"; fi
+    release_lock "$profile_lock"
+    release_lock "$install_lock"
+    if [ -n "$temporary_directory" ]; then rm -rf "$temporary_directory"; fi
+    exit "$cleanup_status"
+}
+
+# A lock is abandoned when its recorded owner process on this host has exited.
+# Without a usable owner on this host, only a lock older than 30 minutes is abandoned.
+# This only chooses the failure message: moving or removing a lock another
+# installer could be acquiring at the same moment would admit two owners.
+lock_is_abandoned() {
+    lock_pid=''
+    lock_host=''
+    if [ -f "${1}/owner" ]; then read -r lock_pid lock_host < "${1}/owner" || true; fi
+    case "$lock_pid" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$lock_host" = "${install_lock_owner#* }" ]; then
+                kill -0 "$lock_pid" 2>/dev/null && return 1
+                # kill -0 also fails for another account's live process.
+                ps -p "$lock_pid" >/dev/null 2>&1 && return 1
+                return 0
+            fi
+            ;;
+    esac
+    [ -n "$(find "$1" -maxdepth 0 -mmin +30 2>/dev/null)" ]
+}
+
+acquire_lock() {
+    if ! mkdir "$1" 2>/dev/null; then
+        [ -d "$1" ] || fail "Could not acquire '$1'. No replacement occurred; check directory permissions."
+        if lock_is_abandoned "$1"; then
+            fail "A previous installer exited without releasing this directory. No replacement occurred; confirm no installer is running, then remove '$1' and retry."
+        fi
+        fail "Another installer is using this directory. Wait for it to finish; remove '$1' only after confirming no installer is running."
+    fi
+    if [ "$1" = "$install_lock_path" ]; then
+        install_lock=$1
+    else
+        profile_lock=$1
+    fi
+    printf '%s\n' "$install_lock_owner" > "${1}/owner"
+}
+
+release_lock() {
+    [ -n "$1" ] || return 0
+    # Never remove a lock that another installer acquired after a manual removal.
+    lock_record=$(cat "${1}/owner" 2>/dev/null || true)
+    if [ -z "$lock_record" ] || [ "$lock_record" = "$install_lock_owner" ]; then
+        rm -f "${1}/owner"
+        rmdir "$1" 2>/dev/null || true
+    fi
+}
+
+# A first install and a missing-directory uninstall have only the profile in
+# common. Take this lock before changing either the binary or the profile.
+lock_profile() {
+    edit_path=0
+    edit_completion=0
+    [ "$modify_path" -eq 1 ] || [ "$completion" -eq 1 ] || return 0
+    profile_name=$(profile_path)
+    profile=$profile_name
+    if [ "$modify_path" -eq 1 ]; then
+        if profile_has_marker "$path_marker"; then
+            edit_path=1
+        elif [ "$action" = install ]; then
+            case ":${PATH}:" in
+                *":${install_dir}:"*) ;;
+                *) edit_path=1 ;;
+            esac
+        fi
+    fi
+    if [ "$completion" -eq 1 ]; then
+        if [ "$action" = install ]; then
+            case "${SHELL:-}" in
+                */bash|*/zsh|*/fish) edit_completion=1 ;;
+            esac
+        elif profile_has_marker "$completion_marker"; then
+            edit_completion=1
+        fi
+    fi
+    [ "$edit_path" -eq 1 ] || [ "$edit_completion" -eq 1 ] || return 0
+    if [ "$action" = install ]; then mkdir -p "$(dirname "$profile_name")"; fi
+    resolve_profile_target
+    acquire_lock "${profile}.tadx-install.lock"
+}
+
+install_directory_exists() {
+    # test -e hides lookup errors. Only confirmed absence permits hook cleanup.
+    if lookup_error=$(LC_ALL=C ls -Ld "$install_dir" 2>&1 >/dev/null); then
+        [ -d "$install_dir" ] || fail "The install path '$install_dir' is not a directory."
+        return 0
+    fi
+    case "$lookup_error" in
+        *': No such file or directory') return 1 ;;
+        *) fail "Could not inspect the install directory '$install_dir'. $lookup_error" ;;
+    esac
+}
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 if [ "$action" = 'uninstall' ]; then
-    rm -f "${install_dir}/tadx"
-    if [ "$modify_path" -eq 1 ]; then remove_managed_path; fi
-    if [ "$completion" -eq 1 ]; then remove_managed_completion; fi
-    if [ -d "$install_dir" ] && [ -z "$(ls -A "$install_dir")" ]; then
-        rmdir "$install_dir"
+    if install_directory_exists; then
+        acquire_lock "$install_lock_path"
+    fi
+    lock_profile
+    if [ -n "$install_lock" ]; then
+        rm -f "${install_dir}/tadx"
+    elif [ -n "$profile_lock" ] && install_directory_exists; then
+        # A first install may have completed before we locked its hooks.
+        fail "The install directory '$install_dir' appeared during uninstall. Its shell profile was preserved."
+    fi
+    if [ "$edit_path" -eq 1 ]; then remove_managed_lines "$path_marker"; fi
+    if [ "$edit_completion" -eq 1 ]; then remove_managed_lines "$completion_marker"; fi
+    if [ -n "$install_lock" ]; then
+        release_lock "$install_lock"
+        install_lock=''
+        if [ -z "$(ls -A "$install_dir")" ]; then rmdir "$install_dir"; fi
     fi
     printf '%s\n' 'TADX was removed. Configuration, workspaces, Guidance, and OS-stored credentials were preserved.'
     exit 0
@@ -260,47 +401,6 @@ case "$(uname -m)" in
 esac
 
 temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/tadx-install.XXXXXXXX")
-install_lock="${install_dir}/.tadx-install.lock"
-install_lock_owner="$$ $(uname -n 2>/dev/null || printf '%s' unknown)"
-owns_install_lock=0
-staged_binary=''
-backup_binary=''
-replacement_started=0
-installation_committed=0
-cleanup() {
-    cleanup_status=$?
-    trap - EXIT
-    # Rollback and lock release are one terminating path. A repeated signal must
-    # not release exclusion while the previous binary is still being restored.
-    trap '' HUP INT TERM
-    if [ "$replacement_started" -eq 1 ] && [ "$installation_committed" -eq 0 ]; then
-        if [ -n "$backup_binary" ] && [ -f "$backup_binary" ]; then
-            if ! mv -f "$backup_binary" "${install_dir}/tadx"; then
-                printf 'Could not restore the previous binary. Its backup remains at %s.\n' "$backup_binary" >&2
-                cleanup_status=1
-            fi
-        elif ! rm -f "${install_dir}/tadx"; then
-            printf '%s\n' 'Could not remove the interrupted first installation.' >&2
-            cleanup_status=1
-        fi
-    fi
-    if [ -n "$staged_binary" ]; then rm -f "$staged_binary"; fi
-    if [ "$owns_install_lock" -eq 1 ]; then
-        # Never remove a lock that another installer acquired after a manual removal.
-        lock_record=$(cat "${install_lock}/owner" 2>/dev/null || true)
-        if [ -z "$lock_record" ] || [ "$lock_record" = "$install_lock_owner" ]; then
-            rm -f "${install_lock}/owner"
-            rmdir "$install_lock" 2>/dev/null || true
-        fi
-    fi
-    rm -rf "$temporary_directory"
-    exit "$cleanup_status"
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
 manifest_path="${temporary_directory}/checksums.txt"
 
 if [ "$version" = 'latest' ]; then
@@ -407,37 +507,7 @@ binary_count=$(printf '%s\n' "$binary_paths" | awk 'NF { count++ } END { print c
 [ "$binary_count" -eq 1 ] || fail 'The verified release archive must contain exactly one tadx file.'
 
 mkdir -p "$install_dir" || fail "Could not create the resolved install directory '$install_dir'. No replacement occurred; choose another --install-dir or check directory permissions."
-# A lock is abandoned when its recorded owner process on this host has exited.
-# Without a usable owner on this host, only a lock older than 30 minutes is abandoned.
-# This only chooses the failure message: moving or removing a lock another
-# installer could be acquiring at the same moment would admit two owners.
-install_lock_is_abandoned() {
-    [ -d "$install_lock" ] || return 1
-    lock_pid=''
-    lock_host=''
-    if [ -f "${install_lock}/owner" ]; then read -r lock_pid lock_host < "${install_lock}/owner" || true; fi
-    case "$lock_pid" in
-        ''|*[!0-9]*) ;;
-        *)
-            if [ "$lock_host" = "${install_lock_owner#* }" ]; then
-                kill -0 "$lock_pid" 2>/dev/null && return 1
-                # kill -0 also fails for another account's live process.
-                ps -p "$lock_pid" >/dev/null 2>&1 && return 1
-                return 0
-            fi
-            ;;
-    esac
-    [ -n "$(find "$install_lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]
-}
-
-if ! mkdir "$install_lock" 2>/dev/null; then
-    if install_lock_is_abandoned; then
-        fail "A previous installer exited without releasing this directory. No replacement occurred; confirm no installer is running, then remove '$install_lock' and retry."
-    fi
-    fail 'Another installer is using this directory. Wait for it to finish; remove .tadx-install.lock only after confirming no installer is running.'
-fi
-owns_install_lock=1
-printf '%s\n' "$install_lock_owner" > "${install_lock}/owner"
+acquire_lock "$install_lock_path"
 if [ "$expected_current_sha256_set" -eq 1 ]; then
     logical_install_dir=$(CDPATH='' cd "$install_dir" && pwd -L)
     physical_install_dir=$(CDPATH='' cd "$install_dir" && pwd -P)
@@ -457,6 +527,7 @@ if [ "$expected_current_sha256_set" -eq 1 ]; then
     fi
     [ "$actual_current_sha256" = "$expected_current_sha256" ] || fail 'The installation target changed after preview. No replacement occurred; create a new setup preview.'
 fi
+lock_profile
 # Unique names keep a planted file or symlink from receiving the binary.
 staged_binary=$(mktemp "${install_dir}/.tadx.new.XXXXXXXX") || fail "Could not stage the release binary in '$install_dir'. No replacement occurred; choose another --install-dir or check directory permissions."
 cp "$binary_paths" "$staged_binary" || { rm -f "$staged_binary"; fail "Could not stage the release binary at '$staged_binary'. No replacement occurred; choose another --install-dir or check directory permissions."; }
@@ -475,11 +546,13 @@ if ! "${install_dir}/tadx" agent install --target "$target"; then
 fi
 done
 
-if [ "$modify_path" -eq 1 ]; then
+if [ "$edit_path" -eq 1 ]; then
     add_managed_path
 fi
-if [ "$completion" -eq 1 ]; then
+if [ "$edit_completion" -eq 1 ]; then
     add_managed_completion
+elif [ "$completion" -eq 1 ]; then
+    printf '%s\n' 'Completion setup skipped: use tadx completion --help for supported shells.'
 fi
 
 installation_committed=1

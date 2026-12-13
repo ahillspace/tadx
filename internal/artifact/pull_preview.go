@@ -22,7 +22,30 @@ type PullPreviewResult struct {
 
 // PreviewPull checks existing managed artifacts without locks, recovery, or writes.
 // Remote payload validation and write permissions remain execution prerequisites.
-func PreviewPull(ctx context.Context, input PullPreview) (_ PullPreviewResult, err error) {
+func PreviewPull(ctx context.Context, input PullPreview) (PullPreviewResult, error) {
+	return previewPull(ctx, input, nil, "use --overwrite to replace local edits")
+}
+
+// PreviewDatasourceDependencies checks references in order and reports the LUID
+// of the first conflict. Workbook overwrite permission never applies here.
+func PreviewDatasourceDependencies(ctx context.Context, workspace, serverOrigin, siteLUID string, refs []PublishedDatasourceRef) ([]PullPreviewResult, string, error) {
+	lookup := newDatasourceLookup()
+	for _, ref := range refs {
+		lookup.requested[ref.LUID] = true
+	}
+	results := make([]PullPreviewResult, 0, len(refs))
+	for _, ref := range refs {
+		input := PullPreview{Workspace: workspace, Kind: "datasource", Name: ref.Name, LUID: ref.LUID, ServerOrigin: serverOrigin, SiteLUID: siteLUID}
+		result, err := previewPull(ctx, input, lookup, "resolve local datasource edits separately or retry without --include-pds")
+		if err != nil {
+			return nil, ref.LUID, err
+		}
+		results = append(results, result)
+	}
+	return results, "", nil
+}
+
+func previewPull(ctx context.Context, input PullPreview, lookup *datasourceLookup, dirtyAdvice string) (_ PullPreviewResult, err error) {
 	defer func() { err = withWorkspaceRelativePaths(err, input.Workspace) }()
 	if err := ctx.Err(); err != nil {
 		return PullPreviewResult{}, err
@@ -66,7 +89,7 @@ func PreviewPull(ctx context.Context, input PullPreview) (_ PullPreviewResult, e
 	}
 	target := filepath.Join(root, component)
 	exists := false
-	canonical, baseline, bundleBaseline := "", "", ""
+	canonical, baseline, sidecar, bundleBaseline := "", "", "", ""
 	if _, statErr := os.Stat(root); statErr == nil {
 		switch input.Kind {
 		case "workbook":
@@ -76,16 +99,19 @@ func PreviewPull(ctx context.Context, input PullPreview) (_ PullPreviewResult, e
 			if err == nil && metadata != nil {
 				target, exists = found, true
 				canonical, err = canonicalWorkbookPath(target, metadata.CanonicalPayload)
-				baseline = metadata.LocalBaselineFingerprint
+				baseline, sidecar = metadata.LocalBaselineFingerprint, metadata.LineageSidecar
 			}
 		case "datasource":
 			var metadata *DatasourceMetadata
 			var found string
-			found, metadata, err = findDatasourceBySourceIdentity(root, origin, input.SiteLUID, input.LUID)
+			if lookup == nil {
+				lookup = newDatasourceLookup(input.LUID)
+			}
+			found, metadata, err = lookup.findManaged(ctx, root, origin, input.SiteLUID, input.LUID)
 			if err == nil && metadata != nil {
 				target, exists = found, true
 				canonical, err = canonicalDatasourcePath(target, metadata.CanonicalPayload)
-				baseline = metadata.LocalBaselineFingerprint
+				baseline, sidecar = metadata.LocalBaselineFingerprint, metadata.LineageSidecar
 			}
 		case "flow":
 			var metadata *FlowMetadata
@@ -94,7 +120,7 @@ func PreviewPull(ctx context.Context, input PullPreview) (_ PullPreviewResult, e
 			if err == nil && metadata != nil {
 				target, exists = found, true
 				canonical, err = canonicalFlowPath(target, metadata.CanonicalPayload)
-				baseline = metadata.LocalBaselineFingerprint
+				baseline, sidecar = metadata.LocalBaselineFingerprint, metadata.LineageSidecar
 			}
 		case "pulse-definition":
 			var metadata *PulseDefinitionMetadata
@@ -104,12 +130,15 @@ func PreviewPull(ctx context.Context, input PullPreview) (_ PullPreviewResult, e
 				target, exists = found, true
 				canonical, err = canonicalPulseDefinitionPath(target, metadata.CanonicalPayload)
 				baseline, bundleBaseline = metadata.LocalBaselineFingerprint, metadata.BundleFingerprint
+				sidecar = metadata.bundleSidecar()
 			}
 		case "lineage":
-			err = protectExistingStandaloneLineage(ctx, target, LineagePull{Overwrite: input.Overwrite, Metadata: LineageMetadata{ResourceKind: input.ResourceKind, SourceSiteLUID: input.SiteLUID, TableauID: input.LUID}}, origin)
-			if err == nil {
-				_, statErr := os.Lstat(target)
-				exists = statErr == nil
+			var metadata *LineageMetadata
+			var found string
+			found, metadata, err = findStandaloneLineage(root, input.ResourceKind, origin, input.SiteLUID, input.LUID)
+			if err == nil && metadata != nil {
+				target, exists = found, true
+				canonical, baseline = filepath.Join(target, metadata.LineagePath), metadata.Fingerprint
 			}
 		}
 		if err != nil {
@@ -124,12 +153,12 @@ func PreviewPull(ctx context.Context, input PullPreview) (_ PullPreviewResult, e
 		}
 	}
 	if canonical != "" {
-		current, err := fingerprintFile(ctx, canonical)
+		dirty, err := pullDirty(ctx, canonical, sidecar, baseline)
 		if err != nil {
 			return PullPreviewResult{}, err
 		}
-		if current != baseline && !input.Overwrite {
-			return PullPreviewResult{}, fmt.Errorf("%s artifact is dirty; use --overwrite to replace local edits", input.Kind)
+		if dirty && !input.Overwrite {
+			return PullPreviewResult{}, fmt.Errorf("%s artifact is dirty; %s", input.Kind, dirtyAdvice)
 		}
 	}
 	if bundleBaseline != "" {

@@ -628,3 +628,46 @@ func TestPullWriteAdmissionOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestPullRejectsMixedSelectorsBeforeSetupAndResolution(t *testing.T) {
+	for _, input := range []workbookops.PullInput{
+		{LUID: "wb-1", Name: "Finance"},
+		{LUID: "wb-1", ProjectPath: "Ops"},
+		{Selector: identity.Selector{LUID: "wb-1"}, Name: "Finance"},
+		{Selector: identity.Selector{LUID: "wb-1", Name: "Finance"}},
+		{Selector: identity.Selector{LUID: "wb-1", ProjectPath: "Ops"}},
+		{Selector: identity.Selector{LUID: "wb-1", ProjectLUID: "project-1"}},
+	} {
+		r := &pullReader{}
+		_, err := workbookops.Pull(t.Context(), r, &pullWriter{}, input)
+		var structured *errs.Error
+		if !errors.As(err, &structured) || structured.Kind != errs.KindUsage || r.resolveCalls != 0 {
+			t.Errorf("Pull(%+v) error = %v, resolve calls = %d", input, err, r.resolveCalls)
+		}
+		if err := workbookops.ValidatePullInput(input); !errors.As(err, &structured) || structured.Kind != errs.KindUsage {
+			t.Errorf("ValidatePullInput(%+v) error = %v", input, err)
+		}
+	}
+}
+
+func TestPullActionPreservesInstalledBundleOnSyncFailure(t *testing.T) {
+	r := &pullReader{
+		workbook:             workbookops.Record{LUID: "wb-1", Name: "Finance"},
+		download:             workbookops.Download{Filename: "Finance.twbx", Path: "native-workbook"},
+		publishedDatasources: []workbookops.PublishedDatasource{{LUID: "ds-1", Name: "Sales"}},
+		datasourceDownloads:  map[string]workbookops.DatasourceDownload{"ds-1": {LUID: "ds-1", Name: "Sales"}},
+	}
+	w := &pullWriter{
+		result:            workbookops.PullArtifactResult{Path: "artifacts/workbook/Finance"},
+		datasourceResults: map[string]workbookops.DependencyArtifactResult{"ds-1": {LUID: "ds-1", Path: "artifacts/datasource/Sales"}},
+		err:               errors.New("journal sync failed"),
+	}
+	out, err := workbookops.Pull(t.Context(), r, w, workbookops.PullInput{Workspace: "workspace", Selector: identity.Selector{LUID: "wb-1"}, IncludePDS: true})
+	failure, ok := errors.AsType[*errs.Error](err)
+	if !ok || !errors.Is(err, w.err) || failure.Phase != errs.PhasePersistence || failure.Outcome != errs.OutcomeConfirmed || failure.Retryable == nil || *failure.Retryable || strings.Contains(failure.CorrectiveAction, "retry") {
+		t.Fatalf("installed persistence error = %+v", failure)
+	}
+	if out.Workbook.LUID != "wb-1" || out.Artifact.Path != w.result.Path || len(out.Artifact.Dependencies) != 1 || out.Artifact.Dependencies[0].LUID != "ds-1" {
+		t.Fatalf("missing installation details: %+v", out)
+	}
+}

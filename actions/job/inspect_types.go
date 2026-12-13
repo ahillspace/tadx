@@ -51,6 +51,7 @@ type OperationView struct {
 	Snapshot     any             `json:"snapshot,omitempty"`
 	FullSnapshot any             `json:"-"`
 	Items        []OperationItem `json:"items,omitempty"`
+	Unmatched    []OperationItem `json:"-"`
 }
 
 // InspectResult is the source-facing inspection result.

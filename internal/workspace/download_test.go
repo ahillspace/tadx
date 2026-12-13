@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 
+	"github.com/ahillspace/tadx/internal/lock"
 	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
 
@@ -80,7 +82,7 @@ func TestCleanRefusesTemporaryStateWhileADownloadIsStaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = workspacecore.Clean(t.Context(), root, "temporary")
+	_, err = workspacecore.Clean(t.Context(), workspacecore.Record{Root: root}, "temporary")
 	var advice interface {
 		Retryable() bool
 		CorrectiveAction() string
@@ -91,14 +93,14 @@ func TestCleanRefusesTemporaryStateWhileADownloadIsStaged(t *testing.T) {
 	if _, err := os.Stat(staged); err != nil {
 		t.Fatalf("cleanup removed a download in progress: %v", err)
 	}
-	if _, err := workspacecore.PreviewClean(t.Context(), root, "temporary"); err != nil {
+	if _, err := workspacecore.PreviewClean(t.Context(), workspacecore.Record{Root: root}, "temporary"); err != nil {
 		t.Fatalf("preview while a download is staged: %v", err)
 	}
 	downloads.Close()
 	if err := os.WriteFile(filepath.Join(root, ".tadx", "tmp", "abandoned"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspacecore.Clean(t.Context(), root, "temporary"); err != nil {
+	if _, err := workspacecore.Clean(t.Context(), workspacecore.Record{Root: root}, "temporary"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".tadx", "tmp")); !os.IsNotExist(err) {
@@ -271,5 +273,62 @@ func TestDownloadDirRejectsSymlinkedControlState(t *testing.T) {
 				t.Fatalf("download directory escaped the workspace: %v", entries)
 			}
 		})
+	}
+}
+
+func TestDownloadsRejectDependencyAfterWorkspaceChange(t *testing.T) {
+	root := t.TempDir()
+	writeWorkspaceDir(t, root, "first", "work")
+	downloads := workspacecore.NewDownloads(root)
+	defer downloads.Close()
+	if _, err := downloads.File(t.Context(), writeContent("workbook")); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspaceDir(t, root, "second", "work")
+	if _, err := downloads.File(t.Context(), func(io.Writer) error {
+		t.Fatal("started a dependency download in a different workspace")
+		return nil
+	}); err == nil {
+		t.Fatal("expected workspace change to stop dependency staging")
+	}
+}
+
+func TestDownloadsRejectWorkspaceChangeWhileWaitingForFirstFile(t *testing.T) {
+	manager, target := deletionFixture(t)
+	control := filepath.Join(target.Root, ".tadx")
+	held, err := lock.Acquire(filepath.Join(control, "tmp.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	downloads := workspacecore.NewDownloads(target.Root)
+	defer downloads.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := workspacecore.WithPullDestination(t.Context(), target)
+		done := make(chan error, 1)
+		go func() {
+			_, err := downloads.File(ctx, func(io.Writer) error {
+				t.Error("started download in a different workspace")
+				return nil
+			})
+			done <- err
+		}()
+		synctest.Wait()
+		writeWorkspaceDir(t, target.Root, "replacement", target.Name)
+		if err := held.Release(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "workspace manifest identity changed") {
+			t.Errorf("queued download error = %v, want changed workspace", err)
+		}
+	})
+	if _, err := os.Lstat(filepath.Join(control, "tmp")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("expected no staging directory, got %v", err)
+	}
+
+	// Deletion needs both locks exclusively, even before Downloads.Close.
+	writeWorkspaceDir(t, target.Root, target.ID, target.Name)
+	if _, err := manager.Delete(t.Context(), workspacecore.DeleteRequest{Expected: target}); err != nil {
+		t.Fatalf("delete after rejected download: %v", err)
 	}
 }

@@ -3,10 +3,13 @@ package workspace_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	workspaceaction "github.com/ahillspace/tadx/actions/workspace"
+	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/output"
 )
 
@@ -99,5 +102,55 @@ func TestDeleteArtifactDeleteSurfacesBoundedCleanupWarningsWithoutChangingSucces
 	}
 	if !bytes.Contains(rendered.Bytes(), []byte("warnings_omitted: 5")) {
 		t.Fatalf("compact output:\n%s", rendered.String())
+	}
+}
+
+func TestDeleteArtifactDirtyPulseBundle(t *testing.T) {
+	for _, current := range []string{"sha256:baseline", "", "sha256:edited"} {
+		t.Run("current="+current, func(t *testing.T) {
+			store := &deleteArtifactStore{artifact: workspaceaction.ArtifactTarget{
+				Kind: "pulse-definition", LUID: "definition-1", Path: "artifacts/pulse-definition/Revenue",
+				State: "dirty", BaselineFingerprint: "sha256:baseline", CurrentFingerprint: current, TreeFingerprint: "sha256:tree",
+			}}
+			action := &workspaceaction.Service{ArtifactStore: store}
+			input := workspaceaction.DeleteArtifactInput{Workspace: "development", Path: store.artifact.Path}
+			preview, err := action.DeleteArtifact(t.Context(), input, true)
+			if err != nil || !preview.Plan.Dirty || len(preview.Help) != 1 || !strings.Contains(preview.Help[0], "--force") || store.deleted {
+				t.Fatalf("dirty preview=%#v err=%v", preview, err)
+			}
+			_, err = action.DeleteArtifact(t.Context(), input, false)
+			var refusal *errs.Error
+			if !errors.As(err, &refusal) || refusal.ID != "workspace.artifact.delete.dirty" || strings.Contains(refusal.Cause.Error(), "canonical") || store.deleted {
+				t.Fatalf("dirty refusal=%v deleted=%v", err, store.deleted)
+			}
+			input.Force = true
+			preview, err = action.DeleteArtifact(t.Context(), input, true)
+			if err != nil || len(preview.Help) != 1 || !strings.Contains(preview.Help[0], "without --preview") || store.deleted {
+				t.Fatalf("forced preview=%#v err=%v", preview, err)
+			}
+			result, err := action.DeleteArtifact(t.Context(), input, false)
+			if err != nil || !store.deleted || result.Result == nil || result.Result.Status != "deleted" {
+				t.Fatalf("forced execution=%#v err=%v", result, err)
+			}
+		})
+	}
+}
+
+func TestDeleteArtifactForceStillRequiresSnapshotEvidence(t *testing.T) {
+	for _, tc := range []struct{ kind, state, tree string }{
+		{"pulse-definition", "dirty", ""},
+		{"pulse-definition", "clean", "sha256:tree"},
+		{"workbook", "dirty", "sha256:tree"},
+	} {
+		store := &deleteArtifactStore{artifact: workspaceaction.ArtifactTarget{
+			Kind: tc.kind, LUID: "id-1", Path: "artifacts/" + tc.kind + "/Revenue",
+			State: tc.state, TreeFingerprint: tc.tree,
+		}}
+		action := &workspaceaction.Service{ArtifactStore: store}
+		_, err := action.DeleteArtifact(t.Context(), workspaceaction.DeleteArtifactInput{Workspace: "development", Path: store.artifact.Path, Force: true}, false)
+		var failure *errs.Error
+		if !errors.As(err, &failure) || failure.ID != "workspace.artifact.delete.runtime" || store.deleted {
+			t.Fatalf("incomplete snapshot %+v: err=%v deleted=%v", tc, err, store.deleted)
+		}
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 
@@ -64,11 +63,15 @@ func (a *Adapter) ListFlows(ctx context.Context, input tableauflow.ListRequest) 
 	if err != nil {
 		return Page{}, err
 	}
-	if err := validatePage(page, input.PageNumber, input.PageSize); err != nil {
+	complete, err := validatePage(page, input.PageNumber, input.PageSize)
+	if err != nil {
 		return Page{}, err
 	}
+	if !complete {
+		return Page{}, errors.New("flow list returned inconsistent pagination")
+	}
 	items := make([]Flow, len(page.Items))
-	seen := make(map[string]tableauflow.Flow, len(page.Items))
+	seen := make(map[string]struct{}, len(page.Items))
 	for index, item := range page.Items {
 		if err := recordFlow(seen, item); err != nil {
 			return Page{}, err
@@ -78,20 +81,49 @@ func (a *Adapter) ListFlows(ctx context.Context, input tableauflow.ListRequest) 
 	return Page{Number: page.Number, Size: page.Size, Total: page.Total, Items: items, RequestID: page.TableauRequestID}, nil
 }
 
+// InspectResolver fetches complete detail after exact selection.
+type InspectResolver struct {
+	Adapter *Adapter
+}
+
+// ResolveFlow uses the selected project's path only while the flow still belongs to it.
+func (r InspectResolver) ResolveFlow(ctx context.Context, selector identity.Selector) (Flow, error) {
+	selected, err := r.Adapter.ResolveFlow(ctx, selector)
+	if err != nil || selector.LUID != "" {
+		return selected, err
+	}
+	item, err := r.Adapter.get(ctx, selected.LUID)
+	if err != nil {
+		return Flow{}, err
+	}
+	if item.Name != selected.Name || item.ProjectLUID != selected.ProjectLUID {
+		return Flow{}, errors.New("flow name or project changed during inspection")
+	}
+	return normalize(item, selected.ProjectPath), nil
+}
+
+func (a *Adapter) get(ctx context.Context, luid string) (tableauflow.Flow, error) {
+	item, err := a.client.Get(ctx, luid)
+	if err != nil {
+		return tableauflow.Flow{}, err
+	}
+	if item.LUID != luid {
+		return tableauflow.Flow{}, fmt.Errorf("flow response returned LUID %q, expected %q", item.LUID, luid)
+	}
+	if err := validateIdentity(item); err != nil {
+		return tableauflow.Flow{}, err
+	}
+	return item, nil
+}
+
 // ResolveFlow resolves one authoritative LUID or exact name and project path.
 func (a *Adapter) ResolveFlow(ctx context.Context, selector identity.Selector) (Flow, error) {
 	if a == nil || a.client == nil || a.projects == nil {
 		return Flow{}, errors.New("flow resource adapter is not configured")
 	}
 	if selector.LUID != "" {
-		item, err := a.client.Get(ctx, string(selector.LUID))
+		item, err := a.get(ctx, string(selector.LUID))
 		if err != nil {
-			return Flow{}, err
-		}
-		if item.LUID != string(selector.LUID) {
-			return Flow{}, fmt.Errorf("flow response returned LUID %q, expected %q", item.LUID, selector.LUID)
-		}
-		if err := validateIdentity(item); err != nil {
 			return Flow{}, err
 		}
 		path, err := a.projects.ResolveProjectPath(ctx, item.ProjectLUID)
@@ -111,64 +143,26 @@ func (a *Adapter) ResolveFlow(ctx context.Context, selector identity.Selector) (
 		}
 	}
 	byLUID := make(map[string]Flow)
-	seen := make(map[string]tableauflow.Flow)
-	expectedTotal, expectedSize := -1, -1
-	complete := false
-	for number := 1; number <= 1000; number++ {
-		page, err := a.client.List(ctx, tableauflow.ListRequest{PageNumber: number, PageSize: resolutionPageSize, Name: selector.Name, ProjectLUID: string(selector.ProjectLUID)})
+	var candidates []identity.Candidate
+	request := tableauflow.ListRequest{Name: selector.Name, ProjectLUID: string(selector.ProjectLUID)}
+	err := a.scanFlows(ctx, request, func(item tableauflow.Flow, requestID string) error {
+		if item.Name != selector.Name || (request.ProjectLUID != "" && item.ProjectLUID != request.ProjectLUID) {
+			return nil
+		}
+		path, err := a.projects.ResolveProjectPath(ctx, item.ProjectLUID)
 		if err != nil {
-			return Flow{}, err
+			return err
 		}
-		if err := validatePage(page, number, resolutionPageSize); err != nil {
-			return Flow{}, err
+		if selector.ProjectLUID != "" || path == selector.ProjectPath {
+			normalized := normalize(item, path)
+			normalized.RequestID = requestID
+			byLUID[item.LUID] = normalized
+			candidates = append(candidates, identity.Candidate{LUID: identity.LUID(item.LUID), Name: item.Name, ProjectPath: path, ProjectLUID: identity.LUID(item.ProjectLUID)})
 		}
-		if expectedTotal < 0 {
-			expectedTotal, expectedSize = page.Total, page.Size
-		} else if page.Total != expectedTotal {
-			return Flow{}, fmt.Errorf("flow pagination total changed from %d to %d", expectedTotal, page.Total)
-		} else if page.Size != expectedSize {
-			return Flow{}, fmt.Errorf("flow pagination size changed from %d to %d", expectedSize, page.Size)
-		}
-		for _, item := range page.Items {
-			if item.Name != selector.Name {
-				continue
-			}
-			if selector.ProjectLUID != "" && item.ProjectLUID != string(selector.ProjectLUID) {
-				continue
-			}
-			if err := recordFlow(seen, item); err != nil {
-				return Flow{}, err
-			}
-			path, err := a.projects.ResolveProjectPath(ctx, item.ProjectLUID)
-			if err != nil {
-				return Flow{}, err
-			}
-			if selector.ProjectLUID != "" || path == selector.ProjectPath {
-				normalized := normalize(item, path)
-				normalized.RequestID = page.TableauRequestID
-				byLUID[item.LUID] = normalized
-			}
-		}
-		offset := (page.Number-1)*page.Size + len(page.Items)
-		if offset == page.Total {
-			complete = true
-			break
-		}
-		if len(page.Items) == 0 {
-			return Flow{}, errors.New("flow pagination ended before the reported total")
-		}
-	}
-	if !complete {
-		return Flow{}, errors.New("flow resolution exceeded the 1000-page bound")
-	}
-	items := make([]Flow, 0, len(byLUID))
-	for _, item := range byLUID {
-		items = append(items, item)
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].LUID < items[j].LUID })
-	candidates := make([]identity.Candidate, len(items))
-	for index, item := range items {
-		candidates[index] = identity.Candidate{LUID: identity.LUID(item.LUID), Name: item.Name, ProjectPath: item.ProjectPath, ProjectLUID: identity.LUID(item.ProjectLUID)}
+		return nil
+	})
+	if err != nil {
+		return Flow{}, err
 	}
 	resolved, err := identity.Resolve(selector, candidates)
 	if err != nil {
@@ -202,42 +196,65 @@ func (a *Adapter) FindFlows(ctx context.Context, name, projectLUID string) ([]Fl
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(projectLUID) == "" {
 		return nil, errors.New("flow collision lookup requires name and project LUID")
 	}
-	seen := make(map[string]tableauflow.Flow)
-	matches := make(map[string]Flow)
-	expectedTotal, expectedSize := -1, -1
-	for number := 1; number <= 1000; number++ {
-		page, err := a.client.List(ctx, tableauflow.ListRequest{PageNumber: number, PageSize: resolutionPageSize, Name: name, ProjectLUID: projectLUID})
-		if err != nil {
-			return nil, err
+	result := make([]Flow, 0)
+	request := tableauflow.ListRequest{Name: name, ProjectLUID: projectLUID}
+	err := a.scanFlows(ctx, request, func(item tableauflow.Flow, _ string) error {
+		if identity.CollisionNameKey(item.Name) == nameKey && item.ProjectLUID == projectLUID {
+			result = append(result, normalize(item, ""))
 		}
-		if err := validatePage(page, number, resolutionPageSize); err != nil {
-			return nil, err
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].LUID < result[j].LUID })
+	return result, nil
+}
+
+// Both lookup callers compare names locally, including those Tableau cannot filter.
+func (a *Adapter) scanFlows(ctx context.Context, request tableauflow.ListRequest, visit func(tableauflow.Flow, string) error) error {
+	if strings.ContainsAny(request.Name, "&,") {
+		request.Name = ""
+	}
+	const maxPages = 1000
+	seen := make(map[string]struct{})
+	expectedTotal, expectedSize := -1, -1
+	for number := 1; number <= maxPages; number++ {
+		request.PageNumber, request.PageSize = number, resolutionPageSize
+		page, err := a.client.List(ctx, request)
+		if err != nil {
+			return err
+		}
+		complete, err := validatePage(page, number, resolutionPageSize)
+		if err != nil {
+			return err
 		}
 		if expectedTotal < 0 {
 			expectedTotal, expectedSize = page.Total, page.Size
 		} else if page.Total != expectedTotal {
-			return nil, fmt.Errorf("flow pagination total changed from %d to %d", expectedTotal, page.Total)
+			return fmt.Errorf("flow pagination total changed from %d to %d", expectedTotal, page.Total)
 		} else if page.Size != expectedSize {
-			return nil, fmt.Errorf("flow pagination size changed from %d to %d", expectedSize, page.Size)
+			return fmt.Errorf("flow pagination size changed from %d to %d", expectedSize, page.Size)
+		}
+		if page.Total > maxPages*page.Size {
+			break
+		}
+		if !complete {
+			return errors.New("flow pagination ended before the reported total")
 		}
 		for _, item := range page.Items {
 			if err := recordFlow(seen, item); err != nil {
-				return nil, err
+				return err
 			}
-			if identity.CollisionNameKey(item.Name) == nameKey && item.ProjectLUID == projectLUID {
-				matches[item.LUID] = normalize(item, "")
+			if err := visit(item, page.TableauRequestID); err != nil {
+				return err
 			}
 		}
 		if number*page.Size >= page.Total {
-			result := make([]Flow, 0, len(matches))
-			for _, item := range matches {
-				result = append(result, item)
-			}
-			sort.Slice(result, func(i, j int) bool { return result[i].LUID < result[j].LUID })
-			return result, nil
+			return nil
 		}
 	}
-	return nil, errors.New("flow collision scan exceeded the 1000-page bound")
+	return fmt.Errorf("flow resolution exceeded the %d-page bound", maxPages)
 }
 
 func validateIdentity(item tableauflow.Flow) error {
@@ -247,26 +264,27 @@ func validateIdentity(item tableauflow.Flow) error {
 	return nil
 }
 
-func recordFlow(seen map[string]tableauflow.Flow, item tableauflow.Flow) error {
+func recordFlow(seen map[string]struct{}, item tableauflow.Flow) error {
 	if err := validateIdentity(item); err != nil {
 		return err
 	}
-	if current, exists := seen[item.LUID]; exists && !equalFlow(current, item) {
-		return fmt.Errorf("Tableau flow list returned conflicting records for LUID %q", item.LUID)
+	if _, exists := seen[item.LUID]; exists {
+		return fmt.Errorf("flow pagination repeated LUID %q", item.LUID)
 	}
-	seen[item.LUID] = item
+	seen[item.LUID] = struct{}{}
 	return nil
 }
 
-func equalFlow(left, right tableauflow.Flow) bool {
-	return reflect.DeepEqual(left, right)
-}
-
-func validatePage(page tableauflow.Page, number, size int) error {
-	if number <= 0 || size <= 0 || page.Number != number || page.Size <= 0 || page.Size > size || page.Total < 0 || len(page.Items) > page.Size || (page.Number-1)*page.Size+len(page.Items) > page.Total {
-		return errors.New("flow list returned inconsistent pagination")
+// validatePage reports short pages separately so lookups can check drift and bounds first.
+func validatePage(page tableauflow.Page, number, size int) (bool, error) {
+	if number <= 0 || size <= 0 || page.Number != number || page.Size <= 0 || page.Size > size || page.Total < 0 || number-1 > page.Total/page.Size {
+		return false, errors.New("flow list returned inconsistent pagination")
 	}
-	return nil
+	expected := min(page.Size, page.Total-(number-1)*page.Size)
+	if len(page.Items) > expected {
+		return false, errors.New("flow list returned inconsistent pagination")
+	}
+	return len(page.Items) == expected, nil
 }
 
 func normalize(item tableauflow.Flow, path string) Flow {

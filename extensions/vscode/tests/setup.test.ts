@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -309,8 +309,8 @@ test('unconfirmed setup termination keeps CLI commands and installer retries exc
   await assert.rejects(client.withMaintenance(async () => {
     throw new SetupError('The installer process tree could not be confirmed stopped.', 'unknown', true);
   }), /could not be confirmed stopped/);
-  await assert.rejects(client.withMaintenance(async () => undefined), /Wait for TADX commands/);
-  await assert.rejects(client.version(), /setup is in progress/);
+  await assert.rejects(client.withMaintenance(async () => undefined), /Stop the installer and its children before reloading/);
+  await assert.rejects(client.version(), /Stop the installer and its children before reloading/);
 });
 
 test('Unix cancellation stops a redirected stubborn descendant after its parent closes',
@@ -382,8 +382,8 @@ test('Windows termination-helper launch failure retains maintenance while the in
       abort.abort();
       await failed;
       assert.equal(processAlive(pid), true);
-      await assert.rejects(client.withMaintenance(async () => undefined), /Wait for TADX commands/);
-      await assert.rejects(client.version(), /setup is in progress/);
+      await assert.rejects(client.withMaintenance(async () => undefined), /Stop the installer and its children before reloading/);
+      await assert.rejects(client.version(), /Stop the installer and its children before reloading/);
     } finally {
       if (pid && processAlive(pid)) process.kill(pid, 'SIGKILL');
       await rm(root, { recursive: true, force: true });
@@ -416,3 +416,93 @@ function processAlive(pid: number): boolean {
     throw error;
   }
 }
+
+test('POSIX setup follows the client working directory before a managed PATH entry', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tadx-extension-path-'));
+  const previous = process.env.PATH;
+  const cwd = process.cwd();
+  try {
+    const bin = join(root, '.local', 'bin');
+    await mkdir(bin, { recursive: true });
+    const custom = join(root, 'local', 'tadx');
+    await mkdir(join(root, 'local', 'nested'), { recursive: true });
+    await symlink(join(root, 'local', 'nested'), join(root, 'link'));
+    await writeFile(join(bin, 'tadx'), `#!/bin/sh\necho '{"version":"0.9.0"}'\n`, { mode: 0o700 });
+    await writeFile(custom, `#!/bin/sh\necho '{"version":"0.8.0"}'\n`, { mode: 0o700 });
+    for (const directory of ['local', 'link/..', '']) {
+      process.chdir(directory ? root : dirname(custom));
+      process.env.PATH = `${directory}:${bin}`;
+      const service = new SetupService({ extensionPath: root, home: root, environment: { PATH: process.env.PATH } });
+      const { version } = await new TadxClient('tadx').version();
+      assert.equal(version, '0.8.0');
+      assert.deepEqual(await service.inspect('tadx'), { executablePath: await realpath(custom), version, managed: false });
+      await assert.rejects(service.prepareUpdate('tadx', release), /custom or package manager/);
+    }
+    const service = new SetupService({ extensionPath: root, home: root, environment: { Path: bin } });
+    await assert.rejects(service.inspect('tadx'), /choose/i);
+    await assert.rejects(service.prepareUpdate('tadx', release), /choose/i);
+  } finally {
+    process.chdir(cwd);
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('POSIX setup inspection skips non-executable PATH entries like the CLI client', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tadx-extension-path-'));
+  const previous = process.env.PATH;
+  try {
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    await writeFile(join(root, 'tadx'), 'not executable', { mode: 0o600 });
+    await writeFile(join(bin, 'tadx'), `#!/bin/sh\necho '{"version":"2.0.0"}'\n`, { mode: 0o700 });
+    process.env.PATH = `${root}:${bin}`;
+    const service = new SetupService({ extensionPath: root, home: root, environment: { PATH: process.env.PATH } });
+    const { version } = await new TadxClient('tadx').version();
+    assert.equal(version, '2.0.0');
+    assert.deepEqual(await service.inspect('tadx'), { executablePath: await realpath(join(bin, 'tadx')), version, managed: false });
+    await assert.rejects(service.inspect(join(root, 'tadx')), /could not start/);
+  } finally {
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('installer diagnostics offer bounded recovery hints without confirming an outcome or exposing stderr', async () => {
+  for (const [diagnostic, hint] of [
+    ['Another installer is using this directory.', /wait for .*installer/i],
+    ['A previous installer exited without releasing this directory.', /confirm no installer is running.*\.tadx-install\.lock/i],
+    ['The installation target changed after preview.', /new setup preview/i],
+    ['Unexpected failure', /Inspect the installed CLI and Guidance/],
+  ] as const) {
+    const f = await fixture(async () => ({ stdout: '', stderr: `TADX installer error: ${diagnostic} private diagnostic`, exitCode: 1 }));
+    try {
+      const plan = await f.service.prepareInstall(release);
+      await assert.rejects(f.service.execute(plan, consent), error => {
+        assert.ok(error instanceof SetupError);
+        assert.equal(error.outcome, 'unknown');
+        assert.match(error.message, hint);
+        assert.match(error.message, /rollback is not confirmed/);
+        assert.doesNotMatch(error.message, /private diagnostic/);
+        return true;
+      });
+    } finally { await f.cleanup(); }
+  }
+});
+
+test('failure to start the version check after installer success keeps the installation outcome unknown', async () => {
+  let target = '';
+  const f = await fixture(async (_executable, args) => {
+    if (args[0] === 'version') throw new SetupError('Version check could not start.');
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, 'installed binary');
+    return { stdout: '', stderr: '', exitCode: 0 };
+  });
+  try {
+    const plan = await f.service.prepareInstall(release);
+    target = plan.executablePath;
+    await assert.rejects(f.service.execute(plan, consent), error => error instanceof SetupError && error.outcome === 'unknown');
+  } finally { await f.cleanup(); }
+});

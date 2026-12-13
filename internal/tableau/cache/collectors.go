@@ -16,17 +16,13 @@ type collectorDefinition struct {
 	path      string
 	container string
 	item      string
-	row       func(tabxml.Element) ([]any, string, error)
+	row       func(tabxml.Element, string, string) ([]any, error)
 }
 
 var collectors = map[Scope]collectorDefinition{
 	ScopeUsers: {
 		scope: ScopeUsers, path: "/users", container: "users", item: "user",
-		row: func(element tabxml.Element) ([]any, string, error) {
-			id, name, err := identity(element, ScopeUsers)
-			if err != nil {
-				return nil, "", err
-			}
+		row: func(element tabxml.Element, id, name string) ([]any, error) {
 			email := strings.TrimSpace(element.Attr("email"))
 			siteRole := strings.TrimSpace(element.Attr("siteRole"))
 			lastLogin := strings.TrimSpace(element.Attr("lastLogin"))
@@ -35,20 +31,16 @@ var collectors = map[Scope]collectorDefinition{
 				"site_role": siteRole, "last_login": lastLogin, "auth_setting": element.Attr("authSetting"),
 				"domain": strings.TrimSpace(element.ChildAttr("domain", "name")),
 			})
-			return []any{id, name, email, siteRole, lastLogin, payload}, id, err
+			return []any{id, name, email, siteRole, lastLogin, payload}, err
 		},
 	},
 	ScopeGroups: {
 		scope: ScopeGroups, path: "/groups", container: "groups", item: "group",
-		row: func(element tabxml.Element) ([]any, string, error) {
-			id, name, err := identity(element, ScopeGroups)
-			if err != nil {
-				return nil, "", err
-			}
+		row: func(element tabxml.Element, id, name string) ([]any, error) {
 			domain := strings.TrimSpace(element.ChildAttr("domain", "name"))
 			externalUserEnabled, err := optionalBoolean(element.Attr("externalUserEnabled"), "group external user enabled")
 			if err != nil {
-				return nil, "", err
+				return nil, err
 			}
 			minimumSiteRole := strings.TrimSpace(element.Attr("minimumSiteRole"))
 			if minimumSiteRole == "" {
@@ -59,27 +51,26 @@ var collectors = map[Scope]collectorDefinition{
 				"grant_license_mode":    strings.TrimSpace(element.ChildAttr("import", "grantLicenseMode")),
 				"external_user_enabled": externalUserEnabled,
 			})
-			return []any{id, name, domain, payload}, id, err
+			return []any{id, name, domain, payload}, err
 		},
 	},
 	ScopeProjects: {
 		scope: ScopeProjects, path: "/projects", container: "projects", item: "project",
-		row: func(element tabxml.Element) ([]any, string, error) {
-			id, name, err := identity(element, ScopeProjects)
-			if err != nil {
-				return nil, "", err
-			}
+		row: func(element tabxml.Element, id, name string) ([]any, error) {
 			parentID := strings.TrimSpace(element.Attr("parentProjectId"))
 			ownerID := strings.TrimSpace(element.ChildAttr("owner", "id"))
 			topLevel, err := optionalBoolean(element.Attr("topLevelProject"), "project top-level status")
 			if err != nil {
-				return nil, "", err
+				return nil, err
+			}
+			if topLevel != nil && !*topLevel && parentID == "" {
+				return nil, errors.New("nested project is missing its parent project ID")
 			}
 			counts := make([]any, 4)
 			for index, field := range []string{"projectCount", "workbookCount", "viewCount", "datasourceCount"} {
 				counts[index], err = optionalInteger(element.ChildAttr("contentCounts", field), "project "+field)
 				if err != nil {
-					return nil, "", err
+					return nil, err
 				}
 			}
 			payload, err := listPayload(map[string]any{
@@ -89,19 +80,15 @@ var collectors = map[Scope]collectorDefinition{
 				"created_at":                           element.Attr("createdAt"), "updated_at": element.Attr("updatedAt"),
 				"project_count": counts[0], "workbook_count": counts[1], "view_count": counts[2], "datasource_count": counts[3],
 			})
-			return []any{id, name, parentID, element.Attr("description"), ownerID, payload}, id, err
+			return []any{id, name, parentID, element.Attr("description"), ownerID, payload}, err
 		},
 	},
 	ScopeWorkbooks: {
 		scope: ScopeWorkbooks, path: "/workbooks", container: "workbooks", item: "workbook",
-		row: func(element tabxml.Element) ([]any, string, error) {
-			id, name, err := identity(element, ScopeWorkbooks)
-			if err != nil {
-				return nil, "", err
-			}
+		row: func(element tabxml.Element, id, name string) ([]any, error) {
 			size, err := optionalInteger(element.Attr("size"), "workbook size")
 			if err != nil {
-				return nil, "", err
+				return nil, err
 			}
 			projectID := strings.TrimSpace(element.ChildAttr("project", "id"))
 			ownerID := strings.TrimSpace(element.ChildAttr("owner", "id"))
@@ -111,28 +98,24 @@ var collectors = map[Scope]collectorDefinition{
 				"updated_at": updatedAt, "description": element.Attr("description"), "owner_luid": ownerID,
 				"created_at": element.Attr("createdAt"), "tags": tagLabels(element),
 			})
-			return []any{id, name, projectID, ownerID, size, updatedAt, payload}, id, err
+			return []any{id, name, projectID, ownerID, size, updatedAt, payload}, err
 		},
 	},
 	ScopeDatasources: {
 		scope: ScopeDatasources, path: "/datasources", container: "datasources", item: "datasource",
-		row: func(element tabxml.Element) ([]any, string, error) {
-			id, name, err := identity(element, ScopeDatasources)
-			if err != nil {
-				return nil, "", err
-			}
+		row: func(element tabxml.Element, id, name string) ([]any, error) {
 			projectID := strings.TrimSpace(element.ChildAttr("project", "id"))
 			ownerID := strings.TrimSpace(element.ChildAttr("owner", "id"))
 			updatedAt := strings.TrimSpace(element.Attr("updatedAt"))
 			size, err := optionalInteger(element.Attr("size"), "datasource size")
 			if err != nil {
-				return nil, "", err
+				return nil, err
 			}
 			flags := make([]*bool, 4)
 			for index, field := range []string{"encryptExtracts", "hasExtracts", "isCertified", "useRemoteQueryAgent"} {
 				flags[index], err = optionalBoolean(element.Attr(field), "datasource "+field)
 				if err != nil {
-					return nil, "", err
+					return nil, err
 				}
 			}
 			payload, err := listPayload(map[string]any{
@@ -144,16 +127,12 @@ var collectors = map[Scope]collectorDefinition{
 				"webpage_url": element.Attr("webpageUrl"), "tags": tagLabels(element),
 				"ask_data_enablement": strings.TrimSpace(element.ChildAttr("askData", "enablement")),
 			})
-			return []any{id, name, projectID, ownerID, updatedAt, payload}, id, err
+			return []any{id, name, projectID, ownerID, updatedAt, payload}, err
 		},
 	},
 	ScopeFlows: {
 		scope: ScopeFlows, path: "/flows", container: "flows", item: "flow",
-		row: func(element tabxml.Element) ([]any, string, error) {
-			id, name, err := identity(element, ScopeFlows)
-			if err != nil {
-				return nil, "", err
-			}
+		row: func(element tabxml.Element, id, name string) ([]any, error) {
 			projectID := strings.TrimSpace(element.ChildAttr("project", "id"))
 			ownerID := strings.TrimSpace(element.ChildAttr("owner", "id"))
 			fileType := strings.TrimSpace(element.Attr("fileType"))
@@ -163,17 +142,13 @@ var collectors = map[Scope]collectorDefinition{
 				"file_type": fileType, "updated_at": updatedAt, "description": element.Attr("description"),
 				"owner_luid": ownerID, "created_at": element.Attr("createdAt"), "tags": tagLabels(element),
 			})
-			return []any{id, name, projectID, ownerID, fileType, updatedAt, payload}, id, err
+			return []any{id, name, projectID, ownerID, fileType, updatedAt, payload}, err
 		},
 	},
 	ScopeViews: {
 		scope: ScopeViews, path: "/views", container: "views", item: "view",
-		row: func(element tabxml.Element) ([]any, string, error) {
-			id, name, err := identity(element, ScopeViews)
-			if err != nil {
-				return nil, "", err
-			}
-			return []any{id, name, strings.TrimSpace(element.ChildAttr("workbook", "id"))}, id, nil
+		row: func(element tabxml.Element, id, name string) ([]any, error) {
+			return []any{id, name, strings.TrimSpace(element.ChildAttr("workbook", "id"))}, nil
 		},
 	},
 }
@@ -193,21 +168,25 @@ func parseList(definition collectorDefinition, body []byte) (parsedPage, error) 
 func parseInventoryList(definition collectorDefinition, body []byte, tolerateMalformed bool) (parsedPage, error) {
 	result := parsedPage{}
 	page, _, err := tabxml.DecodeList(body, definition.container, definition.item, func(element tabxml.Element) error {
-		row, identity, err := definition.row(element)
+		id, name, err := identity(element, definition.scope)
+		var row []any
+		if err == nil {
+			row, err = definition.row(element, id, name)
+		}
 		if err != nil {
-			if tolerateMalformed {
-				result.skipped++
-				if id := strings.TrimSpace(element.Attr("id")); id != "" {
-					result.identities = append(result.identities, id)
-				}
-				return nil
+			if !tolerateMalformed {
+				return err
 			}
-			return err
+			result.skipped++
+			if id != "" {
+				result.identities = append(result.identities, id)
+			}
+			return nil
 		}
 		result.rows = append(result.rows, row)
-		result.identities = append(result.identities, identity)
+		result.identities = append(result.identities, id)
 		if definition.scope == ScopeWorkbooks && element.ChildAttr("location", "type") == "PersonalSpace" && strings.TrimSpace(element.ChildAttr("project", "id")) == "" {
-			result.personalSpaceWorkbooks = append(result.personalSpaceWorkbooks, identity)
+			result.personalSpaceWorkbooks = append(result.personalSpaceWorkbooks, id)
 		}
 		return nil
 	})
@@ -246,7 +225,8 @@ func identity(element tabxml.Element, scope Scope) (string, string, error) {
 	id := strings.TrimSpace(element.Attr("id"))
 	name := element.Attr("name")
 	if id == "" || strings.TrimSpace(name) == "" {
-		return "", "", fmt.Errorf("%s response returned an incomplete authoritative identity", scope)
+		// Keep malformed rows in duplicate detection when they have an ID.
+		return id, "", fmt.Errorf("%s response returned an incomplete authoritative identity", scope)
 	}
 	return id, name, nil
 }

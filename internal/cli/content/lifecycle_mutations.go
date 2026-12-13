@@ -27,6 +27,11 @@ func newWorkbookMove(deps Dependencies) *cobra.Command {
 			return clierr.Usage("workbook.move", errors.New("use exactly one of --destination-project-id or --destination-project"))
 		}
 		input.SetProjectSelector(destinationLUID, destinationPath)
+		if batchinput.Active(command.Context()) {
+			if err := workbookops.ValidateMoveInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "workbook", &input.WorkbookSelector)
 	}, func(command *cobra.Command) error {
 		result, err := deps.WorkbookMover.MoveWorkbook(command.Context(), input, preview)
@@ -64,6 +69,11 @@ func newWorkbookUpdate(deps Dependencies) *cobra.Command {
 		if command.Flags().Changed("owner-id") {
 			input.OwnerLUID = &ownerLUID
 		}
+		if batchinput.Active(command.Context()) {
+			if err := workbookops.ValidateUpdateInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "workbook", &input.Selector)
 	}, func(command *cobra.Command) error {
 		result, err := deps.WorkbookUpdater.UpdateWorkbook(command.Context(), input, preview)
@@ -94,6 +104,11 @@ func newDatasourceMove(deps Dependencies) *cobra.Command {
 			return clierr.Usage("datasource.move", errors.New("use exactly one of --destination-project-id or --destination-project"))
 		}
 		input.SetProjectSelector(destinationLUID, destinationPath)
+		if batchinput.Active(command.Context()) {
+			if err := datasourceops.ValidateMoveInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "datasource", &input.DatasourceSelector)
 	}, func(command *cobra.Command) error {
 		result, err := deps.DatasourceMover.MoveDatasource(command.Context(), input, preview)
@@ -128,6 +143,11 @@ func newDatasourceUpdate(deps Dependencies) *cobra.Command {
 		if command.Flags().Changed("owner-id") {
 			input.OwnerLUID = &ownerLUID
 		}
+		if batchinput.Active(command.Context()) {
+			if err := datasourceops.ValidateUpdateInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "datasource", &input.Selector)
 	}, func(command *cobra.Command) error {
 		result, err := deps.DatasourceUpdater.UpdateDatasource(command.Context(), input, preview)
@@ -157,6 +177,11 @@ func newFlowUpdate(deps Dependencies) *cobra.Command {
 			return clierr.Usage("flow.update", errors.New("--owner-id is required"))
 		}
 		input.OwnerLUID = &ownerLUID
+		if batchinput.Active(command.Context()) {
+			if err := flowops.ValidateUpdateInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "flow", &input.Selector)
 	}, func(command *cobra.Command) error {
 		result, err := deps.FlowUpdater.UpdateFlow(command.Context(), input, preview)
@@ -189,6 +214,11 @@ func newProjectMove(deps Dependencies) *cobra.Command {
 		input.SetProjectSelector(projectLUID, projectPath)
 		if parentSelected {
 			input.SetParentSelector(parentLUID, parentPath)
+		}
+		if batchinput.Active(command.Context()) {
+			if err := projectops.ValidateMoveInput(input); err != nil {
+				return err
+			}
 		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "project", &input.ProjectSelector)
 	}, func(command *cobra.Command) error {

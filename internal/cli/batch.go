@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -40,24 +41,12 @@ func enableBatches(root *cobra.Command, deps Dependencies) {
 			copy := *deps.RenderOptions
 			child.RenderOptions = &copy
 		}
-		if deps.ConfigPath != nil {
-			copy := *deps.ConfigPath
-			child.ConfigPath = &copy
-		}
 		return newRoot(child, false, capability)
 	}
 	var walk func(*cobra.Command)
 	walk = func(cmd *cobra.Command) {
 		id := cmd.Annotations[CapabilityAnnotation]
 		options, ok := deps.BatchOptions[id]
-		if !ok {
-			if selector, legacy := deps.BatchSelectors[id]; legacy {
-				ok = true
-				if selector != "" {
-					options.Selectors = []string{selector}
-				}
-			}
-		}
 		if ok && cmd.RunE != nil {
 			attachBatchWithOptions(root, cmd, options, deps.Renderer, func(renderer Renderer) *cobra.Command {
 				return factory(renderer, id)
@@ -161,7 +150,14 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 		}
 		var items []map[string]json.RawMessage
 		if isFile {
-			items, err = readBatchItems(file)
+			data, readErr := readBatchFile(file)
+			if readErr != nil {
+				return clierr.Usage(cmd.Annotations[CapabilityAnnotation], readErr)
+			}
+			items, err = decodeBatchItems(data)
+			if err == nil {
+				cmd.SetContext(context.WithValue(cmd.Context(), batchFileKey{}, data))
+			}
 		} else if positional {
 			if err = contentbatch.Validate(args); err == nil {
 				for _, value := range args {
@@ -183,6 +179,7 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 		cmd.SetContext(batchinput.EnsurePublicationPreparation(cmd.Context()))
 		path := strings.Fields(strings.TrimPrefix(cmd.CommandPath(), root.Name()+" "))
 		seen := map[string]int{}
+		var pending []func() error
 		work := 0
 		for index, item := range items {
 			row, count, err := batchRowArguments(cmd, item, args, options)
@@ -231,23 +228,44 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 			invocation.command = leaf
 			invocation.args = append([]string(nil), leaf.Flags().Args()...)
 			invocation.selector = batchRowSelector(row, options)
-			keys := targets.Keys()
-			if len(keys) == 0 {
-				if options.ResolveTargets {
-					return clierr.Usage(cmd.Annotations[CapabilityAnnotation], errors.New("this batch action has no authoritative target binding"))
+			checkTargets := func() error {
+				if err := targets.Prepare(); err != nil {
+					return batchItemError(cmd.Annotations[CapabilityAnnotation], index+1, err)
 				}
-				keys, err = batchIdentityKeys(leaf, options)
-				if err != nil {
-					return clierr.Usage(cmd.Annotations[CapabilityAnnotation], err)
+				keys := targets.Keys()
+				if len(keys) == 0 {
+					if options.ResolveTargets {
+						return clierr.Usage(cmd.Annotations[CapabilityAnnotation], errors.New("this batch action has no authoritative target binding"))
+					}
+					var err error
+					keys, err = batchIdentityKeys(leaf, options)
+					if err != nil {
+						return clierr.Usage(cmd.Annotations[CapabilityAnnotation], err)
+					}
 				}
+				for _, key := range keys {
+					if previous, duplicate := seen[key]; duplicate {
+						message := fmt.Sprintf("batch item %d duplicates batch item %d", index+1, previous)
+						if invocation.selector != "" {
+							message += fmt.Sprintf(" after trimming normalized selectors %q; choose unique selectors", invocation.selector)
+						}
+						return clierr.Usage(cmd.Annotations[CapabilityAnnotation], errors.New(message))
+					}
+					seen[key] = index + 1
+				}
+				return nil
 			}
-			for _, key := range keys {
-				if previous, duplicate := seen[key]; duplicate {
-					return clierr.Usage(cmd.Annotations[CapabilityAnnotation], fmt.Errorf("batch item %d duplicates batch item %d after trimming normalized selectors %q; choose unique selectors", index+1, previous, invocation.selector))
-				}
-				seen[key] = index + 1
+			if len(pending) != 0 || targets.Pending() {
+				pending = append(pending, checkTargets)
+			} else if err := checkTargets(); err != nil {
+				return err
 			}
 			rows = append(rows, invocation)
+		}
+		for _, check := range pending {
+			if err := check(); err != nil {
+				return err
+			}
 		}
 		return batchinput.CheckPublicationPreparation(cmd.Context())
 	}
@@ -255,17 +273,9 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 		if rows == nil {
 			return originalRun(cmd, args)
 		}
-		resultSelectors := make([]string, len(rows))
 		indices := make([]string, len(rows))
 		for i := range rows {
 			indices[i] = strconv.Itoa(i + 1)
-			resultSelectors[i] = rows[i].selector
-			if resultSelectors[i] == "" {
-				// A selector-less row is only possible for an action whose batch
-				// contract is positional or otherwise has no target flag. Keep the
-				// bounded result self-identifying without exposing unrelated args.
-				resultSelectors[i] = indices[i]
-			}
 		}
 		batchCtx := cmd.Context()
 		var operation *progress.Operation
@@ -297,8 +307,9 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 			return row.capture.value, err
 		})
 		for i := range out.Items {
-			if i < len(resultSelectors) {
-				out.Items[i].Selector = resultSelectors[i]
+			if i < len(rows) {
+				// Identify selector-less rows by index without exposing unrelated args.
+				out.Items[i].Selector = cmp.Or(rows[i].selector, indices[i])
 			}
 		}
 		if renderErr := renderer.Render(out); renderErr != nil {
@@ -508,7 +519,16 @@ func applyEmptyBatchLists(command *cobra.Command, names []string) error {
 	return nil
 }
 
-func readBatchItems(path string) ([]map[string]json.RawMessage, error) {
+type batchFileKey struct{}
+
+// BatchFileData returns the batch that supplied this command's rows so worker
+// handoff cannot pair prepared targets with a later edit of the file.
+func BatchFileData(ctx context.Context) []byte {
+	data, _ := ctx.Value(batchFileKey{}).([]byte)
+	return data
+}
+
+func readBatchFile(path string) ([]byte, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("--batch-file requires a regular JSON file")
 	}
@@ -531,6 +551,10 @@ func readBatchItems(path string) ([]map[string]json.RawMessage, error) {
 	if len(data) > maxBatchBytes {
 		return nil, errors.New("batch file exceeds 1 MiB")
 	}
+	return data, nil
+}
+
+func decodeBatchItems(data []byte) ([]map[string]json.RawMessage, error) {
 	if err := uniqueJSONKeys(data); err != nil {
 		return nil, fmt.Errorf("invalid batch JSON: %w", err)
 	}
@@ -578,6 +602,11 @@ func uniqueJSONKeys(data []byte) error {
 				name, ok := key.(string)
 				if !ok {
 					return errors.New("invalid object key")
+				}
+				// The envelope decodes into a struct with case-insensitive
+				// field matching, while row maps keep exact keys.
+				if depth == 0 && strings.EqualFold(name, "items") {
+					name = "items"
 				}
 				if seen[name] {
 					return fmt.Errorf("duplicate key %q", name)

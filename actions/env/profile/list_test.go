@@ -18,19 +18,16 @@ type listTestReader struct {
 	err      error
 }
 
-type listDirectReader struct{ profiles []profilelist.Profile }
-
-func (r listDirectReader) List(context.Context) ([]profilelist.Profile, error) {
-	return r.profiles, nil
+func (r listTestReader) List(_ context.Context, offset, limit int) ([]profilelist.Profile, int, error) {
+	if offset >= len(r.profiles) {
+		return nil, len(r.profiles), r.err
+	}
+	return r.profiles[offset:min(offset+limit, len(r.profiles))], len(r.profiles), r.err
 }
 
-func (r listTestReader) List(context.Context) ([]profilelist.Profile, error) {
-	return append([]profilelist.Profile(nil), r.profiles...), r.err
-}
-
-func TestListExecuteSortsAndPagesProfiles(t *testing.T) {
-	source := []profilelist.Profile{{Alias: "zeta"}, {Alias: "Prod-West", Default: true}}
-	action := profilelist.NewList(listDirectReader{profiles: source})
+func TestListExecuteReturnsRequestedPage(t *testing.T) {
+	source := []profilelist.Profile{{Alias: "Prod-West", Default: true}, {Alias: "zeta"}}
+	action := profilelist.NewList(listTestReader{profiles: source})
 	got, err := action.Execute(context.Background(), profilelist.ListInput{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -38,14 +35,14 @@ func TestListExecuteSortsAndPagesProfiles(t *testing.T) {
 	if got.Page != (profilelist.Page{Returned: 1, Total: 2, Limit: 1, NextCursor: "1"}) || got.Profiles[0].Alias != "Prod-West" {
 		t.Fatalf("output = %#v", got)
 	}
-	if source[0].Alias != "zeta" {
+	if source[0].Alias != "Prod-West" {
 		t.Fatalf("source was mutated: %#v", source)
 	}
 }
 
 func TestListExecuteAllReturnsCompleteProfileInventory(t *testing.T) {
 	profiles := []profilelist.Profile{{Alias: "alpha"}, {Alias: "beta"}}
-	got, err := profilelist.NewList(listDirectReader{profiles: profiles}).Execute(context.Background(), profilelist.ListInput{All: true})
+	got, err := profilelist.NewList(listTestReader{profiles: profiles}).Execute(context.Background(), profilelist.ListInput{All: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,12 +53,12 @@ func TestListExecuteAllReturnsCompleteProfileInventory(t *testing.T) {
 
 func TestListExecuteAllRejectsPaginationOverridesAndOverflow(t *testing.T) {
 	for _, input := range []profilelist.ListInput{{All: true, Limit: 1}, {All: true, Cursor: "0"}} {
-		if _, err := profilelist.NewList(listDirectReader{}).Execute(context.Background(), input); err == nil {
+		if _, err := profilelist.NewList(listTestReader{}).Execute(context.Background(), input); err == nil {
 			t.Fatalf("Execute(%#v) error = nil", input)
 		}
 	}
 	profiles := make([]profilelist.Profile, profilelist.ListMaxLimit+1)
-	_, err := profilelist.NewList(listDirectReader{profiles: profiles}).Execute(context.Background(), profilelist.ListInput{All: true})
+	_, err := profilelist.NewList(listTestReader{profiles: profiles}).Execute(context.Background(), profilelist.ListInput{All: true})
 	if err == nil {
 		t.Fatal("overflow Execute() error = nil")
 	}

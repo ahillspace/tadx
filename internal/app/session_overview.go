@@ -25,20 +25,21 @@ func (r sessionOverviewReader) ReadOverview(ctx context.Context) (sessionovervie
 	} else if err != nil {
 		return state, &errs.Error{ID: "session.overview.configuration", Kind: errs.KindOperation, Operation: "session.overview", Summary: "Local configuration could not be read or is invalid.", Cause: err, Phase: errs.PhaseSetup, Outcome: errs.OutcomeNotAttempted, Retryable: errs.Bool(false), CorrectiveAction: "Correct the reported field in the selected CLI settings file. No authentication was attempted."}
 	}
+	index, err := config.IndexSiteMutations(cfg.SiteMutations)
+	if err != nil {
+		return state, err
+	}
+	state.Restriction = r.runtime.mutationRestriction()
 	state.Mutations = value.MutationSetting{Scope: "site", Source: "site_selection_required"}
 	selected, selectionErr := cfg.ResolveEnvironment("")
 	if selectionErr == nil {
-		state.Mutations, err = siteMutationSetting(cfg, selected)
-		if err != nil {
-			return state, err
-		}
 		state.ReadEnvironment = selected.Alias
 		state.ReadSelection = "configured_default"
 		if cfg.DefaultEnvironment == "" {
 			state.ReadSelection = "only_environment"
 		}
 	}
-	environmentCount := len(cfg.EnvironmentAliases())
+	environmentCount := len(cfg.Environments) + len(cfg.InvalidEnvironments)
 	if environmentCount == 1 {
 		state.WriteTarget = "only_environment"
 	}
@@ -46,15 +47,15 @@ func (r sessionOverviewReader) ReadOverview(ctx context.Context) (sessionovervie
 		state.WriteTarget = "environment_setup_required"
 		state.ReadSelection = "environment_setup_required"
 	}
-	for name, environment := range cfg.Environments {
+	for name := range cfg.Environments {
 		if err := ctx.Err(); err != nil {
 			return state, err
 		}
-		resolved, err := cfg.ResolveEnvironment(name)
+		environment, err := cfg.ResolveEnvironment(name)
 		if err != nil {
 			return state, err
 		}
-		status := authops.InspectStatus(authStatusTarget(cfg, resolved), processEnvironment{})
+		status := authops.InspectStatus(authStatusTarget(cfg, environment), processEnvironment{})
 		credentials := "missing"
 		if status.CredentialSource == "os_credential_store" {
 			credentials = "stored_reference_unverified"
@@ -65,10 +66,12 @@ func (r sessionOverviewReader) ReadOverview(ctx context.Context) (sessionovervie
 				credentials = "configured"
 			}
 		}
-		environment.Alias = name
-		mutations, err := siteMutationSetting(cfg, environment)
+		mutations, err := indexedMutationSetting(index, environment)
 		if err != nil {
 			return state, err
+		}
+		if name == state.ReadEnvironment {
+			state.Mutations = mutations
 		}
 		state.Environments = append(state.Environments, sessionoverview.Environment{Mutations: mutations, Name: name, Site: environment.SiteContentURL, ServerURL: environment.URL, CredentialSource: status.CredentialSource, Credentials: credentials, DefaultWorkspace: environment.DefaultWorkspace})
 	}

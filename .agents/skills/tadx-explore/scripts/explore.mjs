@@ -188,7 +188,7 @@ export function createLauncher(root, { now = () => Date.now(), revision = null }
       const temporary = `${relative}.${randomUUID()}.tmp`;
       fs.writeFileSync(safe(temporary), body, { flag: 'wx', mode: 0o600 });
       try { safe(relative); fs.renameSync(safe(temporary), target); }
-      finally { if (fs.existsSync(safe(temporary))) fs.unlinkSync(safe(temporary)); }
+      catch (error) { fs.unlinkSync(safe(temporary)); throw error; }
     }
   }
 
@@ -281,7 +281,45 @@ export function createLauncher(root, { now = () => Date.now(), revision = null }
     return settings({ ...defaults, ...saved, ...Object.fromEntries(Object.entries(options).filter(([key]) => key in defaults)) });
   }
 
-  function summarize(selectedId) {
+  // Preserve only summaries we are about to replace. The last rename commits the handoff.
+  function publish(files) {
+    const [lastFile, lastBody] = files.pop();
+    const backups = [];
+    try {
+      for (const [file, body] of files) {
+        const target = safe(file);
+        const previous = fs.lstatSync(target, { throwIfNoEntry: false });
+        const backup = previous && `${file}.${randomUUID()}.bak`;
+        if (previous) {
+          requireThat(previous.isFile(), 'Expected a regular summary file.');
+          fs.copyFileSync(target, safe(backup), fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+        }
+        const entry = { file, backup, replaced: false };
+        backups.push(entry);
+        write(file, body);
+        entry.replaced = true;
+      }
+      write(lastFile, lastBody);
+    } catch (error) {
+      const failures = [];
+      for (const { file, backup, replaced } of backups) {
+        try {
+          if (replaced && backup) fs.renameSync(safe(backup), safe(file));
+          else if (replaced) fs.unlinkSync(safe(file));
+          else if (backup) fs.unlinkSync(safe(backup));
+        } catch (failure) { failures.push(failure); }
+      }
+      if (failures.length) throw new AggregateError([error, ...failures], 'Summary rollback failed.');
+      throw error;
+    }
+    for (const { backup } of backups) {
+      if (!backup) continue;
+      try { fs.unlinkSync(safe(backup)); }
+      catch { process.emitWarning('Could not remove a previous exploration summary backup.'); }
+    }
+  }
+
+  function summarize(selectedId, advancingRun) {
     let ids;
     if (selectedId) ids = [selectedId];
     else {
@@ -291,7 +329,7 @@ export function createLauncher(root, { now = () => Date.now(), revision = null }
     const summary = { schema_version: 1, accounting: 'Worker self-reported calls and coverage; not telemetry or exhaustive testing.', runs: [], findings: [] };
     const grouped = new Map();
     for (const id of ids) {
-      const run = loadRun(id);
+      const run = advancingRun ?? loadRun(id);
       const entry = { run_id: id, scope: run.scope, status: run.status === 'stopped' ? 'stopped' : 'pending', stop_reason: run.stop_reason, counts: counts(run), passes: [] };
       for (let number = 1; number <= run.active_pass; number++) {
         const passId = String(number).padStart(2, '0');
@@ -335,8 +373,9 @@ export function createLauncher(root, { now = () => Date.now(), revision = null }
     }
     // Check both targets before replacing either summary.
     safe(summaryPaths.summary_json); safe(summaryPaths.summary_md);
-    write(summaryPaths.summary_json, summary);
-    write(summaryPaths.summary_md, `${lines.join('\n')}\n`);
+    const files = [[summaryPaths.summary_json, summary], [summaryPaths.summary_md, `${lines.join('\n')}\n`]];
+    if (advancingRun) files.push([`${base}/manifest.json`, advancingRun]);
+    publish(files);
     return { status: 'summarized', counts: { runs: summary.runs.length, findings: summary.findings.length }, paths: summaryPaths };
   }
 
@@ -385,13 +424,19 @@ export function createLauncher(root, { now = () => Date.now(), revision = null }
     else if (run.no_new_passes >= run.settings.stop_after_no_new_passes) reason = 'no_new_findings';
     if (reason) {
       run.status = 'stopped'; run.stop_reason = reason;
-    } else {
-      run.active_pass++;
-      makePass(run, { coverage: report.coverage.map(({ action, variations, outcome }) => ({ action, variations, outcome })), findings: report.findings.map(({ kind, title }) => ({ kind, title })) });
+    } else run.active_pass++;
+    const result = brief(run, !reason);
+    const passDirectory = path.posix.dirname(result.paths.pass_manifest);
+    // Claim a new directory exclusively so failure cleanup cannot remove an existing pass.
+    if (result.spawn) fs.mkdirSync(safe(passDirectory));
+    try {
+      if (result.spawn) makePass(run, { coverage: report.coverage.map(({ action, variations, outcome }) => ({ action, variations, outcome })), findings: report.findings.map(({ kind, title }) => ({ kind, title })) });
+      summarize(run.run_id, run);
+    } catch (error) {
+      if (result.spawn) fs.rmSync(safe(passDirectory), { recursive: true, force: true });
+      throw error;
     }
-    write(locations.run_manifest, run);
-    summarize(run.run_id);
-    return brief(run, !reason);
+    return result;
   };
 }
 

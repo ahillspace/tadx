@@ -25,7 +25,10 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, input
 	if err := updateValidate(input); err != nil {
 		return UpdateOutput{}, err
 	}
-	target, err := resolver.ResolveWorkbook(ctx, input.Selector)
+	if input.OwnerLUID != nil {
+		input.OwnerLUID = new(strings.TrimSpace(*input.OwnerLUID))
+	}
+	target, err := resolver.ResolveWorkbook(beginProjectResolution(ctx, resolver), input.Selector)
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("workbook.update.resolve", input, "", "Workbook resolution failed.", "Review the exact workbook selector, then retry.", err)
 	}
@@ -39,7 +42,7 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, input
 	}
 	out.Plan.Mode = "execute"
 	out.Help = nil
-	current, err := resolver.ResolveWorkbook(ctx, identity.Selector{LUID: identity.LUID(target.LUID)})
+	current, err := resolver.ResolveWorkbook(beginProjectResolution(ctx, resolver), identity.Selector{LUID: identity.LUID(target.LUID)})
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("workbook.update.resolve", input, target.LUID, "Workbook revalidation failed.", "Review a new preview before updating.", err)
 	}
@@ -56,6 +59,16 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, input
 		return out, nil
 	}
 	result, err := updater.UpdateWorkbook(ctx, request)
+	// The client verifies fields sent in the write. Check explicit values omitted as unchanged.
+	if err == nil && ((request.Name == nil && input.Name != nil && result.WorkbookName != *input.Name) ||
+		(request.OwnerLUID == nil && input.OwnerLUID != nil && result.OwnerLUID != *input.OwnerLUID) ||
+		(request.Description == nil && input.Description != nil && (result.Description == nil || *result.Description != *input.Description))) {
+		result.Status = "unknown"
+		err = errors.New("workbook update response did not confirm all requested values")
+	}
+	if request.Description == nil {
+		result.Description, result.EvidenceSource = nil, ""
+	}
 	if result != (UpdateResult{}) {
 		out.Result = &result
 	}

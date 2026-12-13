@@ -90,21 +90,26 @@ func newFlowInspect(deps Dependencies) *cobra.Command {
 
 func newFlowPull(deps Dependencies) *cobra.Command {
 	var input flowops.PullInput
-	var ids []string
-	var name, projectPath string
-	command := &cobra.Command{Use: "pull", Short: "Pull unchanged native flow artifacts in parallel.", Annotations: map[string]string{"tadx.capability": "flow.pull"}, Args: batchPullArgs("flow.pull", &ids, &name, &projectPath, input.SetSelector), RunE: func(command *cobra.Command, _ []string) error {
-		return runContentSelection(command.Context(), "flow.pull", ids, deps.Renderer, func(ctx context.Context, id string) (flowops.PullOutput, error) {
-			item := input
-			if id != "" {
-				item.SetSelector(id, "", "")
-			}
-			return deps.FlowPuller.PullFlow(ctx, item)
-		})
-	}}
+	var selection pullSelection
+	command := &cobra.Command{Use: "pull", Short: "Pull unchanged native flow artifacts in parallel.", Annotations: map[string]string{"tadx.capability": "flow.pull"}, Args: func(command *cobra.Command, args []string) error {
+		return selection.bind(command, args, deps.BatchTargets, "flow", input.Environment, input.Workspace)
+	},
+		RunE: func(command *cobra.Command, _ []string) error {
+			return runContentSelection(command.Context(), "flow.pull", selection.ids, deps.Renderer, func(ctx context.Context, id string) (flowops.PullOutput, error) {
+				prepared := selection.prepared[id]
+				if prepared.err != nil {
+					return flowops.PullOutput{}, prepared.err
+				}
+				item := input
+				item.ExpectedWorkspaceID, item.ExpectedWorkspaceRoot = prepared.target.WorkspaceID, prepared.target.WorkspaceRoot
+				item.SetSelector(id, selection.name, selection.projectPath)
+				return deps.FlowPuller.PullFlow(ctx, item)
+			})
+		}}
 	command.Flags().StringVar(&input.Environment, "environment", "", "exact environment alias; defaults to the configured read environment")
-	command.Flags().StringArrayVar(&ids, "id", nil, "authoritative flow LUID; repeat for up to 100 items, processed in parallel")
-	command.Flags().StringVar(&name, "name", "", "exact flow name")
-	command.Flags().StringVar(&projectPath, "project", "", "exact slash-delimited project path")
+	command.Flags().StringArrayVar(&selection.ids, "id", nil, "authoritative flow LUID; repeat for up to 100 items, processed in parallel")
+	command.Flags().StringVar(&selection.name, "name", "", "exact flow name")
+	command.Flags().StringVar(&selection.projectPath, "project", "", "exact slash-delimited project path")
 	command.Flags().StringVar(&input.Workspace, "workspace", "", "logical workspace name; uses deterministic defaults when omitted")
 	command.Flags().BoolVar(&input.Overwrite, "overwrite", false, "replace a dirty local flow artifact")
 	command.Flags().BoolVar(&input.Preview, "preview", false, "resolve acquisition scope and local conflicts without writing artifacts")
@@ -115,7 +120,7 @@ func newFlowPull(deps Dependencies) *cobra.Command {
 
 func newFlowPublish(deps Dependencies) *cobra.Command {
 	var input flowops.PublishInput
-	var prepared map[string]flowops.PublishInput
+	var prepared map[string]flowops.PublishOutput
 	var artifacts []string
 	var projectLUID, projectPath string
 	var preview bool
@@ -129,13 +134,10 @@ func newFlowPublish(deps Dependencies) *cobra.Command {
 			return clierr.Usage("flow.publish", err)
 		}
 		input.ArtifactPath = artifacts[0]
-		if input.Environment != "" && (projectLUID == "") == (projectPath == "") {
-			return clierr.Usage("flow.publish", errors.New("an explicit --environment requires exactly one of --project-id or --project"))
-		}
-		if input.Environment == "" && projectLUID != "" && projectPath != "" {
-			return clierr.Usage("flow.publish", errors.New("use at most one of --project-id or --project"))
-		}
 		input.SetProjectSelector(projectLUID, projectPath)
+		if err := flowops.ValidatePublishInput(input); err != nil {
+			return err
+		}
 		prepared, err = prepareFlowPublications(command, deps, input, artifacts)
 		return err
 	}, RunE: func(command *cobra.Command, _ []string) error {
@@ -144,7 +146,11 @@ func newFlowPublish(deps Dependencies) *cobra.Command {
 			item := input
 			item.ArtifactPath = artifact
 			if prepared != nil {
-				item = prepared[artifact]
+				out := prepared[artifact]
+				if preview {
+					return out, nil
+				}
+				item = out.Plan.PrepareInput(item)
 			}
 			return deps.FlowPublisher.PublishFlow(ctx, item, preview)
 		})
@@ -180,6 +186,11 @@ func newFlowMove(deps Dependencies) *cobra.Command {
 			return clierr.Usage("flow.move", errors.New("use exactly one of --destination-project-id or --destination-project"))
 		}
 		input.SetProjectSelector(projectLUID, projectPath)
+		if batchinput.Active(command.Context()) {
+			if err := flowops.ValidateMoveInput(input); err != nil {
+				return err
+			}
+		}
 		return batchinput.Resource(command.Context(), deps.BatchTargets, input.Environment, "flow", &input.FlowSelector)
 	}, RunE: func(command *cobra.Command, _ []string) error {
 		result, err := deps.FlowMover.MoveFlow(command.Context(), input, preview)

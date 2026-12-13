@@ -18,3 +18,15 @@ func TestRequestedLimitUsesBoundedProviderPages(t *testing.T) {
 		t.Fatal("invalid limit read provider")
 	}
 }
+
+func TestLargeCacheWindowReadsOnceAndChecksIdentities(t *testing.T) {
+	reader := &allInventoryReader{total: 12000}
+	out, err := runGroupList(t.Context(), reader, ListInput{Cache: true, Limit: 10000})
+	if err != nil || reader.calls != 1 || len(out.Groups) != 10000 || out.Page.NextCursor != "" || !out.Page.MoreAvailable {
+		t.Fatalf("page=%+v calls=%d err=%v", out.Page, reader.calls, err)
+	}
+	reader = &allInventoryReader{total: 101, duplicate: true}
+	if _, err := runGroupList(t.Context(), reader, ListInput{Cache: true, Limit: 101}); err == nil {
+		t.Fatal("duplicate cached identities accepted")
+	}
+}

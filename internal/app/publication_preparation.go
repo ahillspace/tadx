@@ -3,14 +3,17 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
+	"github.com/ahillspace/tadx/internal/artifact"
 	"github.com/ahillspace/tadx/internal/config"
 	"github.com/ahillspace/tadx/internal/contentbatch"
 	"github.com/ahillspace/tadx/internal/errs"
@@ -33,9 +36,74 @@ type publicationTargetScope struct {
 
 type publicationScopesKey struct{}
 type publicationScopes struct {
-	mu       sync.Mutex
-	expected []publicationTargetScope
-	observed []publicationTargetScope
+	mu             sync.Mutex
+	expected       []publicationTargetScope
+	observed       []publicationTargetScope
+	sources        []publicationSource
+	pullWorkspaces [][2]string
+}
+
+// Batch preparation reads sources in selection order. Dispatch can
+// run in parallel, so match each fresh read by its original selector.
+type publicationSource struct {
+	Workspace, Kind, Path, LUID, Server, Site, Fingerprint string
+	selector                                               artifact.Selector
+}
+
+func managedPublicationSource(workspace string, selector artifact.Selector, item artifact.Item) publicationSource {
+	return publicationSource{Workspace: workspace, Kind: item.Kind, Path: item.Path, LUID: item.LUID, Server: item.ServerOrigin, Site: item.SiteLUID, selector: selector}
+}
+
+func (source publicationSource) check(ctx context.Context, luid, fingerprint string) error {
+	scopes, ok := ctx.Value(publicationScopesKey{}).(*publicationScopes)
+	if !ok {
+		return nil
+	}
+	preparing := batchinput.Active(ctx)
+	scopes.mu.Lock()
+	defer scopes.mu.Unlock()
+	if !preparing && len(scopes.sources) == 0 {
+		return nil
+	}
+	if source.LUID != luid {
+		return errors.New("managed publication source changed after selection")
+	}
+	source.Fingerprint = fingerprint
+	if preparing {
+		for _, previous := range scopes.sources {
+			if previous.Workspace == source.Workspace && previous.selector == source.selector && previous != source {
+				return errors.New("publication source changed during batch preparation")
+			}
+		}
+		scopes.sources = append(scopes.sources, source)
+		return nil
+	}
+	if !slices.Contains(scopes.sources, source) {
+		return errors.New("publication source changed after batch preparation")
+	}
+	return nil
+}
+
+// Only the digest crosses the private worker command line, regardless of
+// batch size. No source metadata or local paths are added to operation records.
+func workerPreparationDigest(ctx context.Context) string {
+	scopes, ok := ctx.Value(publicationScopesKey{}).(*publicationScopes)
+	if !ok {
+		return ""
+	}
+	scopes.mu.Lock()
+	defer scopes.mu.Unlock()
+	if len(scopes.sources) == 0 && len(scopes.pullWorkspaces) == 0 {
+		return ""
+	}
+	hash := sha256.New()
+	for _, source := range scopes.sources {
+		fmt.Fprintf(hash, "%q", []string{source.Workspace, source.Kind, source.Path, source.LUID, source.Server, source.Site, source.Fingerprint})
+	}
+	for _, workspace := range scopes.pullWorkspaces {
+		fmt.Fprintf(hash, "%q", workspace)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 func ensurePublicationScopes(ctx context.Context) context.Context {

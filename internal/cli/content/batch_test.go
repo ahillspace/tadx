@@ -203,6 +203,9 @@ func TestContentSelectionPreservesSingleOutputAndSuccessfulBatch(t *testing.T) {
 						args = append(args, "--artifact", "artifacts/"+parts[0]+"/"+selector)
 					}
 				}
+				if operation == "flow.publish" {
+					args = append(args, "--project", "Ops")
+				}
 				if operation == "datasource.publish" {
 					args = append(args, "--create", "--project-id", "project-1")
 				}
@@ -239,6 +242,9 @@ func TestSinglePublishFailurePreservesErrorAndKeepsRedirectedStderrSilent(t *tes
 			var stderr bytes.Buffer
 			command.SetErr(&stderr)
 			args := []string{"--artifact", "artifacts/" + kind + "/Finance--identity"}
+			if kind == "flow" {
+				args = append(args, "--project", "Ops")
+			}
 			if kind == "datasource" {
 				args = append(args, "--create", "--project-id", "project-1")
 			}
@@ -321,10 +327,12 @@ func TestContentBatchRejectsDuplicateAndInvalidSelectorsBeforeAnyAction(t *testi
 			args []string
 		}{
 			{"pull", []string{"--id", "same", "--id", "same"}},
+			{"pull", []string{"--id", "first", "--name", "Name"}},
+			{"pull", []string{"--id", "first", "--project", "Ops"}},
 			{"pull", []string{"--id", "first", "--id", ""}},
 			{"pull", []string{"--id", "first", "--id", "second", "--name", "Name"}},
-			{"publish", []string{"--artifact", "artifacts/" + kind + "/valid", "--artifact", "../invalid", "--overwrite"}},
-			{"publish", []string{"--artifact", "artifacts/" + kind + "/first", "--artifact", "artifacts/" + kind + "/second", "--name", "Shared", "--overwrite"}},
+			{"publish", []string{"--artifact", "artifacts/" + kind + "/valid", "--artifact", "../invalid", "--overwrite", "--project-id", "project-1"}},
+			{"publish", []string{"--artifact", "artifacts/" + kind + "/first", "--artifact", "artifacts/" + kind + "/second", "--name", "Shared", "--overwrite", "--project-id", "project-1"}},
 		} {
 			b := &batchCalls{}
 			cmd := batchCommand(kind, tc.verb, b, &batchRenderer{})
@@ -335,6 +343,17 @@ func TestContentBatchRejectsDuplicateAndInvalidSelectorsBeforeAnyAction(t *testi
 			if len(b.selectors) != 0 {
 				t.Errorf("actions ran before validation: %v", b.selectors)
 			}
+		}
+	}
+}
+
+func TestFlowPublishRequiresProjectBeforeDispatch(t *testing.T) {
+	for _, flags := range [][]string{nil, {"--preview"}, {"--project", " "}, {"--project-id", " "}, {"--project-id", "project-1", "--project", "Ops"}} {
+		calls := &batchCalls{}
+		command := batchCommand("flow", "publish", calls, &batchRenderer{})
+		command.SetArgs(append([]string{"--file", "Daily.tfl"}, flags...))
+		if err := command.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "project") || len(calls.previews) != 0 {
+			t.Errorf("flags=%v calls=%v error=%v", flags, calls.previews, err)
 		}
 	}
 }

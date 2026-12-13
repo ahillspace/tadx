@@ -37,10 +37,17 @@ func (in *UpdateInput) PinTarget(plan *UpdatePlan) error {
 		if plan.Before.LUID == "" {
 			return updateUsage("label preview omitted the existing attachment ID")
 		}
-		in.ID = plan.Before.LUID
+		// Keep target/value selection intact. Only an explicit ID permits a rename.
 		in.Expected.AttachmentID = plan.Before.LUID
 	}
 	return nil
+}
+
+func (in UpdateInput) requestedAttachmentID() string {
+	if in.Expected != nil {
+		return in.Expected.AttachmentID
+	}
+	return in.ID
 }
 
 type UpdateReader interface {
@@ -189,7 +196,7 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 		saved, err = writer.UpdateLabel(ctx, before.LUID, out.Plan.Desired)
 	}
 	if err != nil {
-		out.Result = &UpdateResult{Status: "unknown"}
+		out.Result = &UpdateResult{}
 		if saved.LUID != "" {
 			saved.Type = value.CanonicalContentType(saved.Type)
 			out.Result.Item = &saved
@@ -200,12 +207,17 @@ func Update(ctx context.Context, reader UpdateReader, writer UpdateWriter, in Up
 			out.Result.Completed = []string{"label_write"}
 			return out, updateFailure(in, "verification", errs.OutcomeConfirmed, err)
 		}
-		return out, updateFailure(in, "submission", errs.OutcomeUnknown, err)
+		failure := errs.MutationFailure(*updateFailure(in, "submission", "", err), "")
+		if failure.Outcome == errs.OutcomeNotApplied {
+			failure.CorrectiveAction = "Review the Tableau rejection and correct its cause before updating the label."
+		}
+		out.Result.Status = string(failure.Outcome)
+		return out, failure
 	}
 	saved.Type = value.CanonicalContentType(saved.Type)
 	out.Result = &UpdateResult{Status: "verification_pending", Item: &saved, Completed: []string{"label_write"}}
 	if saved.LUID == "" || saved.TargetLUID != out.Plan.Target.LUID || saved.Type != out.Plan.Target.Type || (before != nil && saved.LUID != before.LUID) || !updateMatches(saved, out.Plan.Desired) {
-		return out, updateFailure(in, "verification", errs.OutcomeConfirmed, fmt.Errorf("write response mismatch: requested attachment=%q type=%q target=%q value=%q, returned attachment=%q type=%q target=%q value=%q", in.ID, out.Plan.Target.Type, out.Plan.Target.LUID, out.Plan.Desired.Value, saved.LUID, saved.Type, saved.TargetLUID, saved.Value))
+		return out, updateFailure(in, "verification", errs.OutcomeConfirmed, fmt.Errorf("write response mismatch: requested attachment=%q type=%q target=%q value=%q, returned attachment=%q type=%q target=%q value=%q", in.requestedAttachmentID(), out.Plan.Target.Type, out.Plan.Target.LUID, out.Plan.Desired.Value, saved.LUID, saved.Type, saved.TargetLUID, saved.Value))
 	}
 	verified, err := reader.GetLabel(ctx, saved.LUID)
 	if err != nil {
@@ -266,13 +278,10 @@ func sameUpdateBaseline(a, b *value.ContentLabel) bool {
 func updateUsage(s string) error {
 	return &errs.Error{ID: "content.label.update.usage", Kind: errs.KindUsage, Operation: "content.label.update", Summary: s, Retryable: errs.Bool(false), CorrectiveAction: "Choose the exact label or asset, then preview explicit changes."}
 }
-func updateFailure(in UpdateInput, step string, outcome errs.Outcome, cause error) error {
+func updateFailure(in UpdateInput, step string, outcome errs.Outcome, cause error) *errs.Error {
 	phase := errs.PhaseValidation
-	if outcome == errs.OutcomeUnknown {
-		phase = errs.PhaseSubmission
-	}
 	if step == "verification" {
 		phase = errs.PhaseVerification
 	}
-	return &errs.Error{ID: "content.label.update." + step, Kind: errs.KindOperation, Operation: "content.label.update", Environment: in.Environment, Site: in.Site, Resource: in.ID, Summary: "Label update failed.", Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact attachment before retrying; preserve any acknowledged write.", Phase: phase, Outcome: outcome, TableauRequestID: errs.TableauRequestID(cause)}
+	return &errs.Error{ID: "content.label.update." + step, Kind: errs.KindOperation, Operation: "content.label.update", Environment: in.Environment, Site: in.Site, Resource: in.requestedAttachmentID(), Summary: "Label update failed.", Cause: cause, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact attachment before retrying; preserve any acknowledged write.", Phase: phase, Outcome: outcome, TableauRequestID: errs.TableauRequestID(cause)}
 }

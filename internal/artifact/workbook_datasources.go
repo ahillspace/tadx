@@ -108,7 +108,7 @@ func RewriteWorkbookDatasources(ctx context.Context, request WorkbookDatasourceR
 	if err != nil || !info.Mode().IsRegular() || info.Size() != request.Size {
 		return RewrittenWorkbook{}, errors.New("workbook file changed after it was validated")
 	}
-	fingerprint, err := fingerprintReader(ctx, io.NewSectionReader(file, 0, info.Size()))
+	fingerprint, err := fingerprintReader(ctx, io.NewSectionReader(file, 0, info.Size()), nil)
 	if err != nil {
 		return RewrittenWorkbook{}, fmt.Errorf("fingerprint workbook file: %w", err)
 	}
@@ -339,8 +339,8 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 	decoder := xml.NewDecoder(recorder)
 	var (
 		stack       []string
+		rootSeen    bool
 		datasources []WorkbookDatasource
-		consumed    int64
 		live        bool
 		liveDepth   int
 		caption     string
@@ -377,6 +377,7 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 				return nil, err
 			}
 		}
+		start := decoder.InputOffset()
 		token, err := decoder.Token()
 		if err == io.EOF {
 			break
@@ -387,17 +388,21 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 			}
 			return nil, errors.New("workbook definition contains invalid XML")
 		}
-		end := decoder.InputOffset()
-		raw := recorder.take(end - consumed)
-		consumed = end
+		raw := recorder.take(decoder.InputOffset() - start)
 		part := segment{raw: raw}
 		switch token := token.(type) {
 		case xml.StartElement:
 			name := token.Name.Local
-			if len(stack) == 0 && name != "workbook" {
-				return nil, errors.New("workbook definition requires a workbook root")
-			}
 			depth := len(stack)
+			if depth == 0 {
+				if name != "workbook" {
+					return nil, errors.New("workbook definition requires a workbook root")
+				}
+				if rootSeen {
+					return nil, errors.New("workbook definition requires one complete workbook root")
+				}
+				rootSeen = true
+			}
 			stack = append(stack, name)
 			if !live && name == "datasource" && depth == 2 && stack[1] == "datasources" {
 				live, liveDepth, caption, decided, destination = true, depth, attributeValue(token.Attr, "caption"), false, ""
@@ -456,6 +461,15 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 			}
 			stack = stack[:len(stack)-1]
 		case xml.CharData:
+			// encoding/xml reports a leading UTF-8 BOM as text. Only a literal
+			// prefix is a BOM, and the upload copy must retain its original bytes.
+			const bom = "\ufeff"
+			if start == 0 && bytes.HasPrefix(raw, []byte(bom)) {
+				token = bytes.TrimPrefix(token, []byte(bom))
+			}
+			if len(stack) == 0 && len(bytes.TrimSpace(token)) != 0 {
+				return nil, errors.New("workbook definition contains text outside its root")
+			}
 			if live && cacheDepth != 0 && bytes.HasPrefix(raw, []byte("<![CDATA[")) {
 				part.kind = segmentCache
 			}
@@ -464,7 +478,7 @@ func walkWorkbookDefinition(ctx context.Context, source io.Reader, output io.Wri
 			return nil, err
 		}
 	}
-	if len(stack) != 0 || consumed == 0 {
+	if len(stack) != 0 || !rootSeen {
 		return nil, errors.New("workbook definition requires one complete workbook root")
 	}
 	if output != nil {

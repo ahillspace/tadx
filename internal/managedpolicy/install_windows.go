@@ -3,7 +3,6 @@ package managedpolicy
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -22,7 +21,7 @@ func Install(ctx context.Context, options InstallOptions, definitions []capabili
 }
 
 func runWindowsInstall(ctx context.Context, options InstallOptions, definitions []capability.Definition, elevated bool, elevate func(context.Context, InstallResult) (InstallResult, error)) (InstallResult, error) {
-	out, data, err := prepareInstall(options, definitions)
+	out, err := prepareInstall(options)
 	if err != nil {
 		return out, err
 	}
@@ -32,35 +31,30 @@ func runWindowsInstall(ctx context.Context, options InstallOptions, definitions 
 	if !elevated {
 		return elevate(ctx, out)
 	}
-	return installWith(ctx, out, data, &windowsInstaller{root: registry.LOCAL_MACHINE, key: locatorKey, definitions: definitions})
+	return installWith(ctx, out, definitions, &windowsInstaller{root: registry.LOCAL_MACHINE, key: locatorKey, definitions: definitions})
 }
 
-func prepareInstall(options InstallOptions, definitions []capability.Definition) (InstallResult, []byte, error) {
-	out := InstallResult{Template: options.Template, Phase: "validation"}
-	if out.Template == "" || out.Template == "admin" {
-		out.Template = "superuser"
-	}
-	doc, err := Template(out.Template, definitions)
+func prepareInstall(options InstallOptions) (InstallResult, error) {
+	out, err := installRequest(options.Template)
 	if err != nil {
-		return out, nil, err
+		return out, err
 	}
 	dir := options.Directory
 	if dir == "" {
 		path, err := defaultSystemPath()
 		if err != nil {
-			return out, nil, err
+			return out, err
 		}
 		dir = filepath.Dir(path)
 	}
 	if err := validateLocalDirectory(dir); err != nil {
-		return out, nil, err
+		return out, err
 	}
 	if err := dedicatedDirectory(dir); err != nil {
-		return out, nil, err
+		return out, err
 	}
 	out.Path = filepath.Join(dir, "managed-policy.json")
-	data, err := json.MarshalIndent(doc, "", "  ")
-	return out, append(data, '\n'), err
+	return out, nil
 }
 
 func dedicatedDirectory(dir string) error {

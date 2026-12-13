@@ -216,7 +216,7 @@ func TestDefinitionSearchPreservesLegacyCachedTermCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, searchErr := searchaction.Execute(t.Context(), cacheGlobalSearchSource{reader: reader}, searchaction.Input{Terms: "test", Type: "definition", Environment: "fixture", Site: "fixture-site", SiteResolved: true, Cache: true, Limit: 20}, []string{"definition"})
+	legacy, searchErr := searchaction.Execute(t.Context(), &cacheGlobalSearchSource{reader: reader}, searchaction.Input{Terms: "test", Type: "definition", Environment: "fixture", Site: "fixture-site", SiteResolved: true, Cache: true, Limit: 20}, []string{"definition"})
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,10 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, in Up
 	if err := updateValidate(in); err != nil {
 		return UpdateOutput{}, err
 	}
-	target, err := resolver.ResolveDatasource(ctx, in.Selector)
+	if in.OwnerLUID != nil {
+		in.OwnerLUID = new(strings.TrimSpace(*in.OwnerLUID))
+	}
+	target, err := resolver.ResolveDatasource(beginProjectResolution(ctx, resolver), in.Selector)
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("datasource.update.resolve", in, "", "Datasource resolution failed.", "Review the exact datasource selector, then retry.", err)
 	}
@@ -38,7 +41,7 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, in Up
 	}
 	out.Plan.Mode = "execute"
 	out.Help = nil
-	current, err := resolver.ResolveDatasource(ctx, identity.Selector{LUID: identity.LUID(target.LUID)})
+	current, err := resolver.ResolveDatasource(beginProjectResolution(ctx, resolver), identity.Selector{LUID: identity.LUID(target.LUID)})
 	if err != nil {
 		return UpdateOutput{}, updateOperationError("datasource.update.resolve", in, target.LUID, "Datasource revalidation failed.", "Review a new preview before updating.", err)
 	}
@@ -55,6 +58,12 @@ func Update(ctx context.Context, resolver UpdateResolver, updater Updater, in Up
 		return out, nil
 	}
 	result, err := updater.UpdateDatasource(ctx, request)
+	// The client verifies fields sent in the write. Check explicit values omitted as unchanged.
+	if err == nil && ((request.Name == nil && in.Name != nil && result.DatasourceName != *in.Name) ||
+		(request.OwnerLUID == nil && in.OwnerLUID != nil && result.OwnerLUID != *in.OwnerLUID)) {
+		result.Status = "unknown"
+		err = errors.New("datasource update response did not confirm all requested values")
+	}
 	if result != (UpdateResult{}) {
 		out.Result = &result
 	}
@@ -121,8 +130,14 @@ func ValidateUpdateInput(in UpdateInput) error {
 	if in.Name == nil && in.OwnerLUID == nil {
 		return updateUsage("changes", "datasource update requires a name or owner LUID")
 	}
-	if in.Name != nil && strings.TrimSpace(*in.Name) == "" {
-		return updateUsage("name", "datasource update name cannot be empty")
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" {
+			return updateUsage("name", "datasource update name cannot be empty")
+		}
+		if name != *in.Name {
+			return updateUsage("name", "datasource update name cannot contain surrounding whitespace")
+		}
 	}
 	if in.OwnerLUID != nil {
 		if err := identity.ValidateLUIDShape("owner", *in.OwnerLUID); err != nil {

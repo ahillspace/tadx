@@ -76,16 +76,16 @@ func (c *Client) List(ctx context.Context, input ListRequest) (Page, error) {
 		return Page{}, tableau.NewProtocolError(listOperation, response, err, true)
 	}
 	items := make([]Project, len(itemsXML))
-	seen := make(map[string]Project, len(itemsXML))
+	seen := make(map[string]int, len(itemsXML))
 	for index, item := range itemsXML {
 		project := normalizeProject(item)
-		if strings.TrimSpace(project.LUID) == "" || strings.TrimSpace(project.Name) == "" {
+		if project.LUID == "" || strings.TrimSpace(project.Name) == "" {
 			return Page{}, tableau.NewProtocolError(listOperation, response, fmt.Errorf("project list response returned an incomplete authoritative identity at item %d", index), true)
 		}
-		if previous, exists := seen[project.LUID]; exists && !reflect.DeepEqual(previous, project) {
+		if previous, exists := seen[project.LUID]; exists && !reflect.DeepEqual(items[previous], project) {
 			return Page{}, tableau.NewProtocolError(listOperation, response, fmt.Errorf("project list response returned conflicting records for LUID %q", project.LUID), true)
 		}
-		seen[project.LUID] = project
+		seen[project.LUID] = index
 		items[index] = project
 	}
 	return Page{Number: page.Number, Size: page.Size, Total: page.Total, Items: items, TableauRequestID: response.TableauRequestID}, nil
@@ -130,7 +130,7 @@ func (c *Client) Create(ctx context.Context, input CreateRequest) (MutationResul
 		return result, err
 	}
 	result.Status, result.Project = "partial", project
-	if project.Name != input.Name || project.ParentLUID != input.ParentLUID {
+	if project.Name != input.Name || project.ParentLUID != input.ParentLUID || project.MissingParent() {
 		return result, tableau.NewProtocolError(createOperation, response, errors.New("project create response changed the requested name or parent identity"), false)
 	}
 	if input.Description != "" && project.Description != input.Description {
@@ -192,6 +192,9 @@ func (c *Client) Update(ctx context.Context, input UpdateRequest) (MutationResul
 		return result, tableau.NewProtocolError(updateOperation, response, fmt.Errorf("project update response returned LUID %q, expected %q", project.LUID, input.LUID), false)
 	}
 	result.Status, result.Project = "partial", project
+	if project.Name == "" {
+		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response omitted the project name"), false)
+	}
 	if input.Name != nil && project.Name != *input.Name {
 		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested name"), false)
 	}
@@ -201,7 +204,7 @@ func (c *Client) Update(ctx context.Context, input UpdateRequest) (MutationResul
 	if input.ContentPermissions != nil && project.ContentPermissions != *input.ContentPermissions {
 		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested content permissions"), false)
 	}
-	if input.ParentLUID != nil && project.ParentLUID != *input.ParentLUID {
+	if input.ParentLUID != nil && (project.ParentLUID != *input.ParentLUID || project.MissingParent()) {
 		return result, tableau.NewProtocolError(updateOperation, response, errors.New("project update response changed the requested parent identity"), false)
 	}
 	result.Status = "succeeded"
@@ -262,8 +265,11 @@ func decodeMutationProject(response tableau.Response, operation string) (Project
 		return Project{}, tableau.NewProtocolError(operation, response, fmt.Errorf("project mutation response contained %d project elements; expected 1", len(envelope.Projects)), false)
 	}
 	project := normalizeProject(envelope.Projects[0])
-	if project.LUID == "" || project.Name == "" {
+	if project.LUID == "" {
 		return Project{}, tableau.NewProtocolError(operation, response, errors.New("project mutation response omitted authoritative identity"), false)
+	}
+	if strings.TrimSpace(project.Name) == "" {
+		project.Name = ""
 	}
 	return project, nil
 }
@@ -392,7 +398,7 @@ type projectXML struct {
 
 func normalizeProject(item projectXML) Project {
 	project := Project{
-		LUID: strings.TrimSpace(item.ID), Name: strings.TrimSpace(item.Name), Description: item.Description, ParentLUID: strings.TrimSpace(item.ParentProjectID),
+		LUID: strings.TrimSpace(item.ID), Name: item.Name, Description: item.Description, ParentLUID: strings.TrimSpace(item.ParentProjectID),
 		TopLevel: item.TopLevel, ContentPermissions: item.ContentPermissions,
 		ControllingPermissionsProjectID: item.ControllingPermissionsProjectID,
 		CreatedAt:                       item.CreatedAt, UpdatedAt: item.UpdatedAt,

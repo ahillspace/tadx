@@ -158,6 +158,9 @@ func List(ctx context.Context, reader Reader, input Input) (Output, error) {
 	output := Output{Status: "listed", Environment: input.Environment, Site: input.Site, UserLUID: input.UserLUID, Subscriptions: []Item{}, Coverage: Coverage{Scope: "authenticated_user_filter", GroupDerived: "unverified"}}
 	seenIDs := map[string]bool{}
 	seenTokens := map[string]bool{}
+	if token != "" {
+		seenTokens[token] = true
+	}
 	for page := 0; page < 100 && len(output.Subscriptions) < limit; page++ {
 		pageSize := min(100, limit-len(output.Subscriptions))
 		result, err := reader.ListUserSubscriptions(ctx, input.UserLUID, PageRequest{PageSize: pageSize, PageToken: token})
@@ -273,11 +276,13 @@ func List(ctx context.Context, reader Reader, input Input) (Output, error) {
 		item.DefinitionLUID = metric.DefinitionLUID
 		item.DefinitionName = definitions[metric.DefinitionLUID].Name
 		item.Specification = metric.Specification
-		if metric.Specification != nil {
-			item.Filters = metric.Specification["filters"]
-			item.Period = metric.Specification["measurement_period"]
-		}
+		item.Filters = metric.Specification["filters"]
+		item.Period = metric.Specification["measurement_period"]
 		item.Enrichment = "complete"
+		if metric.Specification == nil {
+			item.Enrichment = "partial"
+			output.Warnings = append(output.Warnings, fmt.Sprintf("Metric %s has no available saved specification.", item.MetricLUID))
+		}
 		if metric.DefinitionLUID == "" || item.DefinitionName == "" {
 			item.Enrichment = "partial"
 			output.Warnings = append(output.Warnings, fmt.Sprintf("Metric %s has no available definition name.", item.MetricLUID))

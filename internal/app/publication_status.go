@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,9 +38,21 @@ func (r *runtimeDependencies) inspectPublicationOperation(ctx context.Context, i
 	if !nativeLongOperation(record.Operation) {
 		return jobactions.InspectResult{}, fmt.Errorf("operation %q is not a supported native publish or download operation", record.ID)
 	}
+	return r.inspectPublicationRecord(ctx, input, store, record)
+}
+
+func (r *runtimeDependencies) inspectPublicationRecord(ctx context.Context, input jobactions.InspectInput, store operationrun.Store, record operationrun.Record) (jobactions.InspectResult, error) {
 	alive, err := store.Alive(record.ID)
 	if err != nil {
 		return jobactions.InspectResult{}, err
+	}
+	// The worker may have saved its final result and released the lease
+	// since the first read. Confirm interruption before checking receipts.
+	if !alive && record.Phase == operationrun.PhaseRunning {
+		record, err = store.ReadContext(ctx, record.ID)
+		if err != nil {
+			return jobactions.InspectResult{}, err
+		}
 	}
 	view := operationView(record, alive)
 	if view.Environment == "" || view.Site == "" {
@@ -58,22 +71,9 @@ func (r *runtimeDependencies) inspectPublicationOperation(ctx context.Context, i
 		return jobactions.InspectResult{}, fmt.Errorf("operation %q belongs to site %q, not %q", record.ID, view.Site, input.Site)
 	}
 	result := jobactions.InspectResult{Environment: view.Environment, Site: view.Site, Operation: view}
-	if record.Phase == operationrun.PhaseCompleted || record.Phase == operationrun.PhaseFailed {
-		warnings, items := r.readSavedPublicationReceipts(ctx, record)
-		if updated, updateWarnings := r.reconcilePublicationReceipts(ctx, record, items); updated != nil {
-			record = *updated
-			view = operationView(record, alive)
-			view.Environment, view.Site = result.Environment, result.Site
-			result.Operation = view
-			warnings = append(warnings, updateWarnings...)
-		} else {
-			warnings = append(warnings, updateWarnings...)
-		}
-		view.Items = items
-		result.Warnings = append(result.Warnings, warnings...)
-	}
-	if (record.Phase == operationrun.PhaseRemotePending || record.Phase == operationrun.PhaseRunning) && !alive {
-		warnings, items, environment, site := r.inspectPublicationReceipts(ctx, record)
+	finished := record.Phase == operationrun.PhaseCompleted || record.Phase == operationrun.PhaseFailed
+	if finished || ((record.Phase == operationrun.PhaseRemotePending || record.Phase == operationrun.PhaseRunning) && !alive) {
+		warnings, items, environment, site := r.inspectPublicationReceipts(ctx, record, finished)
 		if view.Environment == "" {
 			view.Environment = environment
 			result.Environment = environment
@@ -88,18 +88,36 @@ func (r *runtimeDependencies) inspectPublicationOperation(ctx context.Context, i
 		if input.Site != "" && site != "" && input.Site != site {
 			return jobactions.InspectResult{}, fmt.Errorf("operation %q belongs to site %q, not %q", record.ID, site, input.Site)
 		}
-		if record.Phase == operationrun.PhaseRemotePending {
-			if updated, updateWarnings := r.reconcilePublicationReceipts(ctx, record, items); updated != nil {
+		if finished || record.Phase == operationrun.PhaseRemotePending {
+			updated, updateWarnings := r.reconcilePublicationReceipts(ctx, record, items)
+			warnings = append(warnings, updateWarnings...)
+			if updated != nil {
 				record = *updated
 				view = operationView(record, alive)
 				view.Environment, view.Site = result.Environment, result.Site
 				result.Operation = view
-				warnings = append(warnings, updateWarnings...)
-			} else {
-				warnings = append(warnings, updateWarnings...)
 			}
 		}
 		view.Items = items
+		if record.Phase == operationrun.PhaseRemotePending && len(record.FullResult) == 0 && len(items) > 0 {
+			// Compact rendering strips receipt paths. Match against the retained
+			// progress before that step, never by parallel completion order.
+			snapshot, _ := view.FullSnapshot.(map[string]any)
+			if rows, ok := snapshot["items"].([]any); ok {
+				matched := make(map[string]bool)
+				publicationValueContains(rows, func(object map[string]any) bool {
+					if item, ok := matchingPublicationItem(object, items); ok {
+						matched[item.ReceiptPath] = true
+					}
+					return len(matched) == len(items)
+				})
+				for _, item := range items {
+					if !matched[item.ReceiptPath] {
+						view.Unmatched = append(view.Unmatched, item)
+					}
+				}
+			}
+		}
 		result.Warnings = append(result.Warnings, warnings...)
 	}
 	control, controlErr := store.ReadCancel(record.ID)
@@ -115,45 +133,6 @@ func (r *runtimeDependencies) inspectPublicationOperation(ctx context.Context, i
 		result.Warnings = append(result.Warnings, record.Activity)
 	}
 	return result, nil
-}
-
-func (r *runtimeDependencies) readSavedPublicationReceipts(ctx context.Context, record operationrun.Record) ([]string, []jobactions.OperationItem) {
-	receiptStore, err := r.publicationReceiptStore()
-	if err != nil {
-		return []string{err.Error()}, nil
-	}
-	warnings := make([]string, 0)
-	items := make([]jobactions.OperationItem, 0, min(len(record.ReceiptPaths), maxOperationReceiptChecks))
-	connections := make(map[string]authenticatedTableau)
-	for index, rawPath := range record.ReceiptPaths {
-		if index >= maxOperationReceiptChecks {
-			warnings = append(warnings, fmt.Sprintf("receipt display limited to %d of %d saved paths", maxOperationReceiptChecks, len(record.ReceiptPaths)))
-			break
-		}
-		path := rawPath
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(receiptStore.Directory, path)
-		}
-		item := jobactions.OperationItem{Key: receiptKey(index, path), ReceiptPath: filepath.ToSlash(path)}
-		receipt, readErr := receiptStore.ReadPath(path)
-		if readErr != nil {
-			item.Status, item.Error = "unknown", readErr.Error()
-			warnings = append(warnings, fmt.Sprintf("receipt %q could not be read: %v", filepath.ToSlash(path), readErr))
-		} else {
-			item.Name, item.Project = receipt.Name, receipt.ProjectID
-			item.Status, item.ResourceID = receipt.Observation.Status, receipt.Observation.ResourceID
-			item.JobID = receipt.Observation.ID
-			item.Verification = receipt.Verification
-			if item.Status == "succeeded" && receipt.Verification != "confirmed" {
-				item, receipt, warnings = r.resolveReceiptItem(ctx, item, receipt, connections, warnings)
-				if _, saveErr := receiptStore.Save(ctx, receipt); saveErr != nil {
-					warnings = append(warnings, fmt.Sprintf("receipt %q was checked but its destination state could not be saved: %v", filepath.ToSlash(path), saveErr))
-				}
-			}
-		}
-		items = append(items, item)
-	}
-	return warnings, items
 }
 
 func (r *runtimeDependencies) savedPublicationTarget(record operationrun.Record) (string, string) {
@@ -198,7 +177,7 @@ func operationView(record operationrun.Record, alive bool) *jobactions.Operation
 		FullSnapshot: publicationSnapshot(record, true, stopped),
 	}
 	view.Environment, view.Site = publicationTarget(record)
-	if record.Phase != operationrun.PhaseCompleted || publicationNeedsDestination(record.FullResult) {
+	if record.Phase != operationrun.PhaseCompleted || publicationDestinationUnresolved(record) {
 		view.CheckStatus = publicationCheckCommand(record)
 	}
 	return view
@@ -224,7 +203,7 @@ func operationStatus(phase operationrun.Phase, alive bool) string {
 	}
 }
 
-func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, record operationrun.Record) ([]string, []jobactions.OperationItem, string, string) {
+func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, record operationrun.Record, finished bool) ([]string, []jobactions.OperationItem, string, string) {
 	receiptStore, err := r.publicationReceiptStore()
 	if err != nil {
 		return []string{err.Error()}, nil, "", ""
@@ -236,6 +215,13 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		warnings = append(warnings, fmt.Sprintf("receipt checks limited to %d of %d saved paths", maxOperationReceiptChecks, len(record.ReceiptPaths)))
 	}
 	connections := make(map[string]authenticatedTableau)
+	var retained map[string]map[string]any
+	savedResult := func(path string) map[string]any {
+		if retained == nil {
+			retained = savedPublicationResults(record)
+		}
+		return retained[path]
+	}
 	for index, rawPath := range record.ReceiptPaths {
 		if index >= maxOperationReceiptChecks {
 			break
@@ -248,49 +234,160 @@ func (r *runtimeDependencies) inspectPublicationReceipts(ctx context.Context, re
 		item := jobactions.OperationItem{Key: receiptKey(index, path), ReceiptPath: filepath.ToSlash(path)}
 		if readErr != nil {
 			item.Status = "unknown"
+			if saved := savedResult(item.ReceiptPath); saved != nil {
+				item.Status = saved["status"].(string)
+			}
 			item.Error = readErr.Error()
 			warnings = append(warnings, fmt.Sprintf("receipt %q could not be read: %v", filepath.ToSlash(path), readErr))
 			items = append(items, item)
 			continue
 		}
-		item.Name, item.Project = receipt.Name, receipt.ProjectID
+		fromOperation := false
+		if receipt.Observation.ID != "" && receipt.Verification != "confirmed" {
+			fromOperation = restorePublicationJob(&receipt, savedResult(item.ReceiptPath))
+		}
+		// An unknown synchronous response may have returned a different
+		// destination or none at all. Preserve the result's own evidence.
+		if receipt.Observation.ID != "" || receipt.Observation.Status != "unknown" {
+			item.Name, item.Project = receipt.Name, receipt.ProjectID
+		}
 		item.JobID = receipt.Observation.ID
-		if environment == "" {
+		if !finished && environment == "" {
 			environment, site = receipt.Environment, receipt.Site
 		}
 		item.Status, item.ResourceID = receipt.Observation.Status, receipt.Observation.ResourceID
-		if receipt.Observation.Terminal() {
-			item, receipt, warnings = r.resolveReceiptItem(ctx, item, receipt, connections, warnings)
-			if _, saveErr := receiptStore.Save(ctx, receipt); saveErr != nil {
-				warnings = append(warnings, fmt.Sprintf("confirmed destination could not be saved: %v", saveErr))
+		item.Verification = receipt.Verification
+		workbook := receipt.Operation == "workbook.publish" && (item.Verification == "destination_mismatch" || item.Verification == "destination_unavailable")
+		datasource := receipt.Operation == "datasource.publish" && item.Verification == "destination_mismatch"
+		synchronous := item.JobID == "" && item.Status == "succeeded" && item.ResourceID != ""
+		if (workbook || datasource) && synchronous {
+			var saved map[string]any
+			if receipt.Returned == nil {
+				saved = savedResult(item.ReceiptPath)
 			}
+			actual, settled := synchronousDestination(receipt, saved)
+			// Leave omitted fields empty until an exact lookup confirms them.
+			item.Name, item.Project = actual.Name, actual.ProjectID
+			if settled {
+				items = append(items, item)
+				continue
+			}
+		}
+		if (finished || fromOperation) && (item.Status != "succeeded" || item.Verification == "confirmed") {
 			items = append(items, item)
 			continue
 		}
-		latest, checkErr := r.inspectReceiptOnce(ctx, receipt, connections)
-		if checkErr != nil {
-			item.Status = "unknown"
-			item.Error = checkErr.Error()
-			warnings = append(warnings, fmt.Sprintf("receipt %q was not rechecked: %v", filepath.ToSlash(path), checkErr))
-			items = append(items, item)
-			continue
+		if !receipt.Observation.Terminal() {
+			latest, checkErr := r.inspectReceiptOnce(ctx, receipt, connections)
+			if checkErr != nil {
+				item.Status = "unknown"
+				item.Error = checkErr.Error()
+				warnings = append(warnings, fmt.Sprintf("receipt %q was not rechecked: %v", filepath.ToSlash(path), checkErr))
+				items = append(items, item)
+				continue
+			}
+			receipt = latest
+			item.Status, item.ResourceID = receipt.Observation.Status, receipt.Observation.ResourceID
 		}
-		item.Status, item.ResourceID = latest.Observation.Status, latest.Observation.ResourceID
-		item, latest, warnings = r.resolveReceiptItem(ctx, item, latest, connections, warnings)
-		if _, saveErr := receiptStore.Save(ctx, latest); saveErr != nil {
-			warnings = append(warnings, fmt.Sprintf("receipt %q was checked but its state could not be saved: %v", filepath.ToSlash(path), saveErr))
+		recheckMismatch := item.JobID != "" && item.ResourceID != "" && item.Verification == "destination_mismatch"
+		item, receipt, warnings = r.resolveReceiptItem(ctx, item, receipt, connections, warnings)
+		// A synchronous receipt has no job ID. An unavailable lookup cannot
+		// disprove an earlier confirmation of this exact workbook and target.
+		if workbook && synchronous && item.Verification == "destination_unavailable" {
+			saved := savedResult(item.ReceiptPath)
+			if saved["status"] == "succeeded" && saved["verification"] == "confirmed" && saved["tableau_job_id"] == nil &&
+				saved["workbook_luid"] == item.ResourceID && saved["workbook_name"] == receipt.Name && saved["project_luid"] == receipt.ProjectID {
+				fromOperation = true
+				item.Verification, item.Name, item.Project = "confirmed", receipt.Name, receipt.ProjectID
+			}
+		}
+		// A failed recheck cannot settle conflicting evidence. Keep the operation's
+		// confirmation and leave the mismatch on disk for the next inspection.
+		if recheckMismatch && item.Verification == "destination_unavailable" && restorePublicationJob(&receipt, savedResult(item.ReceiptPath)) {
+			fromOperation = true
+			item.Verification = receipt.Verification
+			warnings = append(warnings, fmt.Sprintf("destination mismatch for receipt %q could not be rechecked. Keeping the earlier operation confirmation.", item.ReceiptPath))
+		}
+		// A saved result can support destination checks, but cannot rebuild
+		// the job's complete observation for the separate receipt store.
+		if !fromOperation {
+			if _, saveErr := receiptStore.Save(ctx, receipt); saveErr != nil {
+				warnings = append(warnings, fmt.Sprintf("receipt %q was checked but its state could not be saved: %v", filepath.ToSlash(path), saveErr))
+			}
 		}
 		items = append(items, item)
 	}
 	return warnings, items, environment, site
 }
 
+// The operation update can succeed even when writing the receipt fails.
+// Recover only stronger evidence for the same receipt path and job.
+func restorePublicationJob(receipt *jobmonitor.Receipt, saved map[string]any) bool {
+	if saved["tableau_job_id"] != receipt.Observation.ID {
+		return false
+	}
+	status := saved["status"].(string)
+	verification, _ := saved["verification"].(string)
+	if receipt.Observation.Terminal() {
+		if receipt.Observation.Status != "succeeded" || status != "succeeded" || verification != "confirmed" || receipt.Verification == "destination_mismatch" {
+			return false
+		}
+	}
+	kind := strings.TrimSuffix(receipt.Operation, ".publish")
+	id, _ := saved[kind+"_luid"].(string)
+	if receipt.Observation.ResourceID != "" && receipt.Observation.ResourceID != id {
+		return false
+	}
+	receipt.Observation.Status, receipt.Observation.ResourceID = status, id
+	receipt.Verification = verification
+	return true
+}
+
+// A later read cannot verify the original synchronous response. In particular,
+// looking up its returned LUID cannot prove it matched the planned replacement.
+func synchronousDestination(receipt jobmonitor.Receipt, saved map[string]any) (jobmonitor.ReturnedDestination, bool) {
+	var actual jobmonitor.ReturnedDestination
+	if receipt.Returned != nil {
+		actual = *receipt.Returned
+	} else {
+		// Older receipts only stored the requested name and project. Only use
+		// the retained result for this exact receipt and resource.
+		kind := strings.TrimSuffix(receipt.Operation, ".publish")
+		if saved[kind+"_luid"] == receipt.Observation.ResourceID && saved["verification"] == receipt.Verification {
+			actual.Name, _ = saved[kind+"_name"].(string)
+			actual.ProjectID, _ = saved["project_luid"].(string)
+		}
+	}
+	if receipt.Verification != "destination_mismatch" {
+		return actual, false
+	}
+	// A workbook response may omit either field. A supplied conflict settles
+	// verification, but matching fields may just reflect an earlier inspection.
+	if receipt.Operation == "workbook.publish" {
+		return actual, workbookDestinationConflicts(receipt, actual.Name, actual.ProjectID)
+	}
+	// Datasource mismatches can also reflect the planned append or replace LUID.
+	return actual, receipt.Operation == "datasource.publish"
+}
+
+func workbookDestinationConflicts(receipt jobmonitor.Receipt, name, project string) bool {
+	return (name != "" && name != receipt.Name) || (project != "" && project != receipt.ProjectID)
+}
+
 func (r *runtimeDependencies) resolveReceiptItem(ctx context.Context, item jobactions.OperationItem, receipt jobmonitor.Receipt, connections map[string]authenticatedTableau, warnings []string) (jobactions.OperationItem, jobmonitor.Receipt, []string) {
 	if receipt.Observation.Status != "succeeded" {
 		return item, receipt, warnings
 	}
+	confirmSynchronousFlow(&receipt)
 	item.Verification = receipt.Verification
 	if receipt.Verification == "confirmed" || (item.ResourceID != "" && (receipt.Name == "" || receipt.ProjectID == "")) {
+		return item, receipt, warnings
+	}
+	if receipt.Operation == "flow.publish" {
+		if receipt.Verification == "" {
+			item.Verification, receipt.Verification = "destination_unavailable", "destination_unavailable"
+		}
+		warnings = append(warnings, fmt.Sprintf("destination for receipt %q could not be confirmed from the saved flow publication", item.ReceiptPath))
 		return item, receipt, warnings
 	}
 	connection, err := r.receiptConnection(ctx, receipt, connections)
@@ -332,11 +429,18 @@ func (r *runtimeDependencies) resolveReceiptItem(ctx context.Context, item jobac
 
 func (r *runtimeDependencies) resolveReceiptDestination(ctx context.Context, receipt jobmonitor.Receipt, connection authenticatedTableau) (string, string, string, error) {
 	clients := r.clients(connection)
-	paths := r.discoveryPaths(connection)
+	paths := clients.projectDiscovery
 	switch receipt.Operation {
 	case "workbook.publish":
 		adapter := resourceworkbook.NewAdapterWithProjectResolver(clients.workbooks, paths)
 		if receipt.Observation.ResourceID != "" {
+			if receipt.Observation.ID == "" {
+				item, err := adapter.ReadWorkbookDestination(ctx, receipt.Observation.ResourceID)
+				if err == nil && (item.Name == "" || item.ProjectLUID == "") && !workbookDestinationConflicts(receipt, item.Name, item.ProjectLUID) {
+					err = errors.New("workbook response omitted the exact name or project")
+				}
+				return item.LUID, item.Name, item.ProjectLUID, err
+			}
 			item, err := adapter.ResolveWorkbook(ctx, identity.Selector{LUID: identity.LUID(receipt.Observation.ResourceID)})
 			if err != nil {
 				return receipt.Observation.ResourceID, receipt.Name, receipt.ProjectID, err
@@ -381,9 +485,6 @@ func (r *runtimeDependencies) resolveReceiptDestination(ctx context.Context, rec
 		}
 		return matches[0].LUID, matches[0].Name, matches[0].ProjectLUID, nil
 	default:
-		if receipt.Observation.ResourceID != "" {
-			return receipt.Observation.ResourceID, receipt.Name, receipt.ProjectID, nil
-		}
 		return "", receipt.Name, receipt.ProjectID, fmt.Errorf("destination resolution is unsupported for operation %q", receipt.Operation)
 	}
 }
@@ -450,60 +551,64 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 	if len(items) == 0 || len(items) != len(record.ReceiptPaths) {
 		return nil, nil
 	}
-	failed := record.Phase == operationrun.PhaseFailed || publicationHasFailure(record.FullResult) || publicationHasFailure(record.CompactResult)
-	mergedFull := mergePublicationResult(record.FullResult, items, "succeeded", record.Operation)
-	pending := publicationHasPending(mergedFull)
+	// When neither final projection fit, the last progress update is the
+	// only evidence of batch items without a receipt.
+	compactSource := record.CompactResult
+	if len(compactSource) == 0 && len(record.FullResult) == 0 {
+		compactSource = record.LiveResults
+	}
+	failed := record.Phase == operationrun.PhaseFailed || publicationHasFailure(record.FullResult) || publicationHasFailure(compactSource)
+	pending := false
 	for _, item := range items {
 		switch item.Status {
 		case "failed", "cancelled":
 			failed = true
 		case "succeeded":
-		case "destination_pending", "pending", "running", "unknown", "":
-			pending = true
 		default:
 			pending = true
 		}
 	}
+	phase, status := operationrun.PhaseCompleted, "succeeded"
+	if failed {
+		phase, status = operationrun.PhaseFailed, "failed"
+	}
+	var full, compact []byte
+	if !pending {
+		full = mergePublicationResult(record.FullResult, items, status, record.Operation)
+		compact = mergePublicationResult(compactSource, items, status, record.Operation)
+		pending = publicationHasPending(full) || publicationHasPending(compact)
+	}
 	if pending {
-		status := "pending"
+		phase, status = record.Phase, "pending"
 		if failed {
 			status = "partial_failure"
 		}
-		updated, err := publicationOperationStore(r.operationDirectory)
-		if err != nil {
-			return nil, []string{fmt.Sprintf("operation state could not be reopened for reconciliation: %v", err)}
-		}
-		result, err := updated.Update(record.ID, func(current *operationrun.Record) error {
-			current.CompactResult = mergePublicationResult(current.CompactResult, items, status, current.Operation)
-			current.FullResult = mergePublicationResult(current.FullResult, items, status, current.Operation)
-			return nil
-		})
-		if err != nil {
-			return nil, []string{fmt.Sprintf("partial receipt states could not be saved to operation %q: %v", record.ID, err)}
-		}
-		return &result, nil
+		full = mergePublicationResult(record.FullResult, items, status, record.Operation)
+		compact = mergePublicationResult(compactSource, items, status, record.Operation)
 	}
-	nextPhase := operationrun.PhaseCompleted
-	nextStatus := "succeeded"
-	if failed {
-		nextPhase = operationrun.PhaseFailed
-		nextStatus = "failed"
+	if phase == record.Phase && (pending || (!record.FinishedAt.IsZero() && record.ExitCode != nil)) &&
+		bytes.Equal(compact, record.CompactResult) && bytes.Equal(full, record.FullResult) {
+		return nil, nil
 	}
-	updated, err := publicationOperationStore(r.operationDirectory)
+	store, err := publicationOperationStore(r.operationDirectory)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("operation state could not be reopened for reconciliation: %v", err)}
 	}
-	result, err := updated.Update(record.ID, func(current *operationrun.Record) error {
-		current.Phase = nextPhase
-		if current.FinishedAt.IsZero() {
-			finishedAt := time.Now().UTC()
-			if r.now != nil {
-				finishedAt = r.now().UTC()
-			}
-			current.FinishedAt = finishedAt
+	result, err := store.Update(record.ID, func(current *operationrun.Record) error {
+		if current.Version != record.Version {
+			return errors.New("operation changed during receipt inspection")
 		}
-		current.CompactResult = mergePublicationResult(current.CompactResult, items, nextStatus, current.Operation)
-		current.FullResult = mergePublicationResult(current.FullResult, items, nextStatus, current.Operation)
+		setPublicationResults(current, compact, full)
+		if pending {
+			return nil
+		}
+		current.Phase = phase
+		if current.FinishedAt.IsZero() {
+			current.FinishedAt = time.Now().UTC()
+			if r.now != nil {
+				current.FinishedAt = r.now().UTC()
+			}
+		}
 		if current.ExitCode == nil {
 			code := 0
 			if failed {
@@ -514,9 +619,46 @@ func (r *runtimeDependencies) reconcilePublicationReceipts(ctx context.Context, 
 		return nil
 	})
 	if err != nil {
-		return nil, []string{fmt.Sprintf("confirmed receipt states could not be saved to operation %q: %v", record.ID, err)}
+		kind := "confirmed"
+		if pending {
+			kind = "partial"
+		}
+		return nil, []string{fmt.Sprintf("%s receipt states could not be saved to operation %q: %v", kind, record.ID, err)}
 	}
 	return &result, nil
+}
+
+func savedPublicationResults(record operationrun.Record) map[string]map[string]any {
+	retained := make(map[string]map[string]any)
+	var visit func(any)
+	visit = func(value any) {
+		switch v := value.(type) {
+		case map[string]any:
+			path, _ := v["receipt_path"].(string)
+			path = filepath.ToSlash(path)
+			status, _ := v["status"].(string)
+			if path != "" && retained[path] == nil && (status == "succeeded" || status == "failed" || status == "cancelled") {
+				retained[path] = v
+			}
+			visit(v["output"])
+			visit(v["result"])
+			visit(v["items"])
+		case []any:
+			for _, child := range v {
+				visit(child)
+			}
+		}
+	}
+	for _, data := range []json.RawMessage{record.FullResult, record.CompactResult} {
+		if len(retained) == len(record.ReceiptPaths) {
+			break
+		}
+		var value any
+		if json.Unmarshal(data, &value) == nil {
+			visit(value)
+		}
+	}
+	return retained
 }
 
 func mergePublicationResult(data []byte, items []jobactions.OperationItem, status, operation string) []byte {
@@ -527,10 +669,29 @@ func mergePublicationResult(data []byte, items []jobactions.OperationItem, statu
 	if err := json.Unmarshal(data, &value); err != nil {
 		return data
 	}
-	value = mergePublicationValue(value, items, operation)
-	if object, ok := value.(map[string]any); ok {
-		object["status"] = status
-		countPublicationItems(object)
+	object, _ := value.(map[string]any)
+	_, explicit := object["status"]
+	mergePublicationValue(value, items, operation)
+	if object != nil {
+		// Failed operations can wrap the same batch projection in an error envelope.
+		batch := object
+		if output, ok := object["output"].(map[string]any); ok {
+			if _, ok := output["items"].([]any); ok {
+				batch = output
+			}
+		}
+		// A single failed submission can have an unknown outcome without
+		// a pending job. Only a batch can have mixed outcomes.
+		if _, isBatch := batch["items"].([]any); !isBatch && status == "partial_failure" {
+			status = "failed"
+		}
+		batch["status"] = status
+		countPublicationItems(batch)
+		object["status"] = batch["status"]
+		// Single full results can inherit success from the completed phase.
+		if nested, ok := object["result"].(map[string]any); ok && !explicit && status == "succeeded" && nested["status"] == "succeeded" {
+			delete(object, "status")
+		}
 	}
 	merged, err := json.Marshal(value)
 	if err != nil {
@@ -539,11 +700,11 @@ func mergePublicationResult(data []byte, items []jobactions.OperationItem, statu
 	return merged
 }
 
-func mergePublicationValue(value any, items []jobactions.OperationItem, operation string) any {
+func mergePublicationValue(value any, items []jobactions.OperationItem, operation string) {
 	switch typed := value.(type) {
 	case map[string]any:
-		for key, child := range typed {
-			typed[key] = mergePublicationValue(child, items, operation)
+		for _, child := range typed {
+			mergePublicationValue(child, items, operation)
 		}
 		if item, ok := matchingPublicationItem(typed, items); ok {
 			if item.Status != "unknown" && item.Status != "destination_pending" && item.Status != "" {
@@ -556,11 +717,10 @@ func mergePublicationValue(value any, items []jobactions.OperationItem, operatio
 		}
 		promotePublicationStatus(typed)
 	case []any:
-		for index, child := range typed {
-			typed[index] = mergePublicationValue(child, items, operation)
+		for _, child := range typed {
+			mergePublicationValue(child, items, operation)
 		}
 	}
-	return value
 }
 
 func matchingPublicationItem(object map[string]any, items []jobactions.OperationItem) (jobactions.OperationItem, bool) {
@@ -587,35 +747,28 @@ func matchingPublicationItem(object map[string]any, items []jobactions.Operation
 }
 
 func setPublicationIdentity(object map[string]any, item jobactions.OperationItem, operation string) {
+	var luidKey, nameKey string
+	switch operation {
+	case "workbook.publish":
+		luidKey, nameKey = "workbook_luid", "workbook_name"
+	case "datasource.publish":
+		luidKey, nameKey = "datasource_luid", "datasource_name"
+	case "flow.publish":
+		luidKey, nameKey = "flow_luid", "flow_name"
+	}
 	if item.ResourceID != "" {
-		switch operation {
-		case "workbook.publish":
-			object["workbook_luid"] = item.ResourceID
+		if luidKey != "" {
+			object[luidKey] = item.ResourceID
 			delete(object, "resource_id")
-		case "datasource.publish":
-			object["datasource_luid"] = item.ResourceID
-			delete(object, "resource_id")
-		case "flow.publish":
-			object["flow_luid"] = item.ResourceID
-			delete(object, "resource_id")
-		default:
-			if _, exists := object["resource_id"]; exists {
-				object["resource_id"] = item.ResourceID
-			}
+		} else if _, exists := object["resource_id"]; exists {
+			object["resource_id"] = item.ResourceID
 		}
 	}
 	if item.Name != "" {
-		switch operation {
-		case "workbook.publish":
-			object["workbook_name"] = item.Name
-		case "datasource.publish":
-			object["datasource_name"] = item.Name
-		case "flow.publish":
-			object["flow_name"] = item.Name
-		default:
-			if _, exists := object["name"]; exists {
-				object["name"] = item.Name
-			}
+		if nameKey != "" {
+			object[nameKey] = item.Name
+		} else if _, exists := object["name"]; exists {
+			object["name"] = item.Name
 		}
 	}
 	if item.Project != "" {
@@ -623,7 +776,7 @@ func setPublicationIdentity(object map[string]any, item jobactions.OperationItem
 			object["project_luid"] = item.Project
 		} else if _, exists := object["project_id"]; exists {
 			object["project_id"] = item.Project
-		} else if operation == "workbook.publish" || operation == "datasource.publish" || operation == "flow.publish" {
+		} else if luidKey != "" {
 			object["project_luid"] = item.Project
 		}
 	}
@@ -660,7 +813,7 @@ func countPublicationItems(object map[string]any) {
 		switch entry["status"] {
 		case "succeeded":
 			succeeded++
-		case "failed":
+		case "failed", "cancelled":
 			failed++
 		case "skipped":
 			skipped++
@@ -692,28 +845,29 @@ func countPublicationItems(object map[string]any) {
 	}
 }
 
-func publicationHasFailure(data []byte) bool {
-	if len(data) == 0 {
-		return false
-	}
+func publicationContains(data []byte, matches func(map[string]any) bool) bool {
 	var value any
-	if json.Unmarshal(data, &value) != nil {
+	if len(data) == 0 || json.Unmarshal(data, &value) != nil {
 		return false
 	}
+	return publicationValueContains(value, matches)
+}
+
+func publicationValueContains(value any, matches func(map[string]any) bool) bool {
 	var visit func(any) bool
 	visit = func(value any) bool {
-		switch typed := value.(type) {
+		switch v := value.(type) {
 		case map[string]any:
-			if status, _ := typed["status"].(string); status == "failed" || status == "partial_failure" || status == "skipped" {
+			if matches(v) {
 				return true
 			}
-			for _, child := range typed {
+			for _, child := range v {
 				if visit(child) {
 					return true
 				}
 			}
 		case []any:
-			for _, child := range typed {
+			for _, child := range v {
 				if visit(child) {
 					return true
 				}
@@ -724,36 +878,18 @@ func publicationHasFailure(data []byte) bool {
 	return visit(value)
 }
 
+func publicationHasFailure(data []byte) bool {
+	return publicationContains(data, func(object map[string]any) bool {
+		status, _ := object["status"].(string)
+		return status == "failed" || status == "cancelled" || status == "partial_failure" || status == "skipped"
+	})
+}
+
 func publicationHasPending(data []byte) bool {
-	if len(data) == 0 {
-		return false
-	}
-	var value any
-	if json.Unmarshal(data, &value) != nil {
-		return false
-	}
-	var visit func(any) bool
-	visit = func(value any) bool {
-		switch typed := value.(type) {
-		case map[string]any:
-			if status, _ := typed["status"].(string); status == "pending" || status == "running" || status == "queued" || status == "unknown" || status == "destination_pending" {
-				return true
-			}
-			for _, child := range typed {
-				if visit(child) {
-					return true
-				}
-			}
-		case []any:
-			for _, child := range typed {
-				if visit(child) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return visit(value)
+	return publicationContains(data, func(object map[string]any) bool {
+		status, _ := object["status"].(string)
+		return status == "pending" || status == "running" || status == "queued" || status == "unknown" || status == "destination_pending"
+	})
 }
 
 func publicationSnapshotStatus(record operationrun.Record) string {
@@ -771,76 +907,33 @@ func publicationSnapshotStatus(record operationrun.Record) string {
 	return ""
 }
 
+func publicationDestinationUnresolved(record operationrun.Record) bool {
+	data := record.FullResult
+	if len(data) == 0 {
+		data = record.CompactResult
+	}
+	return publicationNeedsDestination(data)
+}
+
 func publicationNeedsDestination(data []byte) bool {
-	var value any
-	if json.Unmarshal(data, &value) != nil {
-		return false
-	}
-	var visit func(any) bool
-	visit = func(value any) bool {
-		switch object := value.(type) {
-		case map[string]any:
-			if verification, _ := object["verification"].(string); strings.HasPrefix(verification, "destination_") {
-				return true
-			}
-			for _, child := range object {
-				if visit(child) {
-					return true
-				}
-			}
-		case []any:
-			for _, child := range object {
-				if visit(child) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return visit(value)
+	return publicationContains(data, func(object map[string]any) bool {
+		verification, _ := object["verification"].(string)
+		return strings.HasPrefix(verification, "destination_")
+	})
 }
 
 func publicationTarget(record operationrun.Record) (string, string) {
 	for _, data := range [][]byte{record.FullResult, record.CompactResult, record.LiveResults} {
-		if environment, site, ok := findPublicationTarget(data); ok {
+		var environment, site string
+		if publicationContains(data, func(object map[string]any) bool {
+			environment, _ = object["environment"].(string)
+			site, _ = object["site"].(string)
+			return environment != "" || site != ""
+		}) {
 			return environment, site
 		}
 	}
 	return "", ""
-}
-
-func findPublicationTarget(data []byte) (string, string, bool) {
-	if len(data) == 0 {
-		return "", "", false
-	}
-	var value any
-	if json.Unmarshal(data, &value) != nil {
-		return "", "", false
-	}
-	var visit func(any) (string, string, bool)
-	visit = func(value any) (string, string, bool) {
-		switch typed := value.(type) {
-		case map[string]any:
-			environment, _ := typed["environment"].(string)
-			site, _ := typed["site"].(string)
-			if environment != "" || site != "" {
-				return environment, site, true
-			}
-			for _, child := range typed {
-				if environment, site, ok := visit(child); ok {
-					return environment, site, true
-				}
-			}
-		case []any:
-			for _, child := range typed {
-				if environment, site, ok := visit(child); ok {
-					return environment, site, true
-				}
-			}
-		}
-		return "", "", false
-	}
-	return visit(value)
 }
 
 func (r *runtimeDependencies) publicationReceiptStore() (jobmonitor.Store, error) {

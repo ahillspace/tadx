@@ -242,18 +242,16 @@ func tags(n nodeXML) ([]string, bool, error) {
 	sort.Strings(out)
 	return out, true, nil
 }
-func database(n nodeXML) (value.MetadataDatabase, error) {
+func database(n nodeXML, contactID string) (value.MetadataDatabase, error) {
 	ts, seen, err := tags(n)
-	contact, _ := n.child("contact")
-	return value.MetadataDatabase{MetadataIdentity: value.MetadataIdentity{LUID: n.attr("id"), Name: n.attr("name"), Type: n.attr("type")}, Description: n.ptr("description"), ContactLUID: contact.attr("id"), ConnectionType: n.attr("connectionType"), FilePath: n.attr("filePath"), Embedded: n.attr("isEmbedded") == "true", Tags: ts, TagsObserved: seen}, err
+	return value.MetadataDatabase{MetadataIdentity: value.MetadataIdentity{LUID: n.attr("id"), Name: n.attr("name"), Type: n.attr("type")}, Description: n.ptr("description"), ContactLUID: contactID, ConnectionType: n.attr("connectionType"), FilePath: n.attr("filePath"), Embedded: n.attr("isEmbedded") == "true", Tags: ts, TagsObserved: seen}, err
 }
-func table(n nodeXML) (value.MetadataTable, error) {
+func table(n nodeXML, contactID string) (value.MetadataTable, error) {
 	ts, seen, err := tags(n)
-	contact, _ := n.child("contact")
 	db, _ := n.child("database")
-	return value.MetadataTable{MetadataIdentity: value.MetadataIdentity{LUID: n.attr("id"), Name: n.attr("name"), Type: "table"}, Description: n.ptr("description"), ContactLUID: contact.attr("id"), Database: value.MetadataIdentity{LUID: db.attr("id"), Name: db.attr("name"), Type: "database"}, FullName: n.attr("fullName"), Schema: n.attr("schema"), Tags: ts, TagsObserved: seen}, err
+	return value.MetadataTable{MetadataIdentity: value.MetadataIdentity{LUID: n.attr("id"), Name: n.attr("name"), Type: "table"}, Description: n.ptr("description"), ContactLUID: contactID, Database: value.MetadataIdentity{LUID: db.attr("id"), Name: db.attr("name"), Type: "database"}, FullName: n.attr("fullName"), Schema: n.attr("schema"), Tags: ts, TagsObserved: seen}, err
 }
-func column(n nodeXML) (value.MetadataColumn, error) {
+func column(n nodeXML, _ string) (value.MetadataColumn, error) {
 	ts, seen, err := tags(n)
 	return value.MetadataColumn{MetadataIdentity: value.MetadataIdentity{LUID: n.attr("id"), Name: n.attr("name"), Type: "column"}, Description: n.ptr("description"), Table: value.MetadataIdentity{LUID: n.attr("parentTableId"), Type: "table"}, RemoteType: n.attr("remoteType"), Tags: ts, TagsObserved: seen}, err
 }
@@ -280,14 +278,16 @@ func (c *Client) GetDatabase(ctx context.Context, id string) (value.MetadataData
 	if e != nil {
 		return value.MetadataDatabase{}, e
 	}
-	return database(n)
+	contact, _ := n.child("contact")
+	return database(n, contact.attr("id"))
 }
 func (c *Client) GetTable(ctx context.Context, id string) (value.MetadataTable, error) {
 	n, e := c.get(ctx, "table", id, []string{"tables", id})
 	if e != nil {
 		return value.MetadataTable{}, e
 	}
-	return table(n)
+	contact, _ := n.child("contact")
+	return table(n, contact.attr("id"))
 }
 func (c *Client) GetColumn(ctx context.Context, parent, id string) (value.MetadataColumn, error) {
 	if err := exact(parent); err != nil {
@@ -297,7 +297,7 @@ func (c *Client) GetColumn(ctx context.Context, parent, id string) (value.Metada
 	if e != nil {
 		return value.MetadataColumn{}, e
 	}
-	v, e := column(n)
+	v, e := column(n, "")
 	if e == nil && v.Table.LUID != parent {
 		return value.MetadataColumn{}, errors.New("column response parent identity mismatch")
 	}
@@ -342,69 +342,82 @@ func validateUpdate(u Update, kind string) error {
 	}
 	return nil
 }
-func (c *Client) update(ctx context.Context, kind, id string, parts []string, u Update) (nodeXML, error) {
+
+func receiptContact(n nodeXML, requested *string) (string, error) {
+	var id string
+	for i, contact := range n.rows("contact") {
+		next := contact.attr("id")
+		if i > 0 && next != id {
+			return "", errors.New("metadata update returned conflicting contacts")
+		}
+		id = next
+	}
+	if requested != nil && id != *requested {
+		return id, errors.New("metadata update succeeded but contact read-back differs")
+	}
+	return id, nil
+}
+
+func update[T any](ctx context.Context, c *Client, kind, id, parent string, u Update, parse func(nodeXML, string) (T, error)) (T, error) {
+	var zero T
 	if err := exact(id); err != nil {
-		return nodeXML{}, err
+		return zero, err
 	}
 	if err := validateUpdate(u, kind); err != nil {
-		return nodeXML{}, err
+		return zero, err
 	}
 	p := patchXML{XMLName: xml.Name{Local: kind}, Description: u.Description}
 	if u.ContactLUID != nil {
 		p.Contact = &contactXML{*u.ContactLUID}
 	}
+	parts := []string{kind + "s", id}
+	if kind == "column" {
+		if err := exact(parent); err != nil {
+			return zero, err
+		}
+		parts = []string{"tables", parent, "columns", id}
+	}
 	op := "catalog." + kind + ".update"
 	r, err := c.rest(ctx, http.MethodPut, parts, nil, patchEnvelope{Patch: p}, op)
 	if err != nil {
-		return nodeXML{}, err
+		return zero, err
 	}
 	n, err := one(r, op, kind)
 	if err != nil {
-		return nodeXML{Attrs: []xml.Attr{{Name: xml.Name{Local: "id"}, Value: id}}}, err
+		return zero, &propertyVerificationError{cause: err}
 	}
 	if err = c.validateNode(n, kind, id); err != nil {
-		return n, protocol(op, r, err)
+		return zero, &propertyVerificationError{cause: protocol(op, r, err)}
 	}
+	if kind == "column" && n.attr("parentTableId") != parent {
+		return zero, &propertyVerificationError{cause: protocol(op, r, errors.New("updated column parent identity mismatch"))}
+	}
+	var contactID string
+	var contactErr error
+	if kind != "column" {
+		contactID, contactErr = receiptContact(n, u.ContactLUID)
+	}
+	receipt, parseErr := parse(n, contactID)
 	if u.Description != nil && (n.ptr("description") == nil || n.attr("description") != *u.Description) {
-		return n, &propertyVerificationError{cause: protocol(op, r, errors.New("metadata update succeeded but description read-back differs"))}
+		return receipt, &propertyVerificationError{cause: protocol(op, r, errors.New("metadata update succeeded but description read-back differs"))}
 	}
-	if u.ContactLUID != nil {
-		v, ok := n.child("contact")
-		if !ok || v.attr("id") != *u.ContactLUID {
-			return n, &propertyVerificationError{cause: protocol(op, r, errors.New("metadata update succeeded but contact read-back differs"))}
-		}
+	if contactErr != nil {
+		return receipt, &propertyVerificationError{cause: protocol(op, r, contactErr)}
 	}
-	return n, nil
+	if parseErr != nil {
+		return receipt, &propertyVerificationError{cause: protocol(op, r, parseErr)}
+	}
+	return receipt, nil
 }
+
 func (c *Client) UpdateDatabase(ctx context.Context, id string, u Update) (value.MetadataDatabase, error) {
-	n, e := c.update(ctx, "database", id, []string{"databases", id}, u)
-	v, parse := database(n)
-	if e != nil {
-		return v, e
-	}
-	return v, parse
+	return update(ctx, c, "database", id, "", u, database)
 }
 func (c *Client) UpdateTable(ctx context.Context, id string, u Update) (value.MetadataTable, error) {
-	n, e := c.update(ctx, "table", id, []string{"tables", id}, u)
-	v, parse := table(n)
-	if e != nil {
-		return v, e
-	}
-	return v, parse
+	return update(ctx, c, "table", id, "", u, table)
 }
 func (c *Client) UpdateColumn(ctx context.Context, parent, id string, u Update) (value.MetadataColumn, error) {
-	if err := exact(parent); err != nil {
-		return value.MetadataColumn{}, err
-	}
-	n, e := c.update(ctx, "column", id, []string{"tables", parent, "columns", id}, u)
-	v, parse := column(n)
-	if e != nil {
-		return v, e
-	}
-	if v.Table.LUID != parent {
-		return v, errors.New("updated column parent identity mismatch")
-	}
-	return v, parse
+	return update(ctx, c, "column", id, parent, u, column)
 }
 
 func target(t LabelTarget, labels bool) error {
@@ -430,7 +443,7 @@ type tagsEnvelope struct {
 	Tags    []tagXML `xml:"tags>tag"`
 }
 
-// propertyVerificationError marks a completed property response whose read-back value is not verified.
+// propertyVerificationError marks a property response with an unverified target or value.
 // The protocol cause retains request context and conservative retry advice.
 type propertyVerificationError struct{ cause error }
 

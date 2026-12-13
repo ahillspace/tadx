@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ahillspace/tadx/actions/batchinput"
 	workspaceaction "github.com/ahillspace/tadx/actions/workspace"
@@ -27,9 +28,13 @@ func resolvePullWorkspace(ctx context.Context, runtime *runtimeDependencies, ope
 		return workspacecore.Record{}, capabilitySetupError(operation+".workspace", operation, environment, "", "Artifact workspace resolution failed.", "Select or configure an exact workspace, then retry.", err)
 	}
 	if expectedID != "" && (workspace.ID != expectedID || workspace.Root != expectedRoot) {
-		return workspacecore.Record{}, &errs.Error{ID: operation + ".workspace_changed", Kind: errs.KindOperation, Operation: operation, Environment: environment, Summary: "The artifact workspace changed after batch preparation.", Retryable: errs.Bool(false), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, CorrectiveAction: "Review a new batch plan before pulling."}
+		return workspacecore.Record{}, pullWorkspaceChanged(operation, environment)
 	}
 	return workspace, nil
+}
+
+func pullWorkspaceChanged(operation, environment string) error {
+	return &errs.Error{ID: operation + ".workspace_changed", Kind: errs.KindOperation, Operation: operation, Environment: environment, Summary: "The artifact workspace changed after batch preparation.", Retryable: errs.Bool(false), Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted, CorrectiveAction: "Review a new batch plan before pulling."}
 }
 
 func (r batchTargetResolver) AuthorizeBatchPreparation(ctx context.Context, _ string) error {
@@ -37,6 +42,24 @@ func (r batchTargetResolver) AuthorizeBatchPreparation(ctx context.Context, _ st
 		return err
 	}
 	return r.runtime.checkManagedCapability(batchinput.Operation(ctx))
+}
+
+// ResolveBatchRegistration uses the same starting registry as the action.
+// Unresolved selectors cannot mutate a workspace. Leave their errors to the
+// individual rows so independent operations can still run.
+func (r batchTargetResolver) ResolveBatchRegistration(ctx context.Context, selector string) (workspaceaction.Workspace, error) {
+	if err := batchinput.Authorize(ctx, r, ""); err != nil {
+		return workspaceaction.Workspace{}, err
+	}
+	cfg, err := r.runtime.configuration()
+	if err != nil {
+		return workspaceaction.Workspace{}, err
+	}
+	name, entry, err := cfg.ResolveWorkspace(selector)
+	if err != nil {
+		return workspaceaction.Workspace{}, nil
+	}
+	return workspaceaction.Workspace{Name: name, ID: entry.ID, Root: entry.Path}, nil
 }
 
 func (r batchTargetResolver) ResolveBatchArtifact(ctx context.Context, input workspaceaction.DeleteArtifactInput) (workspaceaction.Workspace, workspaceaction.ArtifactTarget, error) {
@@ -51,13 +74,37 @@ func (r batchTargetResolver) ResolveBatchArtifact(ctx context.Context, input wor
 	if err != nil {
 		return workspaceaction.Workspace{}, workspaceaction.ArtifactTarget{}, batchPreparationError(ctx, "", "", err)
 	}
-	item, err := artifact.Resolve(ctx, workspace.Root, artifact.Selector{Kind: input.Kind, LUID: input.LUID, Path: input.Path, ExpectedWorkspaceID: workspace.ID})
+	item, err := artifact.ResolveRemovalSource(ctx, workspace.Root, artifact.Selector{Kind: input.Kind, LUID: input.LUID, Path: input.Path, ExpectedWorkspaceID: workspace.ID})
 	if err != nil {
 		return workspaceaction.Workspace{}, workspaceaction.ArtifactTarget{}, batchPreparationError(ctx, "", "", mapArtifactResolutionError(batchinput.Operation(ctx), workspace.Name, input.LUID, err))
 	}
 	target := deleteArtifact(item)
 	target.WorkspaceID = workspace.ID
 	return workspaceIdentity(workspace), target, nil
+}
+
+// PrepareBatchPull pins the destination workspace and the exact source ID.
+// Explicit LUIDs need no remote lookup until the action reads the source.
+func (r batchTargetResolver) PrepareBatchPull(ctx context.Context, environment, workspace, luid, name, projectPath string) (batchinput.Target, error) {
+	if err := batchinput.Authorize(ctx, r, environment); err != nil {
+		return batchinput.Target{}, err
+	}
+	destination, err := resolvePullWorkspace(ctx, r.runtime, batchinput.Operation(ctx), environment, workspace, "", "")
+	// Keep a slot even for unresolved destinations so rows cannot shift at handoff.
+	if scopes, ok := ctx.Value(publicationScopesKey{}).(*publicationScopes); ok {
+		scopes.mu.Lock()
+		scopes.pullWorkspaces = append(scopes.pullWorkspaces, [2]string{destination.ID, destination.Root})
+		scopes.mu.Unlock()
+	}
+	if err != nil {
+		return batchinput.Target{}, err
+	}
+	kind := strings.TrimSuffix(batchinput.Operation(ctx), ".pull")
+	selector := identity.Selector{LUID: identity.LUID(luid), Name: name, ProjectPath: projectPath}
+	if err := batchinput.Reference(ctx, r, environment, kind, &selector); err != nil {
+		return batchinput.Target{}, err
+	}
+	return batchinput.Target{WorkspaceID: destination.ID, WorkspaceRoot: destination.Root, ResourceKind: kind, ResourceID: string(selector.LUID)}, nil
 }
 
 func (r batchTargetResolver) ResolveBatchResource(ctx context.Context, environment, kind string, selector identity.Selector) (identity.LUID, error) {
@@ -72,10 +119,13 @@ func (r batchTargetResolver) ResolveBatchResource(ctx context.Context, environme
 		user, err := connection.adapter.ResolveUser(ctx, resourceadmin.UserSelector{LUID: string(selector.LUID), Username: selector.Name})
 		return identity.LUID(user.LUID), batchPreparationError(ctx, environment, connection.environment.SiteContentURL, err)
 	}
-	connection, err := newRemoteContentCommands(r.runtime).connect(ctx, environment, true)
+	// Pulls honor the configured read environment. Mutations require an explicit alias.
+	explicit := batchinput.Operation(ctx) != kind+".pull"
+	connection, err := newRemoteContentCommands(r.runtime).connect(ctx, environment, explicit)
 	if err != nil {
 		return "", remoteSetupError(batchinput.Operation(ctx), environment, "", connection.environment, err)
 	}
+	ctx = connection.projects.BeginProjectResolution(ctx)
 	switch kind {
 	case "workbook":
 		item, err := connection.workbooks.ResolveWorkbook(ctx, selector)

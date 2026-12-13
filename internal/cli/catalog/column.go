@@ -17,7 +17,7 @@ func newColumn(d Dependencies, selected ...string) *cobra.Command {
 }
 func newColumnList(d Dependencies) *cobra.Command {
 	var in catalogread.ColumnListInput
-	c := &cobra.Command{Use: "list", Short: "List bounded upstream column identities.", Annotations: map[string]string{"tadx.capability": "catalog.column.list"}, Args: noArgs("catalog.column.list", func() error { return catalogread.ValidateColumnListInput(in) }), RunE: func(c *cobra.Command, _ []string) error {
+	c := &cobra.Command{Use: "list", Short: "List bounded upstream column identities.", Annotations: map[string]string{"tadx.capability": "catalog.column.list"}, Args: noArgs("catalog.column.list", func() error { return catalogread.ValidateColumnListInput(in) }, "name"), RunE: func(c *cobra.Command, _ []string) error {
 		if d.ColumnLister == nil {
 			return missing("catalog.column.list")
 		}
@@ -35,7 +35,7 @@ func newColumnList(d Dependencies) *cobra.Command {
 }
 func newColumnInspect(d Dependencies) *cobra.Command {
 	var in catalogread.ColumnInspectInput
-	c := &cobra.Command{Use: "inspect", Short: "Inspect one exact upstream column; --full expands fetched metadata.", Annotations: map[string]string{"tadx.capability": "catalog.column.inspect"}, Args: noArgs("catalog.column.inspect", func() error { return catalogread.ValidateColumnInspectInput(in) }), RunE: func(c *cobra.Command, _ []string) error {
+	c := &cobra.Command{Use: "inspect", Short: "Inspect one exact upstream column; --full expands fetched metadata.", Annotations: map[string]string{"tadx.capability": "catalog.column.inspect"}, Args: noArgs("catalog.column.inspect", func() error { return catalogread.ValidateColumnInspectInput(in) }, "table-id"), RunE: func(c *cobra.Command, _ []string) error {
 		if d.ColumnInspector == nil {
 			return missing("catalog.column.inspect")
 		}

@@ -21,8 +21,8 @@ type TableListReader interface {
 }
 
 func ValidateTableListInput(in TableListInput) error {
-	if identityReason(in.DatabaseID) != "" {
-		return tableListUsage("parent identity must be exact and contain no surrounding whitespace or control characters")
+	if reason := identityReason(in.Name, in.DatabaseID); reason != "" {
+		return tableListUsage(reason)
 	}
 	if reason := listLimitReason(in.Limit, in.All); reason != "" {
 		return tableListUsage(reason)
@@ -83,11 +83,6 @@ func ListTables(ctx context.Context, reader TableListReader, in TableListInput) 
 	if err := ValidateTableListInput(in); err != nil {
 		return TableListOutput{}, err
 	}
-	defer func() {
-		if err == nil && out.Page.MoreAvailable {
-			out.NextCommand = tableListNextCommand(in)
-		}
-	}()
 	out = TableListOutput{Status: "listed", Environment: in.Environment, Site: in.Site, Items: []value.MetadataTable{}}
 	if reader == nil {
 		return out, tableListUsage("catalog table reader is not configured")
@@ -96,12 +91,7 @@ func ListTables(ctx context.Context, reader TableListReader, in TableListInput) 
 	out.Page.Limit = limit
 	result, readErr := paging.CollectMetadata(ctx, limit, func(ctx context.Context, size int, cursor string) (value.MetadataPage[value.MetadataTable], error) {
 		return reader.DiscoverTables(ctx, value.MetadataQuery{Name: in.Name, Limit: size, Cursor: cursor, ParentLUID: in.DatabaseID})
-	}, func(item value.MetadataTable) string {
-		if item.MetadataID != "" {
-			return item.MetadataID
-		}
-		return item.LUID
-	})
+	}, func(item value.MetadataTable) value.MetadataIdentity { return item.MetadataIdentity })
 	out.Items = result.Items
 	out.Page.Returned = len(result.Items)
 	out.Page.Total = result.Total
@@ -111,6 +101,9 @@ func ListTables(ctx context.Context, reader TableListReader, in TableListInput) 
 	out.RequestID = result.TableauRequestID
 	if readErr != nil {
 		return out, tableListFailure(in, readErr)
+	}
+	if out.Page.MoreAvailable && limit < maxListLimit {
+		out.NextCommand = tableListNextCommand(in)
 	}
 	if !out.Complete && !out.Page.MoreAvailable {
 		out.Status = "partial"
@@ -161,17 +154,29 @@ type TableInspectOutput struct {
 	RequestID   string               `json:"tableau_request_id,omitempty"`
 }
 
-func (o TableInspectOutput) CompactOutput() any {
+func (o TableInspectOutput) CompactOutput() any { return o.projection(false) }
+func (o TableInspectOutput) FullOutput() any    { return o.projection(true) }
+
+func (o TableInspectOutput) projection(full bool) any {
+	details := ""
+	if !full {
+		if o.ObservedAt != "" || o.RequestID != "" {
+			details = "--full"
+		}
+		o.ObservedAt, o.RequestID = "", ""
+	}
 	return struct {
 		Status      string            `json:"status"`
 		Environment string            `json:"environment,omitempty"`
 		Site        string            `json:"site,omitempty"`
 		Item        *tableInspectItem `json:"item,omitempty"`
-		Details     string            `json:"details"`
-	}{o.Status, o.Environment, o.Site, compactTableInspect(o.Item), "--full"}
+		ObservedAt  string            `json:"observed_at,omitempty"`
+		RequestID   string            `json:"tableau_request_id,omitempty"`
+		Details     string            `json:"details,omitempty"`
+	}{o.Status, o.Environment, o.Site, (*tableInspectItem)(o.Item), o.ObservedAt, o.RequestID, details}
 }
-func (o TableInspectOutput) FullOutput() any { return o }
 
+// Inspection keeps an unknown description explicit in both projections.
 type tableInspectItem struct {
 	value.MetadataIdentity
 	Description  *string                `json:"description"`
@@ -183,12 +188,6 @@ type tableInspectItem struct {
 	TagsObserved bool                   `json:"tags_observed"`
 }
 
-func compactTableInspect(v *value.MetadataTable) *tableInspectItem {
-	if v == nil {
-		return nil
-	}
-	return &tableInspectItem{MetadataIdentity: v.MetadataIdentity, Description: v.Description, ContactLUID: v.ContactLUID, Database: v.Database, FullName: v.FullName, Schema: v.Schema, Tags: v.Tags, TagsObserved: v.TagsObserved}
-}
 func InspectTable(ctx context.Context, reader TableInspectReader, in TableInspectInput) (TableInspectOutput, error) {
 	if err := ValidateTableInspectInput(in); err != nil {
 		return TableInspectOutput{}, err

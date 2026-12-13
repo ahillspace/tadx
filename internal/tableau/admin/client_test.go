@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	coreauth "github.com/ahillspace/tadx/internal/auth"
 	"github.com/ahillspace/tadx/internal/tableau"
@@ -349,5 +350,55 @@ func TestClientNormalizesPermissionFacts(t *testing.T) {
 	result, err := client.GetPermissions(context.Background(), admin.PermissionRequest{ResourceKind: "workbook", ResourceLUID: "workbook-1"})
 	if err != nil || result.Source != "inherited" || len(result.Rules) != 1 || result.Rules[0].PrincipalType != "group" {
 		t.Fatalf("GetPermissions() = %#v, %v", result, err)
+	}
+}
+
+func TestGroupWritesPreserveIncompleteRejectionAsUnknown(t *testing.T) {
+	client := admin.NewClient(tableau.NewTransport(&http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 403, Header: http.Header{"X-Tableau-Request-Id": {"truncated"}}, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}, nil
+	})}, "3.29", nil), session{}, "https://tableau.example")
+	created, err := client.CreateGroup(t.Context(), admin.CreateGroupRequest{Name: "Authors"})
+	if err == nil || created.MutationStatus != "unknown" || created.RequestID != "truncated" {
+		t.Errorf("create=%+v err=%v", created, err)
+	}
+	updated, err := client.UpdateGroup(t.Context(), "g", admin.UpdateGroupRequest{Name: new("Writers")})
+	if err == nil || updated.MutationStatus != "unknown" || updated.RequestID != "truncated" || updated.LUID != "" {
+		t.Errorf("update=%+v err=%v", updated, err)
+	}
+	added, err := client.AddGroupUser(t.Context(), "g", "u")
+	if err == nil || added.Status != "unknown" || added.ResourceLUID != "u" || added.RequestID != "truncated" {
+		t.Errorf("add=%+v err=%v", added, err)
+	}
+	removed, err := client.RemoveGroupUser(t.Context(), "g", "u")
+	if err == nil || removed.Status != "unknown" || removed.ResourceLUID != "u" || removed.RequestID != "truncated" {
+		t.Errorf("remove=%+v err=%v", removed, err)
+	}
+}
+
+func TestGroupCreateSetupFailureNotSubmitted(t *testing.T) {
+	client := admin.NewClient(nil, session{}, "https://tableau.example")
+	created, err := client.CreateGroup(t.Context(), admin.CreateGroupRequest{Name: "Authors"})
+	if err == nil || created.MutationStatus != "not_attempted" || created.RequestID != "" {
+		t.Errorf("create=%+v err=%v", created, err)
+	}
+}
+
+func TestClientRejectsShortListPages(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Tableau-Request-Id", "short-page")
+		rows := `<users><user id="u1" name="Alex"/></users>`
+		if strings.HasSuffix(r.URL.Path, "/groups") {
+			rows = `<groups><group id="g1" name="Team"/></groups>`
+		}
+		_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="25" totalAvailable="2"/>`+rows+`</tsResponse>`)
+	}))
+	defer server.Close()
+	client := admin.NewClient(tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+	_, userErr := client.ListUsers(t.Context(), admin.ListUsersRequest{PageNumber: 1, PageSize: 25})
+	_, groupErr := client.ListGroups(t.Context(), admin.ListGroupsRequest{PageNumber: 1, PageSize: 25})
+	for kind, err := range map[string]error{"users": userErr, "groups": groupErr} {
+		if err == nil || tableau.RequestID(err) != "short-page" || !strings.Contains(err.Error(), "inconsistent pagination") {
+			t.Errorf("%s short page error = %v", kind, err)
+		}
 	}
 }

@@ -164,6 +164,9 @@ func TestPublicationWorkerRepeatedIDBatchPersistsMixedOutcomesUnderOneOperation(
 	if record.Phase != operationrun.PhaseFailed || record.ExitCode == nil || *record.ExitCode == 0 {
 		t.Fatalf("mixed batch record=%+v", record)
 	}
+	if len(record.LiveResults) != 0 {
+		t.Error("final batch retained superseded progress")
+	}
 	var aggregate map[string]any
 	if err := json.Unmarshal(record.FullResult, &aggregate); err != nil {
 		t.Fatalf("full result is not JSON: %v\n%s", err, record.FullResult)
@@ -298,4 +301,67 @@ func operationJSONFiles(t *testing.T, directory string) []string {
 		}
 	}
 	return files
+}
+
+func TestPublicationWorkerKeepsBatchSourceWhenFileChangesDuringPreparation(t *testing.T) {
+	dir := t.TempDir()
+	original, replacement := filepath.Join(dir, "Original.twb"), filepath.Join(dir, "Replacement.twb")
+	for path, data := range map[string]string{original: "<workbook><!--original--></workbook>", replacement: "<workbook><!--replacement--></workbook>"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "batch.json")
+	writeBatch := func(source string) error {
+		data, err := json.Marshal(map[string]any{"items": []map[string]string{{"file": source, "name": "Destination"}}})
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, data, 0600)
+	}
+	if err := writeBatch(original); err != nil {
+		t.Fatal(err)
+	}
+	var edited atomic.Bool
+	var writes atomic.Int32
+	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/auth/signin"):
+			_, _ = io.WriteString(w, `{"credentials":{"token":"session-token","site":{"id":"site-1"},"user":{"id":"user-1"}}}`)
+		case strings.HasSuffix(r.URL.Path, "/projects"):
+			if edited.CompareAndSwap(false, true) {
+				if err := writeBatch(replacement); err != nil {
+					t.Error(err)
+				}
+			}
+			_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="100" totalAvailable="1"/><projects><project id="project-1" name="Analytics" topLevelProject="true"/></projects></tsResponse>`)
+		case strings.HasSuffix(r.URL.Path, "/validateWorkbook"):
+			_, _ = io.WriteString(w, `{"errors":[],"warnings":[]}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/workbooks"):
+			_, _ = io.WriteString(w, `<tsResponse><pagination pageNumber="1" pageSize="100" totalAvailable="0"/><workbooks/></tsResponse>`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/workbooks"):
+			writes.Add(1)
+			body, err := io.ReadAll(r.Body)
+			if err != nil || !strings.Contains(string(body), "<!--original-->") || !strings.Contains(string(body), `name="Destination"`) {
+				t.Errorf("expected original workbook at prepared destination, got %s (error %v)", body, err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `<tsResponse><workbook id="created" name="Destination"><project id="project-1" name="Finance"/></workbook></tsResponse>`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	runtime, _ := datasourceLifecycleRuntime(t, server)
+	options := publicationWorkerTestOptions(runtime.configPath, server, t)
+	done := make(chan int, 1)
+	options.WorkerLauncher = func(ctx context.Context, directory, id string) error {
+		return launchInProcessPublicationWorkerTest(ctx, directory, id, options, done)
+	}
+	var output strings.Builder
+	args := []string{"content", "workbook", "publish", "--environment", "production", "--project-id", "project-1", "--batch-file", path, "--json"}
+	if exit := Run(t.Context(), args, &output, options); exit != 0 || !edited.Load() || writes.Load() != 1 {
+		t.Fatalf("exit=%d edited=%v writes=%d output=%s", exit, edited.Load(), writes.Load(), output.String())
+	}
 }

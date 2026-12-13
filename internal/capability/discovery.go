@@ -108,7 +108,7 @@ func FromDefinition(definition Definition) Discovery {
 
 // AllDiscoveries returns the canonical registry in stable ID order.
 func AllDiscoveries() []Discovery {
-	definitions := All()
+	definitions := canonicalRegistry()
 	result := make([]Discovery, len(definitions))
 	for index, definition := range definitions {
 		result[index] = FromDefinition(definition)
@@ -127,7 +127,7 @@ func LookupDiscovery(id string) (Discovery, bool) {
 }
 
 func classify(definition Definition) (string, string) {
-	if len(definition.CommandPath) >= 3 && (definition.CommandPath[0] == "catalog" || definition.CommandPath[0] == "admin") {
+	if len(definition.CommandPath) >= 3 {
 		return definition.CommandPath[0], definition.CommandPath[1]
 	}
 	parts := strings.Split(definition.ID, ".")

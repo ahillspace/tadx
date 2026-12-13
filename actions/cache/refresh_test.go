@@ -55,12 +55,20 @@ func completeResult() cacheops.RefreshHydrationResult {
 	}
 }
 
-func TestActionDefaultsToFullHydration(t *testing.T) {
+func TestActionDefaultsToInventoryWithoutPermissions(t *testing.T) {
 	hydrator := &recordingHydrator{result: completeResult()}
-	if _, err := cacheops.Refresh(t.Context(), hydrator, cacheops.RefreshInput{Environment: "production", Site: "marketing"}); err != nil {
+	result, err := cacheops.Refresh(t.Context(), hydrator, cacheops.RefreshInput{Environment: "production", Site: "marketing"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"users", "groups", "projects", "workbooks", "datasources", "flows", "views", "permissions"}
+	want := []string{"users", "groups", "projects", "workbooks", "datasources", "flows", "views"}
+	preview, err := cacheops.Refresh(t.Context(), nil, cacheops.RefreshInput{Environment: "production", Site: "marketing", Preview: true})
+	if err != nil || preview.Plan == nil || !reflect.DeepEqual(preview.Plan.RequestedScopes, want) || len(preview.Plan.ImplicitScopes) != 0 {
+		t.Fatalf("preview plan = %#v, err = %v", preview.Plan, err)
+	}
+	if !reflect.DeepEqual(result.Generation.Scopes, want) || len(result.Generation.ImplicitScopes) != 0 {
+		t.Fatalf("generation = %#v", result.Generation)
+	}
 	if len(hydrator.requests) != 1 || !reflect.DeepEqual(hydrator.requests[0].RequestedScopes, want) || len(hydrator.requests[0].ImplicitScopes) != 0 {
 		t.Fatalf("hydration requests = %#v", hydrator.requests)
 	}

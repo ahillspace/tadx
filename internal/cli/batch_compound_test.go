@@ -33,11 +33,13 @@ func (w *batchAdminWriter) AddAdminGroupMember(context.Context, groupmember.Inpu
 	return groupmember.Output{}, nil
 }
 
-func (w *batchAdminWriter) CreateAdminPermission(context.Context, permission.Input, bool) (permission.Output, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.writes++
-	return permission.Output{}, nil
+func (w *batchAdminWriter) PrepareAdminPermissionCreate(context.Context, permission.Input, bool) (admincli.RunPermissionCapability, error) {
+	return func(context.Context, string) (permission.Output, error) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.writes++
+		return permission.Output{}, nil
+	}, nil
 }
 
 func TestBatchCompoundMutationIdentities(t *testing.T) {

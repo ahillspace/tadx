@@ -328,6 +328,7 @@ func applyHelpRequirements(command *cobra.Command, path string) {
 		required("type", "target-id")
 	case "catalog label inspect", "catalog label delete":
 		required("id")
+		group("together", "type", "target-id")
 	case "catalog label update":
 		note("Select --id, or both --type and --target-id with --value. Supply at least one of --value, --message, --active, or --elevated.")
 	case "pulse definition create":

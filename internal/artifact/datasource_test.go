@@ -177,6 +177,7 @@ func TestDatasourceManagerProtectsDirtyRefreshUnlessOverwrite(t *testing.T) {
 		t.Fatalf("dirty payload changed to %q", unchanged)
 	}
 	input.Overwrite = true
+	input.PayloadPath = PayloadFile(t, []byte("remote-v2"))
 	updated, err := manager.Pull(context.Background(), input)
 	if err != nil {
 		t.Fatal(err)
@@ -191,31 +192,26 @@ func TestDatasourceManagerProtectsDirtyRefreshUnlessOverwrite(t *testing.T) {
 }
 
 func TestDatasourceManagerRestoresPreviousArtifactWhenReplacementInstallFails(t *testing.T) {
-	workspace := createDatasourceWorkspace(t)
-	manager := NewDatasourceManager(time.Now)
-	input := DatasourcePull{Workspace: workspace, Filename: "Finance.tds", PayloadPath: PayloadFile(t, []byte("v1")), Metadata: validDatasourceMetadata("Finance", "ds-1")}
-	first, err := manager.Pull(context.Background(), input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	realRename := os.Rename
-	renames := 0
-	manager.operations.rename = func(oldPath, newPath string) error {
-		renames++
-		if renames == 2 {
-			return errors.New("injected install failure")
+	manager, input, first := datasourceRefresh(t)
+	rename := manager.operations.rename
+	manager.operations.rename = func(from, to string) error {
+		if to == first.ArtifactPath && strings.HasPrefix(filepath.Base(from), datasourceStagePrefix) {
+			return errors.New("install denied")
 		}
-		return realRename(oldPath, newPath)
+		return rename(from, to)
 	}
-	input.PayloadPath = PayloadFile(t, []byte("v2"))
-	_, err = manager.Pull(context.Background(), input)
-	if err == nil || !strings.Contains(err.Error(), "injected install failure") {
-		t.Fatalf("replacement error = %v", err)
+	syncDir := manager.operations.syncDir
+	var synced bool
+	manager.operations.syncDir = func(path string) error {
+		if path == filepath.Dir(first.ArtifactPath) {
+			synced = true
+		}
+		return syncDir(path)
 	}
-	content, readErr := os.ReadFile(first.CanonicalPath)
-	if readErr != nil || string(content) != "v1" {
-		t.Fatalf("restored payload = %q, error = %v", content, readErr)
+	if _, err := manager.Pull(t.Context(), input); err == nil || !strings.Contains(err.Error(), "install denied") || !synced {
+		t.Fatalf("install failure = %v, synced = %t", err, synced)
 	}
+	assertFileContent(t, first.CanonicalPath, "original")
 }
 
 func TestDatasourceManagerHonorsWorkspaceLock(t *testing.T) {
@@ -398,5 +394,38 @@ func TestDatasourceManagerLeavesNoStagingWhenThePayloadCannotBeRead(t *testing.T
 	}
 	for _, entry := range entries {
 		t.Fatalf("unexpected entry %q after a failed pull", entry.Name())
+	}
+}
+
+func TestDatasourceManagerPreservesInvalidDefinitionsAsUnknown(t *testing.T) {
+	for _, content := range []string{
+		"plain text",
+		"  ",
+		"<workbook/>",
+		"<datasource/><datasource/>",
+		`<datasource><repository-location id="Sales"/><relation datasource-url="parent"/></datasource>extra`,
+	} {
+		t.Run(content, func(t *testing.T) {
+			manager := NewDatasourceManager(time.Now)
+			result, err := manager.Pull(t.Context(), DatasourcePull{
+				Workspace:   createDatasourceWorkspace(t),
+				Filename:    "Sales.tds",
+				PayloadPath: PayloadFile(t, []byte(content)),
+				Metadata:    validDatasourceMetadata("Sales", "ds-1"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.CompositionStatus != CompositionStatusUnknown || len(result.ParentDataSourceURLs) != 0 {
+				t.Errorf("pull classified invalid definition as %q with parents %v", result.CompositionStatus, result.ParentDataSourceURLs)
+			}
+			artifact, err := manager.Read(t.Context(), result.ArtifactPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if artifact.CompositionStatus != CompositionStatusUnknown || len(artifact.ParentDataSourceURLs) != 0 || artifact.ContentURL != "" {
+				t.Fatalf("read retained invalid definition metadata: %#v", artifact)
+			}
+		})
 	}
 }

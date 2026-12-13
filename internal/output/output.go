@@ -118,8 +118,9 @@ func RenderWithOptions(writer io.Writer, value any, options Options) error {
 		}
 		normalized = mergeMetadata(normalized, metadata.(map[string]any))
 	}
-	redactor := newRedactor(options.Secrets)
-	normalized = transform(normalized, redactor, limit, options.Full)
+	if !options.Full || len(options.Secrets) > 0 {
+		normalized = transform(normalized, newRedactor(options.Secrets), limit, options.Full)
+	}
 	var encoded []byte
 	if options.JSON {
 		encoded, err = json.Marshal(normalized)
@@ -205,7 +206,9 @@ func bindHintReflect(value reflect.Value, configPath, detailCommand string, seen
 				field.SetString(detailCommand)
 				continue
 			}
-			if name == "CorrectiveAction" || jsonName == "corrective_action" || name == "NextCommand" || jsonName == "next_command" {
+			if name == "CorrectiveAction" || jsonName == "corrective_action" ||
+				name == "NextCommand" || jsonName == "next_command" ||
+				name == "FullStatusCommand" || jsonName == "full_status_command" {
 				if field.Kind() == reflect.String {
 					field.SetString(commandhint.BindConfig(field.String(), configPath))
 					continue

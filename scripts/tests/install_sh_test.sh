@@ -131,6 +131,21 @@ file_mtime() {
     fi
 }
 
+# Empty automation inputs must not select the working directory.
+(
+    mkdir "${test_root}/working"
+    cd "${test_root}/working"
+    printf '%s\n' original > tadx
+    for action in install uninstall; do
+        if sh "${repository_root}/scripts/install.sh" "$action" --install-dir '' --no-modify-path --no-completion >"${test_root}/empty-error" 2>&1; then
+            printf '%s\n' "$action accepted an empty install directory." >&2
+            exit 1
+        fi
+        grep -Fq -- '--install-dir requires a value' "${test_root}/empty-error"
+        [ "$(cat tadx)" = original ]
+    done
+)
+
 sh "${repository_root}/scripts/install.sh" install --version latest --install-dir "$install_directory" >/dev/null
 assert_policy_preserved
 [ -x "${install_directory}/tadx" ]
@@ -207,6 +222,13 @@ mkdir "${race_install}/.tadx-install.lock"
 printf '%s %s\n' "$$" "$(uname -n)" > "${race_install}/.tadx-install.lock/owner"
 if sh "${repository_root}/scripts/install.sh" --version 1.2.3 --expected-current-sha256 "$prior_hash" --install-dir "$race_install" --no-modify-path --no-completion >"${test_root}/race-lock-error" 2>&1; then exit 1; fi
 grep -Fq 'Another installer is using this directory' "${test_root}/race-lock-error"
+if sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$race_install" >"${test_root}/uninstall-lock-error" 2>&1; then
+    printf '%s\n' 'Uninstall ignored a live installation lock.' >&2
+    exit 1
+fi
+grep -Fq 'Another installer is using this directory' "${test_root}/uninstall-lock-error"
+cmp "${race_install}/tadx" "${test_root}/newer-tadx"
+cmp "${home_directory}/.profile" "${test_root}/race-profile-before"
 rm -f "${race_install}/.tadx-install.lock/owner"
 rmdir "${race_install}/.tadx-install.lock"
 
@@ -299,6 +321,146 @@ for completion_shell in bash zsh fish; do
     [ "$(cat "$completion_profile")" = '# user configuration' ]
 done
 
+# Replacing either marker must keep a managed dotfile linked to its source.
+export SHELL='/bin/bash'
+linked_home="${test_root}/linked-home"
+mkdir -p "$linked_home/dot files"
+linked_source="$linked_home/dot files/bashrc"
+printf '%s\n' '# managed configuration' > "$linked_source"
+ln -s 'dot files/bashrc' "$linked_home/.bashrc"
+if [ -L "$linked_home/.bashrc" ]; then
+    for action in install install uninstall; do
+        HOME="$linked_home" sh "${repository_root}/scripts/install.sh" "$action" --install-dir "$install_directory" >/dev/null
+        if [ ! -L "$linked_home/.bashrc" ]; then
+            printf '%s\n' "$action replaced the linked Bash profile." >&2
+            exit 1
+        fi
+        if [ "$action" = install ]; then
+            [ "$(grep -c '# tadx-installer-path' "$linked_source")" -eq 1 ]
+            [ "$(grep -c '# tadx-installer-completion' "$linked_source")" -eq 1 ]
+        fi
+    done
+    [ "$(cat "$linked_source")" = '# managed configuration' ]
+    cmp "$linked_source" "$linked_home/.bashrc.tadx-backup"
+
+    # An existing link chain may point to a profile the installer must create.
+    rm "$linked_source"
+    ln -s "$linked_home/new profile" "$linked_source"
+    HOME="$linked_home" sh "${repository_root}/scripts/install.sh" --install-dir "$install_directory" >/dev/null
+    [ -L "$linked_home/.bashrc" ]
+    [ -L "$linked_source" ]
+    grep -Fq '# tadx-installer-path' "$linked_home/new profile"
+else
+    printf '%s\n' 'Profile link check skipped: this shell copies link targets instead of creating native links.'
+fi
+
+# A failed lookup must leave both hooks intact. A missing installation still allows cleanup.
+blocked_parent="${test_root}/blocked"
+blocked_install="${blocked_parent}/nested/bin"
+lookup_home="${test_root}/lookup-home"
+mkdir -p "$blocked_install" "$lookup_home"
+cp "${test_root}/tadx" "$blocked_install/tadx"
+printf '%s\n' '# user configuration' '# tadx-installer-path' '# tadx-installer-completion' > "$lookup_home/.bashrc"
+cp "$lookup_home/.bashrc" "${test_root}/lookup-before"
+chmod 000 "$blocked_parent"
+if [ ! -x "$blocked_parent" ]; then
+    result=0
+    HOME="$lookup_home" sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$blocked_install" >"${test_root}/lookup-output" 2>"${test_root}/lookup-error" || result=$?
+    chmod 0700 "$blocked_parent"
+    if [ "$result" -eq 0 ] || grep -Fq 'TADX was removed' "${test_root}/lookup-output"; then
+        printf '%s\n' 'Uninstall reported success for an inaccessible installation.' >&2
+        exit 1
+    fi
+    grep -Fq "$blocked_install" "${test_root}/lookup-error"
+    cmp "$blocked_install/tadx" "${test_root}/tadx"
+    cmp "$lookup_home/.bashrc" "${test_root}/lookup-before"
+else
+    chmod 0700 "$blocked_parent"
+    printf '%s\n' 'Permission check skipped: this account can traverse mode 000 directories.'
+fi
+HOME="$lookup_home" sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$lookup_home/missing/bin" >/dev/null
+[ ! -e "$lookup_home/missing" ]
+[ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
+
+# Finish a first install after ls observes absence, before uninstall gets that result.
+TADX_TEST_REAL_LS=$(command -v ls)
+export TADX_TEST_REAL_LS
+export TADX_TEST_INSTALLER="${repository_root}/scripts/install.sh"
+cat > "${fake_bin}/ls" <<'EOF'
+#!/bin/sh
+if "$TADX_TEST_REAL_LS" "$@"; then exit 0; else status=$?; fi
+if [ -f "$HOME/defer-install" ]; then
+    rm "$HOME/defer-install"
+else
+    if [ -L "$HOME/.zshrc" ]; then export SHELL=/bin/zsh ZDOTDIR="$HOME"; fi
+    sh "$TADX_TEST_INSTALLER" --version 1.2.3 --install-dir "$2" >"$HOME/attempt" 2>&1
+fi
+exit "$status"
+EOF
+chmod 0755 "${fake_bin}/ls"
+first_install="$lookup_home/missing/bin"
+if HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >"${test_root}/overlap" 2>&1; then
+    printf '%s\n' 'Uninstall reported success after a concurrent first install.' >&2
+    exit 1
+fi
+grep -Fq 'appeared during uninstall' "${test_root}/overlap"
+[ -x "$first_install/tadx" ]
+grep -Fq '# tadx-installer-path' "$lookup_home/.bashrc"
+grep -Fq '# tadx-installer-completion' "$lookup_home/.bashrc"
+HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >/dev/null
+[ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
+
+# If the first install starts after the second lookup, it must respect the profile lock.
+check_profile_contention() {
+    cp "${test_root}/lookup-before" "$lookup_home/.bashrc"
+    rm -f "$lookup_home/attempt"
+    touch "$lookup_home/defer-install"
+    HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >/dev/null
+    if ! grep -Fq 'Another installer is using this directory' "$lookup_home/attempt"; then
+        cat "$lookup_home/attempt" >&2
+        exit 1
+    fi
+    [ ! -e "$first_install/tadx" ]
+    [ ! -e "$first_install/.tadx-install.lock" ]
+    [ "$(cat "$lookup_home/.bashrc")" = '# user configuration' ]
+    HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" --version 1.2.3 --install-dir "$first_install" >/dev/null
+    [ -x "$first_install/tadx" ]
+    HOME="$lookup_home" sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$first_install" >/dev/null
+    [ ! -e "$first_install" ]
+}
+check_profile_contention
+# A different shell can reach that same profile through a relative link.
+(cd "$lookup_home" && ln -s .bashrc .zshrc)
+if [ -L "$lookup_home/.zshrc" ]; then
+    check_profile_contention
+else
+    printf '%s\n' 'Linked profile contention check skipped: this shell copies link targets.'
+fi
+rm "${fake_bin}/ls"
+
+# Neither action needs to write beside an unmarked profile when PATH is set
+# and the shell has no completion hook.
+(
+    HOME="${test_root}/read-only-home"
+    SHELL=/bin/sh
+    bin="${test_root}/on-path"
+    PATH="${bin}:$PATH"
+    mkdir "$HOME"
+    printf '%s\n' '# user configuration' > "$HOME/.profile"
+    trap 'chmod 0700 "$HOME"' EXIT
+    chmod 0555 "$HOME"
+    if [ ! -w "$HOME" ]; then
+        sh "$TADX_TEST_INSTALLER" --install-dir "$bin" >"${test_root}/skip-output"
+        grep -Fq 'Completion setup skipped' "${test_root}/skip-output"
+        [ -x "$bin/tadx" ]
+        sh "$TADX_TEST_INSTALLER" uninstall --install-dir "$bin" >/dev/null
+        [ ! -e "$bin/tadx" ]
+        [ "$(cat "$HOME/.profile")" = '# user configuration' ]
+    else
+        printf '%s\n' 'Permission check skipped: this account can write to mode 0555 directories.'
+    fi
+)
+
 # Uninstall with completion disabled must leave even an installer-marked profile byte-for-byte intact.
 no_completion_home="${test_root}/no-completion-home"
 no_completion_install_directory="${no_completion_home}/install space"
@@ -314,11 +476,17 @@ touch -t 200001010000 "$no_completion_profile"
 cp "$no_completion_profile" "${test_root}/no-completion-profile.original"
 no_completion_mtime=$(file_mtime "$no_completion_profile")
 [ ! -e "${no_completion_profile}.tadx-backup" ]
+mkdir "${no_completion_profile}.tadx-install.lock"
 sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$no_completion_install_directory" --no-modify-path --no-completion >/dev/null
 cmp "$no_completion_profile" "${test_root}/no-completion-profile.original"
 [ "$(file_mtime "$no_completion_profile")" = "$no_completion_mtime" ]
 [ ! -e "${no_completion_profile}.tadx-backup" ]
 [ ! -e "$no_completion_binary" ]
+[ ! -d "$no_completion_install_directory" ]
+sh "${repository_root}/scripts/install.sh" uninstall --install-dir "$no_completion_install_directory" --no-modify-path --no-completion >/dev/null
+[ ! -d "$no_completion_install_directory" ]
+
+rmdir "${no_completion_profile}.tadx-install.lock"
 
 missing_profile_home="${test_root}/no-completion-missing-home"
 mkdir -p "$missing_profile_home"
@@ -413,7 +581,6 @@ sh "${repository_root}/scripts/install.sh" --version 1.2.3 --install-dir "$lock_
 real_mv=$(command -v mv)
 real_rm=$(command -v rm)
 export TADX_TEST_REAL_MV="$real_mv" TADX_TEST_REAL_RM="$real_rm"
-export TADX_TEST_INSTALLER="${repository_root}/scripts/install.sh"
 cat > "${test_root}/tadx" <<'EOF'
 #!/bin/sh
 if [ "${1:-}" = agent ] && [ "${TADX_TEST_INTERRUPT_SETUP:-0}" = 1 ]; then

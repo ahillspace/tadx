@@ -3,6 +3,7 @@ package metric_test
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,12 +13,16 @@ import (
 
 type unfollowService struct {
 	subscriptions []pulsemetric.Subscription
+	revalidated   []pulsemetric.Subscription
 	listed        int
 	deleted       []string
 }
 
 func (s *unfollowService) ListSubscriptions(context.Context, string) ([]pulsemetric.Subscription, error) {
 	s.listed++
+	if s.listed == 2 && s.revalidated != nil {
+		return s.revalidated, nil
+	}
 	return s.subscriptions, nil
 }
 func (s *unfollowService) DeleteSubscription(_ context.Context, luid string) error {
@@ -95,5 +100,58 @@ func TestUnfollowRejectsMixedAndIncompleteSelectorsBeforeRemoteCalls(t *testing.
 		if s.listed != 0 || len(s.deleted) != 0 {
 			t.Fatalf("invalid selectors caused remote calls: input=%#v listed=%d deleted=%#v", input, s.listed, s.deleted)
 		}
+	}
+}
+
+func TestUnfollowRejectsConflictingSubscriptionOwners(t *testing.T) {
+	target := pulsemetric.Subscription{LUID: "sub-1", MetricLUID: "metric-1", FollowerType: "USER", FollowerLUID: "user-1"}
+	other := pulsemetric.Subscription{LUID: "sub-1", MetricLUID: "metric-1", FollowerType: "GROUP", FollowerLUID: "group-1"}
+	input := pulsemetric.UnfollowInput{MetricLUID: target.MetricLUID, UserLUID: target.FollowerLUID}
+	for _, tc := range []struct {
+		name          string
+		preview       bool
+		first, second []pulsemetric.Subscription
+		reads         int
+	}{
+		{"preview", true, []pulsemetric.Subscription{target, other}, nil, 1},
+		{"execute", false, []pulsemetric.Subscription{other, target}, nil, 1},
+		{"revalidation", false, []pulsemetric.Subscription{target}, []pulsemetric.Subscription{target, other}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &unfollowService{subscriptions: tc.first, revalidated: tc.second}
+			if _, err := unfollow(t.Context(), s, s, input, tc.preview); err == nil || s.listed != tc.reads || len(s.deleted) != 0 {
+				t.Fatalf("reads=%d deleted=%v err=%v", s.listed, s.deleted, err)
+			}
+		})
+	}
+}
+
+func TestUnfollowUsesCurrentRelationshipForPreparedSubscription(t *testing.T) {
+	target := pulsemetric.Subscription{LUID: "sub-1", MetricLUID: "metric-1", FollowerType: "USER", FollowerLUID: "user-1"}
+	for _, tc := range []struct {
+		mode, expected string
+		deleted        []string
+	}{
+		{"preview", "stale", nil},
+		{"execute", target.LUID, []string{target.LUID}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			input := pulsemetric.UnfollowInput{
+				Environment: "test", Site: "current", MetricLUID: target.MetricLUID, UserLUID: target.FollowerLUID,
+				ExpectedSubscriptionLUID: tc.expected,
+			}
+			s := &unfollowService{subscriptions: []pulsemetric.Subscription{target}}
+			out, err := pulsemetric.Unfollow(t.Context(), s, s, input, tc.mode == "preview")
+			want := pulsemetric.UnfollowPlan{
+				Mode: tc.mode, Operation: "pulse.metric.unfollow", Environment: input.Environment, Site: input.Site,
+				SubscriptionLUID: target.LUID, MetricLUID: target.MetricLUID, FollowerType: target.FollowerType, FollowerLUID: target.FollowerLUID,
+			}
+			if err != nil || s.listed != 1 || out.Plan != want {
+				t.Fatalf("plan=%#v reads=%d err=%v", out.Plan, s.listed, err)
+			}
+			if !slices.Equal(s.deleted, tc.deleted) {
+				t.Fatalf("deleted=%v", s.deleted)
+			}
+		})
 	}
 }

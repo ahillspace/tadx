@@ -59,8 +59,11 @@ func (a *MoveAction) Execute(ctx context.Context, in MoveInput, preview bool) (M
 	if err = a.validateMove(ctx, in, source, destination, parentLUID); err != nil {
 		return MoveOutput{}, err
 	}
-	out := MoveOutput{Plan: MovePlan{Mode: "preview", Operation: "project.move", Environment: in.Environment, Site: in.Site, Source: source, Destination: destination, TopLevel: in.TopLevel, NoOp: source.ParentLUID == *parentLUID}, Help: []string{"Run without --preview to move this exact project."}}
+	out := MoveOutput{Plan: MovePlan{Mode: "preview", Operation: "project.move", Environment: in.Environment, Site: in.Site, Source: source, Destination: destination, TopLevel: in.TopLevel, NoOp: source.ParentLUID == *parentLUID}, Help: []string{}}
 	if preview {
+		if !out.Plan.NoOp {
+			out.Help = []string{"Run without --preview to move this exact project."}
+		}
 		return out, nil
 	}
 	out.Plan.Mode = "execute"
@@ -178,8 +181,13 @@ func ValidateMoveInput(in MoveInput) error {
 	if hasParent == in.TopLevel {
 		return moveUsage("parent", "use exactly one parent project selector or --top-level")
 	}
-	if in.ParentSelector.LUID != "" && strings.TrimSpace(in.ParentSelector.ProjectPath) != "" {
-		return moveUsage("parent", "a parent project LUID cannot be combined with a project path")
+	if in.ParentSelector.LUID != "" {
+		if strings.TrimSpace(in.ParentSelector.ProjectPath) != "" {
+			return moveUsage("parent", "a parent project LUID cannot be combined with a project path")
+		}
+		if err := identity.ValidateLUIDShape("parent project", string(in.ParentSelector.LUID)); err != nil {
+			return moveUsage("parent", err.Error())
+		}
 	}
 	return nil
 }

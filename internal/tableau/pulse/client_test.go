@@ -135,7 +135,7 @@ func TestCreateDefinitionUsesProvenMediaTypesAndResolvesExplicitDefaultMetric(t 
 				t.Fatalf("poll=%s %s", request.Method, request.URL.Path)
 			}
 			writer.Header().Set("X-Tableau-Request-Id", "poll-request")
-			_, _ = io.WriteString(writer, `{"metrics":[{"id":"metric-scoped","is_default":false},{"metadata":{"id":"metric-default","name":"default"},"is_default":true}]}`)
+			_, _ = io.WriteString(writer, `{"metrics":[{"id":"metric-scoped","is_default":false},{"id":"metric-default","metadata":{"id":"metric-default","name":"default"},"definition_id":"definition-1","specification_reference":{"definition_id":"definition-1"},"site_id":"site-1","site":{"id":"site-1"},"is_default":true}],"next_page_token":"more"}`)
 		default:
 			t.Fatalf("unexpected request %d", requests)
 		}
@@ -156,6 +156,122 @@ func TestCreateDefinitionUsesProvenMediaTypesAndResolvesExplicitDefaultMetric(t 
 	}
 	if result.DefinitionLUID != "definition-1" || result.DefaultMetricLUID != "metric-default" || result.DefaultMetricStatus != "resolved" || result.TableauRequestID != "create-request" || result.PollRequestID != "poll-request" {
 		t.Fatalf("result=%#v", result)
+	}
+}
+
+func TestCreateDefinitionWaitsForOwnedDefaultOrCompleteSingleton(t *testing.T) {
+	pages := []string{
+		"",
+		`{"metrics":[{"id":"foreign-default","definition_id":"other","is_default":true}]}`,
+		`{"metrics":[{"id":"foreign-singleton","definition_id":"other"}]}`,
+		`{"metrics":[{"id":"partial"}],"next_page_token":"more"}`,
+		`{"metrics":[{"id":"unknown-a"},{"id":"unknown-b"}]}`,
+		`{"metrics":[{"id":"variant","is_default":false}]}`,
+		`{"metrics":[{"id":"only-metric"}]}`,
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodPost {
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(writer, `{"definition":{"metadata":{"id":"definition-1"}}}`)
+			return
+		}
+		if len(pages) == 0 {
+			t.Error("unexpected poll after complete singleton")
+			writer.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if pages[0] == "" {
+			writer.WriteHeader(http.StatusNotFound)
+		}
+		_, _ = io.WriteString(writer, pages[0])
+		pages = pages[1:]
+	}))
+	defer server.Close()
+	client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+	client.SetPollPolicy(time.Millisecond, 2*time.Second)
+	result, err := client.CreateDefinition(t.Context(), createRequest())
+	if err != nil || result.DefinitionLUID != "definition-1" || result.DefaultMetricLUID != "only-metric" || result.DefaultMetricStatus != "resolved" {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
+func TestCreateDefinitionRejectsContradictoryDefaultEvidence(t *testing.T) {
+	for name, page := range map[string]string{
+		"metric IDs":           `{"metrics":[{"metadata":{"id":"m"},"id":"other"}]}`,
+		"definition reference": `{"metrics":[{"id":"m","definition_id":"definition-1","specification_reference":{"definition_id":"other"},"is_default":true}]}`,
+		"nested definition":    `{"metrics":[{"id":"m","specification_reference":{"definition_id":"definition-1"},"definition":{"metadata":{"id":"other"}}}]}`,
+		"site IDs":             `{"metrics":[{"id":"m","site_id":"site-1","site":{"id":"other"}}]}`,
+		"foreign singleton":    `{"metrics":[{"id":"m","site":{"id":"other"}}]}`,
+		"foreign default":      `{"metrics":[{"id":"m","site_id":"other","is_default":true}]}`,
+		"multiple defaults":    `{"metrics":[{"id":"a","is_default":true},{"id":"b","is_default":true}],"next_page_token":"more"}`,
+		"opposite flags":       `{"metrics":[{"id":"m","is_default":false},{"id":"m","is_default":true}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			polls := 0
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.Header().Set("X-Tableau-Request-Id", "create-request")
+					w.WriteHeader(http.StatusCreated)
+					_, _ = io.WriteString(w, `{"definition":{"metadata":{"id":"definition-1"}}}`)
+					return
+				}
+				polls++
+				w.Header().Set("X-Tableau-Request-Id", "poll-request")
+				_, _ = io.WriteString(w, page)
+			}))
+			client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			client.SetPollPolicy(time.Millisecond, time.Second)
+			result, err := client.CreateDefinition(t.Context(), createRequest())
+			server.Close()
+			if err == nil || polls != 1 || result.DefinitionLUID != "definition-1" || result.TableauRequestID != "create-request" || result.PollRequestID != "poll-request" || result.DefaultMetricLUID != "" || result.DefaultMetricStatus != "pending" {
+				t.Fatalf("polls=%d result=%#v err=%v", polls, result, err)
+			}
+		})
+	}
+}
+
+func TestCreateDefinitionStopsOnDefaultMetricRetryAfter(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			polls := 0
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.Header().Set("X-Tableau-Request-Id", "create-request")
+					w.WriteHeader(http.StatusCreated)
+					_, _ = io.WriteString(w, `{"definition":{"metadata":{"id":"definition-1"}}}`)
+					return
+				}
+				polls++
+				w.Header().Set("X-Tableau-Request-Id", "poll-request")
+				w.Header().Set("Retry-After", "60")
+				if polls > 1 {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(status)
+				if status == http.StatusNotFound {
+					_, _ = w.Write(make([]byte, (8<<20)+1))
+				}
+			}))
+			client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			client.SetPollPolicy(time.Millisecond, 3*time.Second)
+			result, err := client.CreateDefinition(t.Context(), createRequest())
+			server.Close()
+			delay, ok := tableau.RetryAfter(err)
+			if !ok || delay != time.Minute || polls != 1 || result.DefaultMetricStatus != "pending" || result.DefinitionLUID != "definition-1" || result.TableauRequestID != "create-request" || result.PollRequestID != "poll-request" {
+				t.Fatalf("polls=%d result=%#v err=%v delay=%s", polls, result, err, delay)
+			}
+			if status == http.StatusNotFound {
+				var advice interface {
+					HTTPStatus() int
+					Retryable() bool
+					CorrectiveAction() string
+				}
+				if !errors.As(err, &advice) || advice.HTTPStatus() != status || advice.Retryable() || !strings.Contains(advice.CorrectiveAction(), "paging") {
+					t.Fatalf("expected nonretryable response limit error, got %v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -266,7 +382,7 @@ func TestSubscriptionsUseCapturedShapesAndExactDelete(t *testing.T) {
 		t.Fatalf("subscriptions=%#v err=%v", subscriptions, err)
 	}
 	created, err := client.CreateSubscription(context.Background(), tableaupulse.CreateSubscriptionRequest{MetricLUID: "metric-1", FollowerType: "USER", FollowerLUID: "user-1"})
-	if err != nil || created.Status != "followed" {
+	if err != nil || created.Status != "followed" || created.SubscriptionLUID != "sub-new" {
 		t.Fatalf("created=%#v err=%v", created, err)
 	}
 	if err := client.DeleteSubscription(context.Background(), "sub-user"); err != nil {
@@ -337,5 +453,124 @@ func TestReconcileMetricVerifiesExactOwnershipAndSpecification(t *testing.T) {
 	result, err := client.ReconcileMetric(context.Background(), tableaupulse.ExpectedMetric{MetricLUID: "metric-1", DefinitionLUID: "definition-1", DatasourceLUID: "datasource-1", SiteLUID: "site-1", Specification: map[string]any{"filters": []any{}}})
 	if err != nil || result.Status != "verified" || !result.OwnershipVerified || !result.SpecificationVerified || result.Attempts != 1 || requests != 2 {
 		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
+func TestSubscriptionMetricIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, row      string
+		filtered, user bool
+	}{
+		{"omitted", `{"id":"sub","follower":{"user_id":"u"}}`, true, false},
+		{"flat", `{"id":"sub","metric_id":"m","follower":{"user_id":"u"}}`, true, true},
+		{"nested", `{"subscription":{"id":"sub","metric_id":"m","follower":{"user_id":"u"}}}`, true, true},
+		{"matching", `{"id":"sub","metric_id":"m","subscription":{"metric_id":"m","follower":{"user_id":"u"}}}`, true, true},
+		{"matching relationship", `{"subscription_id":"sub","metric_id":"m","follower":{"user_id":"u"},"subscription":{"id":"sub","follower":{"user":{"id":"u"}}}}`, true, true},
+		{"matching aliases", `{"id":"sub","metric_id":"m","follower":{"user_id":"u","user":{"luid":"u"},"type":"user","id":"u"}}`, true, true},
+		{"conflicting type", `{"id":"sub","metric_id":"m","follower":{"user_id":"u","type":"GROUP"}}`, false, false},
+		{"conflicting generic IDs", `{"id":"sub","metric_id":"m","follower":{"type":"USER","id":"u","luid":"other"}}`, false, false},
+		{"conflicting nested IDs", `{"id":"sub","metric_id":"m","follower":{"groupId":"u","group":{"id":"other"}}}`, false, false},
+		{"conflicting", `{"id":"sub","metric_id":"m","subscription":{"metric_id":"other","follower":{"user_id":"u"}}}`, false, false},
+		{"nonstring", `{"id":"sub","metric_id":12,"follower":{"user_id":"u"}}`, false, false},
+		{"invalid nested", `{"id":"sub","metric_id":"m","subscription":{"metric_id":false,"follower":{"user_id":"u"}}}`, false, false},
+		{"null", `{"id":"sub","metric_id":null,"follower":{"user_id":"u"}}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Tableau-Request-Id", "request")
+				_, _ = io.WriteString(w, `{"subscriptions":[`+tc.row+`]}`)
+			}))
+			defer server.Close()
+			client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			check := func(items []tableaupulse.Subscription, err error, valid bool) {
+				t.Helper()
+				if !valid {
+					var protocol *tableau.ProtocolError
+					if !errors.As(err, &protocol) || protocol.RequestID() != "request" || len(items) != 0 {
+						t.Errorf("expected protocol failure, got %#v err=%v", items, err)
+					}
+					return
+				}
+				if err != nil || len(items) != 1 || items[0].MetricLUID != "m" || items[0].LUID != "sub" || items[0].FollowerLUID != "u" || items[0].TableauRequestID != "request" {
+					t.Errorf("subscriptions=%#v err=%v", items, err)
+				}
+			}
+			items, err := client.ListSubscriptions(t.Context(), "m")
+			check(items, err, tc.filtered)
+			page, err := client.ListUserSubscriptions(t.Context(), "u", tableaupulse.PageRequest{})
+			check(page.Subscriptions, err, tc.user)
+		})
+	}
+}
+
+func TestCreateSubscriptionReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       int
+		body         string
+		wantFollowed bool
+		wantID       string
+	}{
+		{"null acknowledgement fields", 200, `{"subscription_id":"sub-1","metric_id":null,"follower":null}`, true, "sub-1"},
+		{"null metric", 201, `{"subscriptions":[{"id":"sub-1","metric_id":null}]}`, true, "sub-1"},
+		{"null follower", 201, `{"subscriptions":[{"id":"sub-1","follower":null}]}`, true, "sub-1"},
+		{"empty row ID", 201, `{"subscriptions":[{"id":"","follower":{"group_id":"group-1"}}]}`, true, ""},
+		{"null row ID", 201, `{"subscriptions":[{"id":null,"follower":{"group_id":"group-1"}}]}`, true, ""},
+		{"empty envelope ID", 201, `{"subscription_id":"","subscriptions":[{"id":"sub-1"}]}`, true, "sub-1"},
+		{"null envelope ID", 201, `{"subscription_id":null,"subscriptions":[{"id":"sub-1"}]}`, true, "sub-1"},
+		{"padded metric", 201, `{"subscriptions":[{"id":"sub-1","metric_id":" metric-1 "}]}`, false, ""},
+		{"empty metric", 201, `{"subscriptions":[{"id":"sub-1","metric_id":""}]}`, false, ""},
+		{"nonstring ID", 201, `{"subscriptions":[{"id":false,"follower":{"group_id":"group-1"}}]}`, false, ""},
+		{"missing evidence", 201, `{"subscriptions":[{"id":"","follower":null}]}`, false, ""},
+		{"ID acknowledgement", 200, `{"subscription_id":"sub-1"}`, true, "sub-1"},
+		{"matching acknowledgement", 200, `{"subscription_id":"sub-1","id":"sub-1","metric_id":"metric-1","follower":{"group_id":"group-1"}}`, true, "sub-1"},
+		{"different relationship", 200, `{"subscription_id":"sub-1","metric_id":"other","follower":{"user_id":"other"}}`, false, ""},
+		{"different acknowledgement metric", 200, `{"subscription_id":"sub-1","metric_id":"other"}`, false, ""},
+		{"different acknowledgement follower", 200, `{"subscription_id":"sub-1","follower":{"user_id":"group-1"}}`, false, ""},
+		{"conflicting acknowledgement IDs", 200, `{"subscription_id":"sub-1","id":"other"}`, false, ""},
+		{"conflicting record IDs", 201, `{"subscriptions":[{"id":"sub-1","subscription_id":"other","metric_id":"metric-1","follower":{"group_id":"group-1"}}]}`, false, ""},
+		{"conflicting nested follower", 201, `{"subscriptions":[{"id":"sub-1","subscription":{"follower":{"group_id":"other"}}}]}`, false, ""},
+		{"conflicting envelope metric", 201, `{"metric_id":"other","subscriptions":[{"id":"sub-1"}]}`, false, ""},
+		{"matching record IDs", 201, `{"subscriptions":[{"id":"sub-1","subscription_id":"sub-1"}]}`, true, "sub-1"},
+		{"complete receipt", 201, `{"subscriptions":[{"id":"sub-1","metric_id":"metric-1","follower":{"group_id":"group-1"}}]}`, true, "sub-1"},
+		{"no subscription ID", 201, `{"subscriptions":[{"follower":{"group":{"id":"group-1"}}}]}`, true, ""},
+		{"unknown receipt", 200, `{"id":"other"}`, false, ""},
+		{"no records", 201, `{"subscriptions":[]}`, false, ""},
+		{"invalid record", 201, `{"subscriptions":[{}]}`, false, ""},
+		{"multiple records", 201, `{"subscriptions":[{"id":"a"},{"id":"b"}]}`, false, ""},
+		{"ambiguous follower", 201, `{"subscriptions":[{"id":"a","follower":{"group_id":"group-1","user_id":"u"}}]}`, false, ""},
+		{"different follower", 201, `{"subscriptions":[{"id":"a","follower":{"group_id":"other"}}]}`, false, ""},
+		{"different metric", 201, `{"subscriptions":[{"id":"a","metric_id":"other"}]}`, false, ""},
+		{"pending", 202, `{"subscription_id":"a"}`, false, ""},
+		{"conflict", 409, `{"error":{"code":"CONFLICT","summary":"A pending request already exists"}}`, false, ""},
+		{"wrong code", 409, `{"error":{"code":"CONFLICT","summary":"Subscription already exists for this follower"}}`, false, ""},
+		{"unrelated duplicate", 409, `{"error":{"code":"ALREADY_EXISTS","summary":"A pending request already exists"}}`, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Tableau-Request-Id", "request")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			client := newPulseClient(t, tableau.NewTransport(server.Client(), "3.29", nil), session{}, server.URL)
+			result, err := client.CreateSubscription(t.Context(), tableaupulse.CreateSubscriptionRequest{MetricLUID: "metric-1", FollowerType: "GROUP", FollowerLUID: "group-1"})
+			switch {
+			case tc.wantFollowed:
+				if err != nil || result.Status != "followed" || result.SubscriptionLUID != tc.wantID || result.TableauRequestID != "request" {
+					t.Fatalf("result=%#v err=%v", result, err)
+				}
+			case tc.status == 409:
+				var upstream *tableau.UpstreamError
+				if !errors.As(err, &upstream) || upstream.StatusCode != 409 || upstream.RequestID() != "request" {
+					t.Fatalf("result=%#v err=%v", result, err)
+				}
+			default:
+				var protocol *tableau.ProtocolError
+				if !errors.As(err, &protocol) || protocol.RequestID() != "request" || protocol.Retryable() {
+					t.Fatalf("result=%#v err=%v", result, err)
+				}
+			}
+		})
 	}
 }

@@ -89,7 +89,7 @@ It does not own a shared mutable snapshot of remote inventory or successful muta
 | Authenticated session | Actual PAT, normalized server, and exact site through `CommandSessions`. | Cross-process locks and sign-in epochs constrain reuse. |
 | Resource clients | Session and transport through `clients`. | Clients share setup without sharing mutation-validation results. |
 | Workspace resolution | Selector and environment alias through `resolveWorkspace`. | This cache holds read-only setup resolution. |
-| Project display paths | Session and transport through `discoveryPaths`. | Selector and path validation use the fresh project adapter. |
+| Project hierarchy | One lazy snapshot per session and transport through `clients` for live project, workbook, datasource, and flow inspection. | Inspection shares selector validation and display paths across batch items. Each pull by project path uses one fresh hierarchy for validation and matching. Pulls by ID and recovery share display paths. Each mutation validation phase loads its own hierarchy. |
 
 [`runtimeDependencies.environment`](../../internal/app/app.go) chooses read or write resolution according to the operation.
 An explicit `--config` selects the configuration file for the command.
@@ -259,6 +259,10 @@ Windows launches a hidden detached process; Unix launches a new session through 
 Workbook, datasource, and flow publishing are synchronous: TADX never requests a Tableau job, and the publish response carries the resulting identity.
 `publication.record` saves that result and preserves it when local receipt persistence fails.
 Local storage failure must not trigger resubmission to recover a receipt.
+
+`job inspect` and `job cancel --preview` can report a pending extract refresh before Tableau supplies any progress.
+When the response identifies the exact `RefreshExtract` job and omits `progress`, `finishCode`, and `completedAt` together, the [job client](../../internal/tableau/job/client.go) leaves the numbers unknown.
+Use `job wait` to follow that job to its reported outcome.
 
 [`Monitor.Wait`](../../internal/jobmonitor/monitor.go) observes accepted identities and never submits or cancels remote work.
 Ctrl+C during `job wait` stops observation without requesting cancellation of the accepted job.

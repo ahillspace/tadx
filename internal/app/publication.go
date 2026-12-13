@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	coreauth "github.com/ahillspace/tadx/internal/auth"
@@ -41,23 +42,41 @@ func (r *runtimeDependencies) publication(ctx context.Context, environment, kind
 	return &publication{runtime: r, store: jobmonitor.Store{Directory: directory}, base: jobmonitor.Receipt{ReceiptID: rand.Text(), Version: 1, Operation: kind + ".publish", Environment: c.environment.Alias, Server: c.environment.URL, Site: c.environment.SiteContentURL, SiteID: c.session.SiteLUID(), ConfigPath: r.configPath, SourcePath: filepath.ToSlash(source), ProjectID: project, Name: name}}, nil
 }
 
-func (p *publication) record(ctx context.Context, status, resourceID, requestID, verification string) (string, error) {
+// A synchronous flow publish succeeds only after Tableau's response matches
+// the requested name and project and supplies a flow ID. Older receipts may
+// lack verification or record a failed attempt to sign in during inspection.
+func confirmSynchronousFlow(r *jobmonitor.Receipt) {
+	if r.Operation == "flow.publish" && r.Observation.ID == "" && r.Observation.Status == "succeeded" &&
+		strings.TrimSpace(r.Observation.ResourceID) != "" && strings.TrimSpace(r.Name) != "" && strings.TrimSpace(r.ProjectID) != "" &&
+		(r.Verification == "" || r.Verification == "destination_unavailable") {
+		r.Verification = "confirmed"
+	}
+}
+
+type publicationResult struct {
+	status, resourceID, requestID string
+	verification, name, projectID string
+}
+
+func (p *publication) record(ctx context.Context, result publicationResult) (string, error) {
 	r := p.base
 	r.AcceptedAt = time.Now().UTC()
-	r.Observation.Status, r.Observation.ResourceID = status, resourceID
-	if requestID != "" {
-		r.Observation.RequestID = requestID
+	r.Observation.Status, r.Observation.ResourceID = result.status, result.resourceID
+	r.Observation.RequestID = result.requestID
+	r.Verification = result.verification
+	if result.verification == "destination_mismatch" || result.verification == "destination_unavailable" {
+		r.Returned = &jobmonitor.ReturnedDestination{Name: result.name, ProjectID: result.projectID}
 	}
-	r.Verification = verification
+	confirmSynchronousFlow(&r)
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	path, err := p.store.Save(saveCtx, r)
 	if err != nil {
 		outcome := errs.OutcomeUnknown
-		if status == "succeeded" {
+		if result.status == "succeeded" {
 			outcome = errs.OutcomeConfirmed
 		}
-		return path, &errs.Error{ID: p.base.Operation + ".receipt", Kind: errs.KindOperation, Operation: p.base.Operation, Environment: p.base.Environment, Site: p.base.Site, Resource: resourceID, Summary: "Publication returned a result, but its recovery receipt could not be saved.", Cause: err, Phase: errs.PhasePersistence, Outcome: outcome, Retryable: errs.Bool(false), CorrectiveAction: "Preserve the returned identities. Do not repeat publication to repair local receipt storage."}
+		return path, &errs.Error{ID: p.base.Operation + ".receipt", Kind: errs.KindOperation, Operation: p.base.Operation, Environment: p.base.Environment, Site: p.base.Site, Resource: result.resourceID, Summary: "Publication returned a result, but its recovery receipt could not be saved.", Cause: err, Phase: errs.PhasePersistence, Outcome: outcome, Retryable: errs.Bool(false), CorrectiveAction: "Preserve the returned identities. Do not repeat publication to repair local receipt storage."}
 	}
 	if execution := p.runtime.publicationExecution; execution != nil && execution.receiptSaved != nil {
 		if err := execution.receiptSaved(saveCtx, path); err != nil {

@@ -15,7 +15,8 @@ import (
 type publishDependencies struct {
 	bundle                                       pulsedefinition.PublishBundle
 	validations, writes                          int
-	failValidation                               int
+	failValidation                               bool
+	rejectWrite                                  int
 	failCreate, failMetric, failVerify           bool
 	definitionVerifications, metricVerifications int
 	failDefinitionVerify                         bool
@@ -25,7 +26,7 @@ type publishDependencies struct {
 func (d *publishDependencies) ValidateDefinition(context.Context, json.RawMessage, []pulsedefinition.PublishMetric) error {
 	d.events = append(d.events, "validate")
 	d.validations++
-	if d.validations == d.failValidation {
+	if d.failValidation {
 		return errors.New("invalid destination field")
 	}
 	return nil
@@ -33,8 +34,12 @@ func (d *publishDependencies) ValidateDefinition(context.Context, json.RawMessag
 func (d *publishDependencies) CreateDefinition(context.Context, json.RawMessage) (pulsedefinition.PublishDefinitionResult, error) {
 	d.events = append(d.events, "create definition")
 	d.writes++
+	if d.rejectWrite == d.writes {
+		return pulsedefinition.PublishDefinitionResult{}, inspectHTTPError(403)
+	}
 	result := pulsedefinition.PublishDefinitionResult{LUID: "new-definition"}
 	if d.failCreate {
+		result.RequestID = "poll-request"
 		return result, errors.New("default resolution failed")
 	}
 	return result, nil
@@ -42,6 +47,9 @@ func (d *publishDependencies) CreateDefinition(context.Context, json.RawMessage)
 func (d *publishDependencies) CreateMetric(context.Context, string, json.RawMessage) (pulsedefinition.PublishMetricResult, error) {
 	d.events = append(d.events, "create metric")
 	d.writes++
+	if d.rejectWrite == d.writes {
+		return pulsedefinition.PublishMetricResult{}, inspectHTTPError(403)
+	}
 	result := pulsedefinition.PublishMetricResult{LUID: "new-metric"}
 	if d.failMetric {
 		return result, errors.New("metric response failed")
@@ -72,7 +80,7 @@ func TestPublishVerifiesSharedDefinitionOnceBeforeMetrics(t *testing.T) {
 	if err != nil || !output.Complete || d.definitionVerifications != 1 || d.metricVerifications != 2 {
 		t.Fatalf("output=%#v err=%v definition checks=%d metric checks=%d", output, err, d.definitionVerifications, d.metricVerifications)
 	}
-	want := []string{"validate", "validate", "create definition", "verify definition", "create metric", "verify metric", "create metric", "verify metric"}
+	want := []string{"validate", "create definition", "verify definition", "create metric", "verify metric", "create metric", "verify metric"}
 	if !reflect.DeepEqual(d.events, want) {
 		t.Fatalf("events = %v; want %v", d.events, want)
 	}
@@ -141,6 +149,9 @@ func TestPublishRetainsConfirmedIdentitiesOnPartialFailure(t *testing.T) {
 			if err == nil || output.Status != "partial" || output.Complete || len(output.Mappings) == 0 || output.Mappings[0].DestinationLUID != "new-definition" || !errors.As(err, &structured) {
 				t.Fatalf("output=%#v err=%v", output, err)
 			}
+			if stage == "create" && (structured.Phase != errs.PhaseVerification || structured.TableauRequestID != "poll-request" || d.writes != 1) {
+				t.Fatalf("recovery=%#v writes=%d", structured, d.writes)
+			}
 			if structured.Outcome != errs.OutcomeConfirmed {
 				t.Fatalf("stage=%s recovery=%#v", stage, structured)
 			}
@@ -148,10 +159,50 @@ func TestPublishRetainsConfirmedIdentitiesOnPartialFailure(t *testing.T) {
 	}
 }
 
+func TestPublishRejectsContradictoryFiltersBeforeDestinationAccess(t *testing.T) {
+	const filters = `"filters":[{"field":"Region","operator":"OPERATOR_EQUAL","categorical_values":[{"string_value":"West"}],"values":["East"]}]`
+	for _, target := range []string{"definition", "basic_specification", "threshold_basic_specification", "later metric"} {
+		t.Run(target, func(t *testing.T) {
+			d := &publishDependencies{bundle: publishBundleFixture()}
+			switch target {
+			case "definition":
+				d.bundle.Configuration = json.RawMessage(strings.Replace(string(d.bundle.Configuration), `"filters":[]`, filters, 1))
+			case "basic_specification", "threshold_basic_specification":
+				goals := `,"datasource_goals":[{"` + target + `":{` + filters + `}}]}`
+				d.bundle.Configuration = json.RawMessage(strings.TrimSuffix(string(d.bundle.Configuration), "}") + goals)
+			case "later metric":
+				metric := d.bundle.Metrics[0]
+				metric.LUID = "metric-2"
+				metric.Specification = json.RawMessage(strings.Replace(string(metric.Specification), `"filters":[]`, filters, 1))
+				d.bundle.Metrics = append(d.bundle.Metrics, metric)
+			}
+			input := publishInputFixture()
+			for _, preview := range []bool{true, false} {
+				input.Preview = preview
+				_, err := publish(context.Background(), d, input)
+				failure, ok := errors.AsType[*errs.Error](err)
+				if !ok || failure.Phase != errs.PhaseValidation || failure.Outcome != errs.OutcomeNotAttempted || len(d.events) != 0 {
+					t.Fatalf("preview=%t err=%v events=%v", input.Preview, err, d.events)
+				}
+			}
+		})
+	}
+}
+
 func TestPublishRevalidatesBeforeWriting(t *testing.T) {
-	d := &publishDependencies{bundle: publishBundleFixture(), failValidation: 2}
-	output, err := publish(context.Background(), d, publishInputFixture())
-	if err == nil || d.writes != 0 || d.validations != 2 || output.Complete {
+	d := &publishDependencies{bundle: publishBundleFixture()}
+	input := publishInputFixture()
+	input.Preview = true
+	if output, err := publish(context.Background(), d, input); err != nil || !output.Complete || d.writes != 0 || d.validations != 1 {
+		t.Fatalf("preview=%#v err=%v writes=%d", output, err, d.writes)
+	}
+
+	d.failValidation = true
+	input.Preview = false
+	output, err := publish(context.Background(), d, input)
+	failure, ok := errors.AsType[*errs.Error](err)
+	if !ok || failure.Phase != errs.PhaseValidation || failure.Outcome != errs.OutcomeNotAttempted ||
+		d.writes != 0 || d.validations != 2 || output.Complete || output.Status != "invalid" {
 		t.Fatalf("output=%#v err=%v writes=%d", output, err, d.writes)
 	}
 }
@@ -236,6 +287,9 @@ func TestPublishRejectsUnrepresentedReturnedObservations(t *testing.T) {
 		{"populated tags", "tags", `["important"]`},
 		{"null tags", "tags", `null`},
 		{"object tags", "tags", `{}`},
+		{"null certification", "certification", `null`},
+		{"array certification", "certification", `[]`},
+		{"invalid certification modifier", "certification", `{"modified_by":42}`},
 		{"wrong metric total", "total_metrics", `"2"`},
 		{"numeric metric total", "total_metrics", `1`},
 		{"null metric total", "total_metrics", `null`},
@@ -271,5 +325,19 @@ func TestPublishCompactMarksCappedDecisionDetailsIncomplete(t *testing.T) {
 	}
 	if len(output.Plan.Metrics) != 11 || !output.Plan.ReviewComplete {
 		t.Fatal("compact projection mutated full output")
+	}
+}
+
+func TestPublishRejectedWriteRetainsEarlierMappings(t *testing.T) {
+	for _, write := range []int{1, 2} {
+		d := &publishDependencies{bundle: publishBundleFixture(), rejectWrite: write}
+		output, err := publish(context.Background(), d, publishInputFixture())
+		var failure *errs.Error
+		if !errors.As(err, &failure) || failure.Phase != errs.PhaseSubmission || failure.Outcome != errs.OutcomeNotApplied || output.Complete || d.writes != write || len(output.Mappings) != write-1 {
+			t.Errorf("write=%d mappings=%v failure=%+v", write, output.Mappings, failure)
+		}
+		if write == 2 && (output.Status != "partial" || len(output.Mappings) != 1 || output.Mappings[0].DestinationLUID != "new-definition") {
+			t.Fatalf("missing confirmed definition: %+v", output)
+		}
 	}
 }

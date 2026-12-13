@@ -1,10 +1,10 @@
 import type { TadxClient } from './cli.js';
 import { isArtifactKind, localArtifactKey, remoteArtifactKey, type EnvironmentProfile, type LocalArtifact, type Project, type RemoteArtifact, type SiteInventory, type Workspace, type WorkspaceInventory } from './model.js';
-import type { PanelArtifact, PanelSnapshot } from './panels.js';
+import type { PanelAction, PanelArtifact, PanelSnapshot } from './panels.js';
 
-export type ArtifactSelection =
+export type ArtifactSelection = { actions: PanelAction[] } & (
   | { location: 'remote'; environment: EnvironmentProfile; artifact: RemoteArtifact }
-  | { location: 'local'; workspace: Workspace; artifact: LocalArtifact };
+  | { location: 'local'; workspace: Workspace; artifact: LocalArtifact });
 
 type InventoryClient = Pick<TadxClient, 'environments' | 'workspaces' | 'siteInventory' | 'workspaceInventory'>;
 
@@ -22,7 +22,7 @@ export class Inventory {
   private generation = 0;
   private abort = new AbortController();
   private disposed = false;
-  private readonly loading = new Map<string, { promise: Promise<void>; controller: AbortController }>();
+  private readonly loading = new Map<string, { promise: Promise<boolean>; controller: AbortController }>();
   private readonly listeners = new Set<() => void>();
   private projection?: {
     environments: EnvironmentProfile[];
@@ -66,55 +66,71 @@ export class Inventory {
     this.sites.clear();
     this.locals.clear();
     const [environments, workspaces] = results;
-    this.environments = environments.status === 'fulfilled' ? environments.value : [];
-    this.workspaces = workspaces.status === 'fulfilled' ? workspaces.value : [];
-    if (environments.status === 'rejected') this.errors.set('sites', message(environments.reason));
-    if (workspaces.status === 'rejected') this.errors.set('workspaces', message(workspaces.reason));
-    if (!this.environments.some(item => item.alias === this.selectedSite)) {
-      this.selectedSite = this.environments.find(item => item.default)?.alias ?? (this.environments.length === 1 ? this.environments[0]?.alias : undefined);
+    const reads: Promise<boolean>[] = [];
+    if (environments.status === 'rejected') {
+      this.environments = [];
+      this.errors.set('sites', message(environments.reason));
+    } else {
+      this.environments = environments.value;
+      if (!this.environments.some(item => item.alias === this.selectedSite)) {
+        this.selectedSite = this.environments.find(item => item.default)?.alias ?? (this.environments.length === 1 ? this.environments[0]?.alias : undefined);
+      }
+      if (this.selectedSite) reads.push(this.loadSite(this.selectedSite));
     }
-    if (!this.workspaces.some(item => item.name === this.selectedWorkspace)) {
-      this.selectedWorkspace = this.workspaces.find(item => item.default)?.name ?? this.workspaces.find(item => item.available && item.manifestValid)?.name;
+    if (workspaces.status === 'rejected') {
+      this.workspaces = [];
+      this.errors.set('workspaces', message(workspaces.reason));
+    } else {
+      this.workspaces = workspaces.value;
+      if (!this.workspaces.some(item => item.name === this.selectedWorkspace)) {
+        this.selectedWorkspace = this.workspaces.find(item => item.default)?.name ?? this.workspaces.find(item => item.available && item.manifestValid)?.name;
+      }
+      if (this.selectedWorkspace) reads.push(this.loadWorkspace(this.selectedWorkspace));
     }
-    await Promise.allSettled([
-      ...(this.selectedSite ? [this.loadSite(this.selectedSite)] : []),
-      ...(this.selectedWorkspace ? [this.loadWorkspace(this.selectedWorkspace)] : []),
-    ]);
+    await Promise.allSettled(reads);
     if (generation !== this.generation) return;
     this.busy = false;
     this.changed();
   }
 
-  async selectSite(alias: string): Promise<void> {
+  selectSite(alias: string): Promise<boolean> {
     if (!this.environments.some(item => item.alias === alias)) throw new Error('The selected environment is no longer configured. Reload the inventory.');
     this.selectedSite = alias;
     this.changed();
-    await this.loadSite(alias);
+    return this.loadSite(alias);
   }
-  async selectWorkspace(name: string): Promise<void> {
+  selectWorkspace(name: string): Promise<boolean> {
     if (!this.workspaces.some(item => item.name === name)) throw new Error('The selected workspace is no longer registered. Reload the inventory.');
     this.selectedWorkspace = name;
     this.changed();
-    await this.loadWorkspace(name);
+    return this.loadWorkspace(name);
   }
-  loadSite(alias: string, reload = false): Promise<void> {
+  async reloadSite(alias: string): Promise<SiteInventory> {
+    const current = await this.loadSite(alias, true);
+    const site = this.sites.get(alias);
+    if (!current || !site) {
+      throw new Error(this.errors.get(`site:${alias}`) ?? 'The site inventory read was superseded. Try again.');
+    }
+    return site;
+  }
+  loadSite(alias: string, reload = false): Promise<boolean> {
     const key = `site:${alias}`;
-    if (!reload && this.sites.has(alias) && !this.loading.has(key)) return Promise.resolve();
+    if (!reload && this.sites.has(alias) && !this.loading.has(key)) return Promise.resolve(true);
     return this.load(key, reload, async signal => {
       const inventory = await this.client.siteInventory(alias, signal);
       return () => this.sites.set(alias, inventory);
-    });
+    }, () => this.sites.delete(alias));
   }
-  loadWorkspace(name: string, reload = false): Promise<void> {
+  loadWorkspace(name: string, reload = false): Promise<boolean> {
     const key = `workspace:${name}`;
-    if (!reload && this.locals.has(name) && !this.loading.has(key)) return Promise.resolve();
+    if (!reload && this.locals.has(name) && !this.loading.has(key)) return Promise.resolve(true);
     return this.load(key, reload, async signal => {
       const inventory = await this.client.workspaceInventory(name, signal);
       return () => this.locals.set(name, inventory);
-    });
+    }, () => this.locals.delete(name));
   }
-  private load(key: string, reload: boolean, read: (signal: AbortSignal) => Promise<() => unknown>): Promise<void> {
-    if (this.disposed) return Promise.resolve();
+  private load(key: string, reload: boolean, read: (signal: AbortSignal) => Promise<() => unknown>, onFailure: () => void): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
     const existing = this.loading.get(key);
     if (existing && !reload) return existing.promise;
     existing?.controller.abort();
@@ -124,12 +140,16 @@ export class Inventory {
     // Only the latest read for this source may publish, including when an old client ignores cancellation.
     const current = (): boolean => generation === this.generation && this.loading.get(key)?.promise === pending;
     const pending = read(signal).then(commit => {
-      if (current()) {
-        commit();
-        this.errors.delete(key);
-      }
+      if (!current()) return false;
+      commit();
+      this.errors.delete(key);
+      return true;
     }, error => {
-      if (current()) this.errors.set(key, message(error));
+      if (current()) {
+        onFailure();
+        this.errors.set(key, message(error));
+      }
+      return false;
     }).finally(() => {
       if (current()) {
         this.loading.delete(key);
@@ -141,16 +161,16 @@ export class Inventory {
   }
 
   selection(key: string): ArtifactSelection | undefined {
-    this.projectArtifacts();
-    return this.projection?.selections.get(key);
+    return this.projectArtifacts().selections.get(key);
   }
 
   transferSelection(keys: readonly string[], location: 'remote'): Extract<ArtifactSelection, { location: 'remote' }>[];
   transferSelection(keys: readonly string[], location: 'local'): Extract<ArtifactSelection, { location: 'local' }>[];
   transferSelection(keys: readonly string[], location: 'local' | 'remote'): ArtifactSelection[] {
     if (keys.length < 1 || keys.length > 100 || new Set(keys).size !== keys.length) throw new Error('Select 1 to 100 unique artifacts.');
+    const projection = this.projectArtifacts();
     const selections = keys.map(key => {
-      const selected = this.selection(key);
+      const selected = projection.selections.get(key);
       if (!selected) throw new Error('The selected artifact is unavailable. Reload the inventory and select it again.');
       return selected;
     });
@@ -163,10 +183,10 @@ export class Inventory {
     return selections;
   }
 
-  private projectArtifacts(): PanelArtifact[] {
+  private projectArtifacts() {
     const previous = this.projection;
     if (previous && previous.environments === this.environments && previous.workspaces === this.workspaces
-      && sameEntries(previous.sites, this.sites) && sameEntries(previous.locals, this.locals)) return previous.artifacts;
+      && sameEntries(previous.sites, this.sites) && sameEntries(previous.locals, this.locals)) return previous;
     const artifacts: PanelArtifact[] = [];
     const selections = new Map<string, ArtifactSelection>();
     for (const environment of this.environments) {
@@ -175,14 +195,15 @@ export class Inventory {
       const paths = projectPaths(inventory.projects);
       for (const artifact of inventory.artifacts) {
         const key = remoteArtifactKey(environment.alias, artifact);
-        selections.set(key, { location: 'remote', environment, artifact });
+        const actions: PanelAction[] = artifact.webpageUrl ? ['download', 'openRemote'] : ['download'];
+        selections.set(key, { location: 'remote', environment, artifact, actions });
         const stale = artifact.source?.stale || inventory.cache.stale;
         artifacts.push({
           key, name: artifact.name, kind: artifact.kind,
           sourceKind: 'sites', sourceId: environment.alias,
           location: artifact.projectPath ?? paths.get(artifact.projectId) ?? `Unknown project (${artifact.projectId || 'none'})`,
           state: stale ? 'Cached, stale' : 'Cached', description: artifact.description, updatedAt: artifact.updatedAt,
-          artifactId: artifact.id, actions: artifact.webpageUrl ? ['download', 'openRemote'] : ['download'],
+          artifactId: artifact.id, actions,
           metadata: [{ label: 'Environment', value: environment.alias }, { label: 'Observation', value: artifact.source?.observedAt ?? inventory.cache.generatedAt ?? 'Unknown' },
             { label: 'Local copies', value: 'Not correlated. Cached inventory does not expose authoritative site identity.' }],
         });
@@ -193,14 +214,14 @@ export class Inventory {
       if (!inventory) continue;
       for (const artifact of inventory.artifacts) {
         const key = localArtifactKey(workspace.name, artifact);
-        selections.set(key, { location: 'local', workspace: inventory.workspace, artifact });
         const manageable = !!artifact.path && ['clean', 'dirty'].includes(artifact.state);
-        const actions: PanelArtifact['actions'] = [];
+        const actions: PanelAction[] = [];
         if (manageable) {
           if (isArtifactKind(artifact.kind)) actions.push('upload');
           actions.push('move', 'delete', 'reveal', 'openMetadata');
         }
         if (manageable && artifact.canonicalPath) actions.push('openPayload');
+        selections.set(key, { location: 'local', workspace: inventory.workspace, artifact, actions });
         const metadata = [{ label: 'Workspace', value: workspace.name },
           { label: 'Baseline', value: artifact.state === 'clean' ? 'Unchanged since download. Remote equality is unknown.' : artifact.state === 'dirty' ? 'Changed since download. Remote equality is unknown.' : artifact.reason ?? artifact.state }];
         if (artifact.source?.serverOrigin) metadata.push({ label: 'Source server', value: artifact.source.serverOrigin });
@@ -213,24 +234,37 @@ export class Inventory {
       }
     }
     this.projection = { environments: this.environments, workspaces: this.workspaces, sites: new Map(this.sites), locals: new Map(this.locals), artifacts, selections };
-    return artifacts;
+    return this.projection;
+  }
+
+  private pending(key: string, selected: boolean): boolean {
+    // A new refresh clears in-flight reads before it rediscovers the selected sources.
+    return this.loading.has(key) || (this.busy && selected && !this.errors.has(key));
   }
 
   snapshot(operationBusy = false): PanelSnapshot {
-    const artifacts = this.projectArtifacts();
+    const { artifacts } = this.projectArtifacts();
     return {
       sources: {
         sites: this.environments.map(environment => {
           const inventory = this.sites.get(environment.alias);
-          return { id: environment.alias, label: environment.alias + (environment.default ? ' (default)' : ''),
-            description: environment.serverUrl, status: this.errors.has(`site:${environment.alias}`) ? 'Unavailable' : inventory ? cacheLabel(inventory) : 'Not loaded',
+          const key = `site:${environment.alias}`;
+          const selected = environment.alias === this.selectedSite;
+          return { id: environment.alias, selected, label: environment.alias + (environment.default ? ' (default)' : ''),
+            description: environment.serverUrl, status: this.errors.has(key) ? 'Unavailable' : inventory ? cacheLabel(inventory) : 'Not loaded',
+            pending: !inventory && this.pending(key, selected),
             complete: inventory?.complete, warnings: inventory?.warnings };
         }),
         workspaces: this.workspaces.map(workspace => {
           const inventory = this.locals.get(workspace.name);
-          return { id: workspace.name, label: workspace.name + (workspace.default ? ' (default)' : ''),
-            status: !workspace.available || !workspace.manifestValid ? 'Unavailable' : inventory ? inventory.scanComplete && !inventory.moreAvailable ? 'Scanned' : 'Partial scan' : 'Not loaded',
-            complete: inventory ? inventory.scanComplete && !inventory.moreAvailable : undefined,
+          const key = `workspace:${workspace.name}`;
+          const unavailable = !workspace.available || !workspace.manifestValid || this.errors.has(key);
+          const complete = inventory ? inventory.scanComplete && !inventory.moreAvailable : undefined;
+          const selected = workspace.name === this.selectedWorkspace;
+          return { id: workspace.name, selected, label: workspace.name + (workspace.default ? ' (default)' : ''),
+            status: unavailable ? 'Unavailable' : inventory ? complete ? 'Scanned' : 'Partial scan' : 'Not loaded',
+            pending: !inventory && this.pending(key, selected),
+            complete,
             warnings: inventory?.warnings ?? workspace.violations };
         }),
       }, artifacts, busy: this.busy || operationBusy, errors: [...this.errors.values()],

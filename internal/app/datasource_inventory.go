@@ -6,31 +6,14 @@ import (
 
 	"github.com/ahillspace/tadx/internal/cache"
 	"github.com/ahillspace/tadx/internal/commandhint"
+	"github.com/ahillspace/tadx/internal/errs"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
 	resourceproject "github.com/ahillspace/tadx/internal/resources/project"
 	tableaucache "github.com/ahillspace/tadx/internal/tableau/cache"
 	tableaudatasource "github.com/ahillspace/tadx/internal/tableau/datasource"
 )
 
-type datasourceDiscovery struct {
-	projects *resourceproject.DiscoveryPaths
-}
-
-func (c *remoteContentCommands) ListDatasources(ctx context.Context, input datasourceops.ListInput) (datasourceops.ListOutput, error) {
-	if input.Cursor != "" {
-		_, environment, err := c.runtime.environment(input.Environment, false)
-		if err != nil {
-			return datasourceops.ListOutput{}, err
-		}
-		input.Environment, input.Site = environment.Alias, environment.SiteContentURL
-	}
-	if err := datasourceops.ValidateListInput(input); err != nil {
-		return datasourceops.ListOutput{}, err
-	}
-	return c.listDatasources(ctx, input, &datasourceDiscovery{})
-}
-
-func (c *remoteContentCommands) listDatasources(ctx context.Context, input datasourceops.ListInput, discovery *datasourceDiscovery) (result datasourceops.ListOutput, resultErr error) {
+func (c *remoteContentCommands) ListDatasources(ctx context.Context, input datasourceops.ListInput) (result datasourceops.ListOutput, resultErr error) {
 	if input.Cursor != "" {
 		_, environment, err := c.runtime.environment(input.Environment, false)
 		if err != nil {
@@ -59,9 +42,10 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 		}
 		return output, err
 	}
-	filter, err := tableaudatasource.ListFilter(tableaudatasource.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Type: input.Type, Tag: input.Tag, UpdatedAfter: input.UpdatedAfter, UpdatedBefore: input.UpdatedBefore})
+	request := tableaudatasource.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Type: input.Type, Tag: input.Tag, UpdatedAfter: input.UpdatedAfter, UpdatedBefore: input.UpdatedBefore}
+	filter, err := tableaudatasource.ListFilter(request)
 	if err != nil {
-		return datasourceops.ListOutput{}, err
+		return datasourceops.ListOutput{}, errs.New(errs.KindUsage, err.Error())
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -69,13 +53,36 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 
-	if input.All && input.ProjectLUID != "" {
-		if discovery.projects == nil {
-			discovery.projects = resourceproject.NewDiscoveryPaths(connection.projects)
+	if input.ProjectLUID != "" && (input.All || input.Limit > 1000) {
+		observedAt := c.runtime.now().UTC()
+		request.PageSize = projectSnapshotSize(input.Limit)
+		snapshot, err := connection.datasources.CollectProjectDatasources(ctx, request)
+		if err != nil {
+			if input.All {
+				return datasourceops.ListOutput{}, inventoryRefreshError("datasource.list", input.Environment, input.Site, err)
+			}
+			return datasourceops.ListOutput{}, err
 		}
-		output, err := datasourceops.List(ctx, datasourceListReader{adapter: connection.datasources, projects: discovery.projects}, input)
+		output, err := datasourceops.List(ctx, datasourceListReader{snapshot: &snapshot, projects: connection.projects}, input)
 		if err != nil {
 			return output, err
+		}
+		if input.All {
+			entries := make([]cache.ResourceEntry, len(output.Datasources))
+			for i, item := range output.Datasources {
+				entries[i], err = resourceEntry(input.Environment, input.Site, "datasource", item.LUID, item.Name, item.ProjectPath, item.OwnerLUID, "summary", observedAt, item)
+				if err != nil {
+					break
+				}
+			}
+			if err == nil {
+				err = c.runtime.cacheStore(connection.environment).UpsertResources(ctx, entries)
+			}
+			if err != nil {
+				output.Source = liveInventoryWarningSource(observedAt)
+				output.Help = append(output.Help, inventoryRefreshWarningHelp)
+				return output, nil
+			}
 		}
 		output.Source = liveSource(c.runtime.now)
 		return output, nil
@@ -100,10 +107,7 @@ func (c *remoteContentCommands) listDatasources(ctx context.Context, input datas
 		}
 		return output, nil
 	}
-	if discovery.projects == nil {
-		discovery.projects = resourceproject.NewDiscoveryPaths(connection.projects)
-	}
-	output, err := datasourceops.List(ctx, datasourceListReader{adapter: connection.datasources, projects: discovery.projects}, input)
+	output, err := datasourceops.List(ctx, datasourceListReader{adapter: connection.datasources, projects: connection.projects}, input)
 	if err != nil {
 		return output, err
 	}
@@ -128,21 +132,24 @@ func (c *remoteContentCommands) InspectDatasource(ctx context.Context, input dat
 		}
 		return output, err
 	}
-	connection, err := c.connect(ctx, input.Environment, false)
+	connection, err := c.runtime.tableauConnection(ctx, input.Environment, false)
 	if err != nil {
 		return datasourceops.InspectOutput{}, remoteSetupError("datasource.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := datasourceops.Inspect(ctx, connection.datasources, input)
+	clients := c.runtime.clients(connection)
+	output, err := datasourceops.Inspect(ctx, resourcedatasource.NewAdapterWithProjectResolver(clients.datasources, clients.projectDiscovery), input)
 	if err != nil {
 		return output, err
 	}
-	upstream, upstreamErr := connection.metadataAssets.DatasourceUpstream(ctx, output.Datasource.LUID)
-	if upstreamErr != nil {
-		// A Metadata API permission/license failure does not erase the REST result.
-		output.Datasource.Upstream = &datasourceops.Upstream{Status: "unavailable", Help: commandhint.Environment(input.Environment, "catalog", "audit", "--type", "datasource", "--id", output.Datasource.LUID)}
+	upstream, upstreamErr := clients.metadataAssets.DatasourceUpstream(ctx, output.Datasource.LUID)
+	if upstreamErr != nil && len(upstream.Databases) == 0 && len(upstream.Tables) == 0 {
+		output.Datasource.Upstream = &datasourceops.Upstream{Status: "unavailable"}
 	} else {
 		output.Datasource.Upstream = &datasourceops.Upstream{Status: "observed", Databases: upstream.Databases, Tables: upstream.Tables, Complete: upstream.Complete, ObservedAt: upstream.ObservedAt}
+	}
+	if upstreamErr != nil {
+		output.Datasource.Upstream.Help = commandhint.Environment(input.Environment, "catalog", "audit", "--type", "datasource", "--id", output.Datasource.LUID)
 	}
 	observedAt := c.runtime.now().UTC()
 	output.Source = liveSource(c.runtime.now)
@@ -155,19 +162,28 @@ func (c *remoteContentCommands) InspectDatasource(ctx context.Context, input dat
 
 type datasourceListReader struct {
 	adapter  *resourcedatasource.Adapter
-	projects interface {
-		ResolveProjectPaths(context.Context, []string) (map[string]string, error)
-	}
+	snapshot *resourcedatasource.Page
+	projects *resourceproject.Adapter
 }
 
 func (r datasourceListReader) ListDatasources(ctx context.Context, input datasourceops.ListPageRequest) (datasourceops.ListPage, error) {
-	page, err := r.adapter.ListDatasources(ctx, tableaudatasource.ListRequest{
-		PageNumber: input.PageNumber, PageSize: input.PageSize, Name: input.Name, OwnerName: input.OwnerName,
-		ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Type: input.Type, Tag: input.Tag,
-		UpdatedAfter: input.UpdatedAfter, UpdatedBefore: input.UpdatedBefore,
-	})
-	if err != nil {
-		return datasourceops.ListPage{}, err
+	var page resourcedatasource.Page
+	var err error
+	if r.snapshot != nil {
+		items, err := projectSnapshotPage(r.snapshot.Items, input.PageNumber, input.PageSize)
+		if err != nil {
+			return datasourceops.ListPage{}, err
+		}
+		page = resourcedatasource.Page{Number: input.PageNumber, Size: input.PageSize, Total: r.snapshot.Total, Items: items, RequestID: r.snapshot.RequestID}
+	} else {
+		page, err = r.adapter.ListDatasources(ctx, tableaudatasource.ListRequest{
+			PageNumber: input.PageNumber, PageSize: input.PageSize, Name: input.Name, OwnerName: input.OwnerName,
+			ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Type: input.Type, Tag: input.Tag,
+			UpdatedAfter: input.UpdatedAfter, UpdatedBefore: input.UpdatedBefore,
+		})
+		if err != nil {
+			return datasourceops.ListPage{}, err
+		}
 	}
 	paths := map[string]string{}
 	if r.projects != nil && len(page.Items) > 0 {

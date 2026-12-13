@@ -25,25 +25,20 @@ func TestValidationBeforeRead(t *testing.T) {
 		t.Fatalf("invalid input contacted reader: %v", e)
 	}
 }
-func TestBoundedOrderedListAndDuplicateRejection(t *testing.T) {
+func TestBoundedOrderedList(t *testing.T) {
 	v := value.ContentLabel{LUID: "label-1", Type: "table", TargetLUID: "table-1", Value: "Warning"}
 	r := &listReaderStub{items: []value.ContentLabel{v}}
 	out, e := contentlabel.List(context.Background(), r, contentlabel.ListInput{Type: "table", TargetID: "table-1"})
 	if e != nil || out.Returned != 1 {
 		t.Fatalf("list: %+v %v", out, e)
 	}
-	r.items = append(r.items, v)
-	if _, e := contentlabel.List(context.Background(), r, contentlabel.ListInput{Type: "table", TargetID: "table-1"}); e == nil {
-		t.Fatal("duplicate identity accepted")
-	}
-	r.items = r.items[:1]
 	for i := 0; i < 21; i++ {
 		copy := v
 		copy.LUID = string(rune('a' + i))
 		r.items = append(r.items, copy)
 	}
 	out, e = contentlabel.List(context.Background(), r, contentlabel.ListInput{Type: "table", TargetID: "table-1"})
-	if e != nil || out.Returned != 20 || !out.MoreAvailable {
+	if e != nil || out.Returned != 20 || !out.MoreAvailable || out.Items[0].LUID != "a" {
 		t.Fatalf("limit: %+v %v", out, e)
 	}
 }
@@ -73,19 +68,11 @@ func (listFailingReader) GetLabels(context.Context, value.LabelTarget, []string)
 
 func TestFailureRetainsRequestedTargetWithoutFabricatedItems(t *testing.T) {
 	out, err := contentlabel.List(t.Context(), listFailingReader{}, contentlabel.ListInput{Type: "table", TargetID: "table-1", Categories: []string{"warning"}})
-	if err == nil || out.Target.Type != "table" || out.Target.TargetID != "table-1" {
+	if err == nil || out.Status != "failed" || out.Target.Type != "table" || out.Target.TargetID != "table-1" {
 		t.Fatalf("failure lost requested target: %+v %v", out, err)
 	}
 	encoded, marshalErr := json.Marshal(out.CompactOutput())
-	if marshalErr != nil || string(encoded) == "" || string(encoded) != `{"status":"listed","target":{"type":"table","target_id":"table-1","categories":["warning"]},"returned":0,"more_available":false,"total":0}` {
+	if marshalErr != nil || string(encoded) == "" || string(encoded) != `{"status":"failed","target":{"type":"table","target_id":"table-1","categories":["warning"]},"returned":0,"more_available":false,"total":0}` {
 		t.Fatalf("failure fabricated or changed compact payload: %s (%v)", encoded, marshalErr)
-	}
-}
-
-func TestNativeDatasourceTypeIsCanonicalized(t *testing.T) {
-	r := &listReaderStub{items: []value.ContentLabel{{LUID: "label-1", Type: "DATASOURCE", TargetLUID: "source-1", Value: "Warning"}}}
-	out, err := contentlabel.List(t.Context(), r, contentlabel.ListInput{Type: "datasource", TargetID: "source-1"})
-	if err != nil || len(out.Items) != 1 || out.Items[0].Type != "datasource" {
-		t.Fatalf("native datasource type rejected: %+v %v", out, err)
 	}
 }

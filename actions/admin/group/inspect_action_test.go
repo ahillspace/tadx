@@ -31,6 +31,10 @@ func TestFullOutputKeepsExplicitlyRequestedMembers(t *testing.T) {
 	if len(full.Group.Members) != len(members) || full.Group.MembersOmitted != 0 {
 		t.Fatalf("full members = %d omitted=%d, want %d and 0", len(full.Group.Members), full.Group.MembersOmitted, len(members))
 	}
+	full.Group.Members[0].LUID = "changed"
+	if members[0].LUID == "changed" {
+		t.Fatal("full projection modified the original members")
+	}
 	compact, err := json.Marshal(out.CompactOutput())
 	if err != nil || strings.Count(string(compact), `"luid":`) != len(members)+1 {
 		t.Fatalf("compact explicit members were lost: %s err=%v", compact, err)
@@ -47,7 +51,7 @@ func TestEmptyRequestedMembersAndUnreportedSettingRemainExplicit(t *testing.T) {
 		t.Fatalf("missing observed empty membership: %s", compact)
 	}
 	full, _ := json.Marshal(out.FullOutput())
-	if !strings.Contains(string(full), `"external_user_enabled_state":"not_reported"`) {
+	if !strings.Contains(string(full), `"members":[]`) || !strings.Contains(string(full), `"external_user_enabled_state":"not_reported"`) {
 		t.Fatalf("missing omitted-setting evidence: %s", full)
 	}
 }
@@ -61,5 +65,9 @@ func TestFullOutputBoundsUnrequestedMembers(t *testing.T) {
 	full := out.FullOutput().(action.InspectFullResult)
 	if len(full.Group.Members) != 100 || full.Group.MembersOmitted != 101 {
 		t.Fatalf("full members = %d omitted=%d, want 100 and 101", len(full.Group.Members), full.Group.MembersOmitted)
+	}
+	full.Group.Members[0].LUID = "changed"
+	if members[0].LUID != "" {
+		t.Fatal("bounded projection modified the original members")
 	}
 }

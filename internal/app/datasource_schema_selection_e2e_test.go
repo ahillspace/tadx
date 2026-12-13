@@ -139,3 +139,61 @@ func runSchemaSelection(t *testing.T, options app.Options, args ...string) datas
 	}
 	return result
 }
+
+func TestDatasourceSchemaPreservesCompleteObservationThroughCLI(t *testing.T) {
+	var malformed atomic.Bool
+	server := tableauFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if diagnosticSignIn(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case "/api/3.29/auth/signout":
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/3.29/sites/site-1/datasources/ds-1":
+			_, _ = io.WriteString(w, `<tsResponse><datasource id="ds-1" name="Sales"><project id="p1" name="Orders"/></datasource></tsResponse>`)
+		case "/api/v1/vizql-data-service/read-metadata":
+			if malformed.Load() {
+				_, _ = io.WriteString(w, `{"data":[{"fieldName":"Cost"},{"fieldCaption":"Sales"}]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"data":[{"fieldName":"Sales"},{"fieldName":"Cost"}]}`)
+		case "/api/v1/vizql-data-service/describe-datasource":
+			_, _ = io.WriteString(w, `{"fieldGroups":[{"fields":[{"name":"Cost"},{"name":" "}]}]}`)
+		case "/api/metadata/graphql":
+			if malformed.Load() {
+				w.Header().Set("X-Tableau-Request-Id", "failed-fallback")
+				_, _ = io.WriteString(w, `{"errors":[{"message":"unavailable"}]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"data":{"parents":{"nodes":[{"id":"ds-meta","luid":"ds-1","name":"Sales","items":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[
+				{"id":"sales","name":"Sales","fullyQualifiedName":"[Sales]","description":"Revenue","upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}},
+				{"id":"cost","name":"Cost","fullyQualifiedName":"[Cost]","description":"Expenses","upstreamColumnsConnection":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}
+			]}}]}}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	options := diagnosticOptions(t, server)
+	args := []string{"content", "datasource", "schema", "--env", "test", "--id", "ds-1", "--full"}
+	first := runSchemaSelection(t, options, append(args, "--descriptions", "--limit", "1")...)
+	if first.Page.Total != 2 || !first.Page.MoreAvailable || len(first.Fields) != 1 || first.Fields[0].ID != "Cost" || first.Fields[0].Metadata == nil || first.Fields[0].Metadata.Description == nil || *first.Fields[0].Metadata.Description != "Expenses" {
+		t.Fatalf("first page: %+v", first)
+	}
+
+	malformed.Store(true)
+	var diagnostic bytes.Buffer
+	exit := app.Run(t.Context(), append(args, "--all", "--json"), &diagnostic, options)
+	if exit == 0 || !strings.Contains(diagnostic.String(), "datasource.schema.read") || !strings.Contains(diagnostic.String(), "failed-fallback") {
+		t.Fatalf("incomplete refresh: exit=%d output=%s", exit, diagnostic.String())
+	}
+	cached := runSchemaSelection(t, options, append(args, "--cache", "--all")...)
+	if len(cached.Fields) != 2 || cached.Fields[1].ID != "Sales" {
+		t.Fatalf("failed refresh replaced the complete observation: %+v", cached)
+	}
+	second := runSchemaSelection(t, options, append(args, "--cache", "--descriptions", "--field-id", "Sales")...)
+	if len(second.Fields) != 1 || second.Fields[0].Metadata == nil || second.Fields[0].Metadata.Description == nil || *second.Fields[0].Metadata.Description != "Revenue" {
+		t.Fatalf("off-page metadata missing from cache: %+v", second)
+	}
+}

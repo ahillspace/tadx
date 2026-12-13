@@ -109,14 +109,13 @@ func (o InspectOutput) render(full bool) any {
 		if o.Operation.Alive && o.Operation.Activity != "" {
 			object["activity"] = o.Operation.Activity
 		}
+		accepted := o.Operation.Unmatched
 		if o.Status == "interrupted" {
 			object["status"] = o.Status
-			// Acceptance can be saved before a batch item result. Preserve
-			// these independently confirmed jobs even if the last aggregate
-			// still shows an unfinished item; never infer whole-run success.
-			if len(o.Operation.Items) > 0 {
-				object["accepted_jobs"] = renderOperationItems(o.Operation.Items, o.Operation.Operation, full)
-			}
+			accepted = o.Operation.Items
+		}
+		if len(accepted) > 0 {
+			object["accepted_jobs"] = renderOperationItems(accepted, o.Operation.Operation, full)
 		}
 		if full {
 			object["tracking"] = map[string]any{"phase": o.Operation.Phase, "worker_alive": o.Operation.Alive, "requested_at": o.Operation.RequestedAt, "started_at": o.Operation.StartedAt, "worker_finished_at": o.Operation.FinishedAt, "worker_exit_code": o.Operation.ExitCode}
@@ -129,6 +128,9 @@ func operationSnapshot(snapshot any, operation OperationView, full bool) any {
 	result := map[string]any{}
 	if value, ok := snapshot.(map[string]any); ok {
 		for key, item := range value {
+			if !full && (key == "full_result" || key == "diagnostics") {
+				continue
+			}
 			result[key] = item
 		}
 	} else if snapshot != nil {
@@ -155,9 +157,6 @@ func operationSnapshot(snapshot any, operation OperationView, full bool) any {
 		if _, hasResult := result["result"]; !hasResult {
 			result["items"] = renderOperationItems(operation.Items, operation.Operation, full)
 		}
-	}
-	if !full {
-		return compactSnapshot(result)
 	}
 	return result
 }
@@ -215,23 +214,6 @@ func renderOperationItems(items []OperationItem, operation string, full bool) []
 		projected[index] = value
 	}
 	return projected
-}
-
-func compactSnapshot(snapshot any) any {
-	if snapshot == nil {
-		return nil
-	}
-	if value, ok := snapshot.(map[string]any); ok {
-		projected := make(map[string]any, len(value))
-		for key, item := range value {
-			if key == "full_result" || key == "diagnostics" {
-				continue
-			}
-			projected[key] = item
-		}
-		return projected
-	}
-	return snapshot
 }
 
 func jobError(id string, kind errs.Kind, input InspectInput, summary string, cause error) error {

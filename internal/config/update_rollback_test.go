@@ -131,3 +131,35 @@ func TestUpdateWithPostSaveRestoresConfigurationWhenExternalCommitFails(t *testi
 		t.Fatalf("CredentialRef = %q, want original", got)
 	}
 }
+
+func TestUpdateWithPostSaveRestoresOriginalYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	original := `version: 1
+default_workspace: ` + quoteYAML(filepath.Join(t.TempDir(), "legacy")) + `
+environments:
+  shared: &shared
+    url: https://example.test
+    auth: {type: pat}
+  dev:
+    <<: *shared
+    site_content_url: dev
+`
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commitErr := errors.New("external commit failed")
+	_, err := config.UpdateWithPostSave(path, false, func(current config.Config) (config.Config, func() error, error) {
+		current.DefaultEnvironment = "dev"
+		return current, func() error { return commitErr }, nil
+	})
+	if !errors.Is(err, commitErr) {
+		t.Fatalf("UpdateWithPostSave() error = %v", err)
+	}
+	restored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(restored) != original {
+		t.Fatalf("rollback changed the original YAML:\n%s", restored)
+	}
+}

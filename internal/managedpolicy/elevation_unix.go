@@ -27,14 +27,14 @@ type unixInstallReceipt struct {
 
 // The helper accepts only a directory and a built-in template. It does not load
 // user configuration, accept policy payloads, or dispatch arbitrary commands.
-func RunInstallHelper(args []string, definitions []capability.Definition) (bool, int) {
+func RunInstallHelper(args []string, definitions func() []capability.Definition) (bool, int) {
 	if len(args) == 0 || args[0] != installHelperArgument {
 		return false, 0
 	}
 	if len(args) != 3 || os.Geteuid() != 0 {
 		return true, 1
 	}
-	out, err := runUnixInstall(context.Background(), InstallOptions{Directory: args[1], Template: args[2]}, definitions, true, nil, unixLocatorPath(), defaultUnixPolicyPath())
+	out, err := runUnixInstall(context.Background(), InstallOptions{Directory: args[1], Template: args[2]}, definitions(), true, nil, unixLocatorPath(), defaultUnixPolicyPath())
 	receipt := unixInstallReceipt{Result: out}
 	if err != nil {
 		receipt.Error = err.Error()
@@ -92,7 +92,7 @@ func elevateUnixInstall(ctx context.Context, out InstallResult) (InstallResult, 
 	}
 	// Once launched, wait for the committing helper even if the caller cancels.
 	waitErr := cmd.Wait()
-	return decodeUnixInstallReceipt(out, receipt.Bytes(), receipt.overflow, waitErr)
+	return decodeUnixInstallReceipt(out, receipt.buffer.Bytes(), receipt.overflow, waitErr)
 }
 
 func inspectUnixExecutableAt(dir int, name string) (bool, error) {
@@ -105,18 +105,19 @@ func inspectUnixExecutableAt(dir int, name string) (bool, error) {
 }
 
 type boundedReceipt struct {
-	bytes.Buffer
+	// Embedding bytes.Buffer would let os/exec bypass Write via ReadFrom.
+	buffer   bytes.Buffer
 	overflow bool
 }
 
 func (b *boundedReceipt) Write(data []byte) (int, error) {
 	size := len(data)
-	remaining := maxInstallReceipt - b.Len()
+	remaining := maxInstallReceipt - b.buffer.Len()
 	if len(data) > remaining {
 		b.overflow = true
 		data = data[:remaining]
 	}
-	_, _ = b.Buffer.Write(data)
+	_, _ = b.buffer.Write(data)
 	return size, nil
 }
 

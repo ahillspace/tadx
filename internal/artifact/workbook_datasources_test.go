@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -119,13 +120,103 @@ func TestReadWorkbookDatasourcesStopsWhenCancelled(t *testing.T) {
 }
 
 func TestReadNativeWorkbookReportsDatasources(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "Sales.twb")
-	if err := os.WriteFile(path, []byte(workbookDatasourceFixture), 0o600); err != nil {
-		t.Fatal(err)
+	want := []WorkbookDatasource{{Caption: "Sales & Margin", ContentURL: "SalesMargin"}, {Caption: "Orders", ContentURL: "Orders"}}
+	for name, content := range map[string][]byte{"Sales.twb": []byte(workbookDatasourceFixture), "Sales.twbx": workbookPackageFixture(t, workbookDatasourceFixture)} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			native, err := ReadNative(t.Context(), path, "workbook")
+			sum := sha256.Sum256(content)
+			if err != nil || !reflect.DeepEqual(native.Datasources, want) || native.Size != int64(len(content)) || native.Fingerprint != "sha256:"+hex.EncodeToString(sum[:]) {
+				t.Fatalf("native=%#v err=%v", native, err)
+			}
+		})
 	}
-	native, err := ReadNative(context.Background(), path, "workbook")
-	if err != nil || len(native.Datasources) != 2 || native.Datasources[0].ContentURL != "SalesMargin" {
-		t.Fatalf("native=%#v err=%v", native, err)
+}
+
+func TestWorkbookReadersPreserveUTF8BOM(t *testing.T) {
+	const body = "<workbook><datasources><datasource>" + fixtureLiveConnection + "</connection></datasource></datasources><title>A\ufeffB</title></workbook>"
+	want := []WorkbookDatasource{{ContentURL: "SalesMargin"}}
+	for label, prefix := range map[string]string{"root": "\ufeff", "declaration": "\ufeff<?xml version='1.0'?>\r\n"} {
+		source := prefix + body
+		expected := strings.Replace(source, "dbname='SalesMargin'", "dbname='SalesMargin_1'", 1)
+		for name, content := range map[string][]byte{"Sales.twb": []byte(source), "Sales.twbx": workbookPackageFixture(t, source)} {
+			t.Run(label+"/"+name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), name)
+				if err := os.WriteFile(path, content, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				request := workbookRewriteRequest(t, path, "https://tableau.example.com", "source-site")
+				native, err := ReadNative(t.Context(), path, "workbook")
+				if err != nil || !reflect.DeepEqual(native.Datasources, want) || native.Fingerprint != request.Fingerprint || native.Size != request.Size {
+					t.Errorf("native=%#v err=%v", native, err)
+				}
+				if refs, err := ReadWorkbookDatasources(t.Context(), name, path); err != nil || !reflect.DeepEqual(refs, want) {
+					t.Errorf("references=%#v err=%v", refs, err)
+				}
+				rewritten, err := RewriteWorkbookDatasources(t.Context(), request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == "Sales.twb" {
+					assertRewrittenFile(t, rewritten, filepath.Dir(path), expected)
+					return
+				}
+				archive, err := zip.OpenReader(rewritten.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer archive.Close()
+				got, err := fs.ReadFile(archive, "Sales.twb")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != expected {
+					t.Fatalf("rewritten workbook=%q want=%q", got, expected)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkbookReadersRequireOneCompleteRoot(t *testing.T) {
+	for _, test := range []struct{ name, body string }{
+		{"empty", ""},
+		{"BOM only", "\ufeff"},
+		{"double BOM", "\ufeff\ufeff<workbook/>"},
+		{"displaced BOM", " \ufeff<workbook/>"},
+		{"BOM after comment", "<!-- header -->\ufeff<workbook/>"},
+		{"encoded BOM", "&#xFEFF;<workbook/>"},
+		{"CDATA BOM", "<![CDATA[\ufeff]]><workbook/>"},
+		{"BOM then text", "\ufeffextra<workbook/>"},
+		{"trailing BOM", "<workbook/>\ufeff"},
+		{"comment only", "<!-- no workbook -->"},
+		{"wrong root", "<datasource/>"},
+		{"unclosed", "<workbook>"},
+		{"second root", workbookDatasourceFixture + "<workbook/>"},
+		{"leading text", "extra" + workbookDatasourceFixture},
+		{"trailing text", workbookDatasourceFixture + "extra"},
+	} {
+		for name, content := range map[string][]byte{"Sales.twb": []byte(test.body), "Sales.twbx": workbookPackageFixture(t, test.body)} {
+			t.Run(test.name+"/"+name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), name)
+				if err := os.WriteFile(path, content, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if native, err := ReadNative(t.Context(), path, "workbook"); err == nil || native.Fingerprint != "" || len(native.Datasources) != 0 {
+					t.Errorf("native=%#v err=%v", native, err)
+				}
+				if refs, err := ReadWorkbookDatasources(t.Context(), name, path); err == nil || len(refs) != 0 {
+					t.Errorf("references=%#v err=%v", refs, err)
+				}
+				request := workbookRewriteRequest(t, path, "https://target.example.com", "target-site")
+				if rewritten, err := RewriteWorkbookDatasources(t.Context(), request); err == nil || rewritten.Path != "" || !strings.Contains(err.Error(), "workbook definition") {
+					t.Errorf("rewrite=%#v err=%v", rewritten, err)
+				}
+			})
+		}
 	}
 }
 

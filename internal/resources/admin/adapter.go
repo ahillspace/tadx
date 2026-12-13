@@ -4,8 +4,7 @@ package admin
 import (
 	"cmp"
 	"context"
-	"fmt"
-	"reflect"
+	"errors"
 	"slices"
 	"strings"
 
@@ -56,7 +55,7 @@ func (a *Adapter) ListUsers(ctx context.Context, input tableau.ListUsersRequest)
 	if err != nil {
 		return tableau.UserPage{}, err
 	}
-	if err := mergeUsers(make(map[string]tableau.User), page.Items); err != nil {
+	if err := validateListIDs(page.Items, func(item tableau.User) string { return item.LUID }); err != nil {
 		return tableau.UserPage{}, err
 	}
 	return page, nil
@@ -120,36 +119,75 @@ func (a *Adapter) ListGroups(ctx context.Context, input tableau.ListGroupsReques
 	if err != nil {
 		return tableau.GroupPage{}, err
 	}
-	if err := mergeGroups(make(map[string]tableau.Group), page.Items); err != nil {
+	if err := validateListIDs(page.Items, func(item tableau.Group) string { return item.LUID }); err != nil {
 		return tableau.GroupPage{}, err
 	}
 	return page, nil
 }
 
 func (a *Adapter) ResolveGroup(ctx context.Context, selector GroupSelector, includeMembers bool) (GroupDetail, error) {
+	return a.resolveGroup(ctx, selector, includeMembers, nil)
+}
+
+type groupIndex map[string]tableau.Group
+
+func (a *Adapter) indexGroups(ctx context.Context) (groupIndex, error) {
+	items, err := a.groupInventory(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	byID := make(groupIndex, len(items))
+	for _, item := range items {
+		byID[item.LUID] = item
+	}
+	return byID, nil
+}
+
+func (a *Adapter) resolveGroup(ctx context.Context, selector GroupSelector, includeMembers bool, shared *inspectionRead[groupIndex]) (GroupDetail, error) {
 	if err := a.authorize("admin.group.inspect"); err != nil {
 		return GroupDetail{}, err
 	}
-	items, err := a.allGroups(ctx)
-	if err != nil {
-		return GroupDetail{}, err
-	}
-	candidates := make([]identity.Candidate, len(items))
-	byLUID := make(map[identity.LUID]tableau.Group, len(items))
-	for i, item := range items {
-		candidates[i] = identity.Candidate{LUID: identity.LUID(item.LUID), Name: item.Name}
-		byLUID[candidates[i].LUID] = item
-	}
-	resolved, err := identity.Resolve(identity.Selector{LUID: identity.LUID(selector.LUID), Name: selector.Name}, candidates)
-	if err != nil {
-		return GroupDetail{}, err
-	}
-	detail := GroupDetail{Group: byLUID[resolved.LUID]}
-	if includeMembers {
-		detail.Members, err = a.allMembers(ctx, detail.Group.LUID)
+	var group tableau.Group
+	if selector.LUID != "" {
+		var groups groupIndex
+		var err error
+		if shared == nil {
+			groups, err = a.indexGroups(ctx)
+		} else {
+			groups, err = shared.get(ctx, func() (groupIndex, error) { return a.indexGroups(ctx) })
+		}
 		if err != nil {
 			return GroupDetail{}, err
 		}
+		var found bool
+		group, found = groups[selector.LUID]
+		if !found {
+			return GroupDetail{}, &identity.ResolutionError{Kind: identity.ResolutionNotFound, Selector: identity.Selector{LUID: identity.LUID(selector.LUID)}}
+		}
+	} else {
+		items, err := a.groupInventory(ctx, selector.Name)
+		if err != nil {
+			return GroupDetail{}, err
+		}
+		candidates := make([]identity.Candidate, len(items))
+		byLUID := make(map[identity.LUID]tableau.Group, len(items))
+		for i, item := range items {
+			candidates[i] = identity.Candidate{LUID: identity.LUID(item.LUID), Name: item.Name}
+			byLUID[candidates[i].LUID] = item
+		}
+		resolved, err := identity.Resolve(identity.Selector{Name: selector.Name}, candidates)
+		if err != nil {
+			return GroupDetail{}, err
+		}
+		group = byLUID[resolved.LUID]
+	}
+	detail := GroupDetail{Group: group}
+	if includeMembers {
+		members, err := a.allMembers(ctx, group.LUID)
+		if err != nil {
+			return detail, err
+		}
+		detail.Members = members
 	}
 	return detail, nil
 }
@@ -158,7 +196,7 @@ func (a *Adapter) GroupExists(ctx context.Context, exactName string) (bool, erro
 	if err := a.authorize("admin.group.inspect"); err != nil {
 		return false, err
 	}
-	items, err := a.allGroups(ctx)
+	items, err := a.groupInventory(ctx, exactName)
 	if err != nil {
 		return false, err
 	}
@@ -168,13 +206,6 @@ func (a *Adapter) GroupExists(ctx context.Context, exactName string) (bool, erro
 		}
 	}
 	return false, nil
-}
-
-func (a *Adapter) GetPermissions(ctx context.Context, input tableau.PermissionRequest) (tableau.PermissionSet, error) {
-	if err := a.authorize("admin.permission.inspect"); err != nil {
-		return tableau.PermissionSet{}, err
-	}
-	return a.client.GetPermissions(ctx, input)
 }
 
 func (a *Adapter) CreateUser(ctx context.Context, input tableau.CreateUserRequest) (tableau.User, error) {
@@ -213,6 +244,13 @@ func (a *Adapter) DeleteGroup(ctx context.Context, luid string) (tableau.Mutatio
 	}
 	return a.client.DeleteGroup(ctx, luid)
 }
+func (a *Adapter) GroupMembers(ctx context.Context, groupLUID string) ([]tableau.User, error) {
+	if err := a.authorize("admin.group.inspect"); err != nil {
+		return nil, err
+	}
+	return a.allMembers(ctx, groupLUID)
+}
+
 func (a *Adapter) AddGroupUser(ctx context.Context, groupLUID, userLUID string) (tableau.MutationResult, error) {
 	if err := a.authorize("admin.group.member.add"); err != nil {
 		return tableau.MutationResult{}, err
@@ -227,21 +265,23 @@ func (a *Adapter) RemoveGroupUser(ctx context.Context, groupLUID, userLUID strin
 }
 
 func (a *Adapter) userInventory(ctx context.Context, name string) ([]tableau.User, error) {
-	items, err := paging.CollectBounded(ctx, resolutionPageSize, maxResolutionPages, func(ctx context.Context, state paging.State) (paging.Page[tableau.User], error) {
+	return paging.CollectBounded(ctx, resolutionPageSize, maxResolutionPages, func(ctx context.Context, state paging.State) (paging.Page[tableau.User], error) {
 		page, err := a.client.ListUsers(ctx, tableau.ListUsersRequest{PageNumber: state.Number, PageSize: state.Size, Name: name})
+		for i := range page.Items {
+			page.Items[i].RequestID = page.RequestID
+		}
 		return paging.Page[tableau.User]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Items}, err
 	}, func(item tableau.User) string { return item.LUID })
-	slices.SortFunc(items, func(a, b tableau.User) int { return cmp.Compare(a.LUID, b.LUID) })
-	return items, err
 }
 
-func (a *Adapter) allGroups(ctx context.Context) ([]tableau.Group, error) {
-	items, err := paging.CollectBounded(ctx, resolutionPageSize, maxResolutionPages, func(ctx context.Context, state paging.State) (paging.Page[tableau.Group], error) {
-		page, err := a.client.ListGroups(ctx, tableau.ListGroupsRequest{PageNumber: state.Number, PageSize: state.Size})
+func (a *Adapter) groupInventory(ctx context.Context, name string) ([]tableau.Group, error) {
+	if _, err := tableau.GroupListFilter(tableau.ListGroupsRequest{Name: name}); err != nil {
+		name = ""
+	}
+	return paging.CollectBounded(ctx, resolutionPageSize, maxResolutionPages, func(ctx context.Context, state paging.State) (paging.Page[tableau.Group], error) {
+		page, err := a.client.ListGroups(ctx, tableau.ListGroupsRequest{PageNumber: state.Number, PageSize: state.Size, Name: name})
 		return paging.Page[tableau.Group]{Number: page.Number, Size: page.Size, Total: page.Total, Items: page.Items}, err
 	}, func(item tableau.Group) string { return item.LUID })
-	slices.SortFunc(items, func(a, b tableau.Group) int { return cmp.Compare(a.LUID, b.LUID) })
-	return items, err
 }
 
 func (a *Adapter) allMembers(ctx context.Context, groupLUID string) ([]tableau.User, error) {
@@ -253,21 +293,14 @@ func (a *Adapter) allMembers(ctx context.Context, groupLUID string) ([]tableau.U
 	return items, err
 }
 
-func mergeUsers(target map[string]tableau.User, items []tableau.User) error {
+func validateListIDs[T any](items []T, identity func(T) string) error {
+	seen := make(map[string]bool, len(items))
 	for _, item := range items {
-		if current, ok := target[item.LUID]; ok && !reflect.DeepEqual(current, item) {
-			return fmt.Errorf("user inventory returned conflicting records for LUID %q", item.LUID)
+		id := identity(item)
+		if id == "" || seen[id] {
+			return errors.New("inventory returned missing or repeated identities")
 		}
-		target[item.LUID] = item
-	}
-	return nil
-}
-func mergeGroups(target map[string]tableau.Group, items []tableau.Group) error {
-	for _, item := range items {
-		if current, ok := target[item.LUID]; ok && !reflect.DeepEqual(current, item) {
-			return fmt.Errorf("group inventory returned conflicting records for LUID %q", item.LUID)
-		}
-		target[item.LUID] = item
+		seen[id] = true
 	}
 	return nil
 }

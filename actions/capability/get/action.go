@@ -18,9 +18,11 @@ var (
 	ErrNotFound = errors.New("capability not found")
 )
 
-// Source resolves an exact registry ID.
+// Source resolves registry details and the selected site for discovery.
 type Source interface {
 	Get(context.Context, string) (Capability, bool)
+	ValidateSelection(alias string) error
+	MutationsEnabled(alias string) (bool, error)
 }
 
 // Action gets one capability without depending on CLI plumbing.
@@ -59,14 +61,23 @@ func (a *Action) Execute(ctx context.Context, input Input) (Output, error) {
 			CorrectiveAction: "Run tadx capability list and use an exact capability ID.",
 		}
 	}
-	item.ExecutionEnabled = !item.PolicyDenied && item.ImplementationState == "implemented" && (!item.RemoteMutation || input.MutationsEnabled)
-	return Output{Capability: item, Help: []string{"tadx capability list"}}, nil
+	item.ExecutionEnabled = !item.PolicyDenied && item.ImplementationState == "implemented"
+	var err error
+	if item.ExecutionEnabled && item.RemoteMutation {
+		var enabled bool
+		enabled, err = a.source.MutationsEnabled(input.Environment)
+		item.ExecutionEnabled = err == nil && enabled
+	} else if input.Environment != "" || input.ExplicitConfig {
+		err = a.source.ValidateSelection(input.Environment)
+	}
+	return Output{Capability: item, Help: []string{"tadx capability list"}}, err
 }
 
 // Input selects one capability by its exact registry ID.
 type Input struct {
-	ID               string `json:"id"`
-	MutationsEnabled bool   `json:"-"`
+	ID             string `json:"id"`
+	Environment    string `json:"environment,omitempty"`
+	ExplicitConfig bool   `json:"-"`
 }
 
 // Capability is the detailed discovery view of one registry entry.

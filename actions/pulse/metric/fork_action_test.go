@@ -304,3 +304,103 @@ func TestForkRejectsNoChangeAndDisallowedDimension(t *testing.T) {
 		}
 	}
 }
+
+func TestForkRequiresEffectiveChangesAfterResolution(t *testing.T) {
+	s := &forkExistingForkService{}
+	s.metric = pulsemetric.Metric{LUID: "metric-1", DefinitionLUID: "definition-1", Specification: map[string]any{
+		"datasource":         map[string]any{"id": "datasource-1"},
+		"measurement_period": map[string]any{"granularity": "GRANULARITY_BY_DAY", "range": "RANGE_BY_CONFIG", "last_x_period": map[string]any{"period": json.Number("30"), "period_type": "GRANULARITY_BY_DAY", "include_current_period": true}},
+		"filters": []any{
+			map[string]any{"field": "Region", "operator": "OPERATOR_EQUAL", "values": []any{"West", "East"}, "include_null": false},
+			map[string]any{"field": "Segment", "operator": "OPERATOR_EQUAL", "values": []any{"Consumer"}, "include_null": false},
+		},
+	}}
+	input := pulsemetric.ForkInput{MetricLUID: "metric-1", Timeframe: "LAST_30_DAYS", Filters: []pulsemetric.ForkFilter{{Field: "Region caption", Values: []string{"East", "West"}}}}
+	for _, preview := range []bool{true, false} {
+		out, err := fork(t.Context(), s, s, s, input, preview)
+		var failure *errs.Error
+		if !errors.As(err, &failure) || failure.Kind != errs.KindUsage || failure.Outcome != errs.OutcomeNotAttempted || s.created != 0 || out.Result != nil {
+			t.Fatalf("preview=%v out=%#v err=%v writes=%d", preview, out, err, s.created)
+		}
+	}
+	input.Filters[0].Values = []string{"West"}
+	out, err := fork(t.Context(), s, s, &s.forkService, input, false)
+	if err != nil || s.created != 1 || out.Result == nil || out.Result.Status != "existing" || out.Result.MetricLUID != "metric-existing" {
+		t.Fatalf("out=%#v err=%v writes=%d", out, err, s.created)
+	}
+	compact := out.CompactOutput().(pulsemetric.ForkCompactOutput)
+	if compact.Plan.Period.Source != "INHERITED" || len(out.Plan.Filters) != 1 || out.Plan.Filters[0].Field != "Region" || s.request.Specification["datasource"] != nil || s.metric.Specification["datasource"] == nil {
+		t.Fatalf("plan=%#v source=%#v", out.Plan, s.metric.Specification)
+	}
+}
+
+type forkChangingDatasource struct {
+	forkService
+	metricReads, definitionReads int
+}
+
+func (s *forkChangingDatasource) GetMetric(ctx context.Context, id string) (pulsemetric.Metric, error) {
+	s.metricReads++
+	return s.forkService.GetMetric(ctx, id)
+}
+
+func (s *forkChangingDatasource) GetDefinition(ctx context.Context, id string) (pulsemetric.ForkDefinition, error) {
+	d, err := s.forkService.GetDefinition(ctx, id)
+	s.definitionReads++
+	if s.definitionReads > 1 {
+		d.DatasourceLUID = "other"
+	}
+	return d, err
+}
+
+func TestForkRejectsContradictoryOrChangedDatasourceBeforeSubmission(t *testing.T) {
+	for _, contradictory := range []bool{true, false} {
+		s := &forkChangingDatasource{}
+		s.metric = pulsemetric.Metric{LUID: "metric-1", DefinitionLUID: "definition-1", Specification: map[string]any{"filters": []any{}}}
+		wantReads := 2
+		if contradictory {
+			s.metric.Specification["datasource"] = map[string]any{"id": "other"}
+			wantReads = 1
+		}
+		_, err := fork(t.Context(), s, s, s, pulsemetric.ForkInput{MetricLUID: "metric-1", Timeframe: "TODAY"}, false)
+		var failure *errs.Error
+		if !errors.As(err, &failure) || failure.Outcome != errs.OutcomeNotAttempted || s.created != 0 || s.metricReads != wantReads || s.definitionReads != wantReads {
+			t.Fatalf("contradictory=%v reads=%d/%d writes=%d err=%v", contradictory, s.metricReads, s.definitionReads, s.created, err)
+		}
+	}
+}
+
+type forkPartialReconciler struct{ mismatch bool }
+
+func (r forkPartialReconciler) ReconcileMetric(_ context.Context, expected pulsemetric.ForkExpectedMetric) (pulsemetric.ForkReconciliation, error) {
+	result := pulsemetric.ForkReconciliation{Status: "pending_readback", Attempts: 2, SpecificationVerified: true, SavedSpecification: expected.Specification, MetricRequestID: "metric-read", RequestID: "metric-read"}
+	if r.mismatch {
+		result.Status = "ownership_mismatch"
+		result.RequestID = "definition-read"
+		return result, nil
+	}
+	return result, context.DeadlineExceeded
+}
+
+func TestForkKeepsMatchedMetricWhenDefinitionVerificationFails(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		s := &forkService{metric: pulsemetric.Metric{LUID: "metric-1", DefinitionLUID: "definition-1", Specification: map[string]any{"filters": []any{}}}}
+		out, err := fork(t.Context(), s, s, forkPartialReconciler{mismatch}, pulsemetric.ForkInput{MetricLUID: "metric-1", Timeframe: "TODAY"}, false)
+		var failure *errs.Error
+		if !errors.As(err, &failure) || failure.Outcome != errs.OutcomeConfirmed || failure.Phase != errs.PhaseVerification || failure.Retryable == nil || *failure.Retryable || s.created != 1 || len(out.Help) != 1 || !strings.Contains(out.Help[0], "metric inspect") {
+			t.Fatalf("mismatch=%v err=%#v output=%#v", mismatch, err, out)
+		}
+		status, request := "pending_readback", "metric-read"
+		if mismatch {
+			status, request = "ownership_mismatch", "definition-read"
+		}
+		got := out.Result
+		if got == nil || got.MetricLUID != "metric-fork" || !got.Created || got.ReconciliationAttempts != 2 || got.ReconciliationStatus != status || got.ReconciliationRequestID != request || got.MetricReadbackRequestID != "metric-read" || got.SavedSpecification["measurement_period"] == nil || got.SavedDefinition.LUID != "" {
+			t.Fatalf("mismatch=%v result=%#v", mismatch, got)
+		}
+		compact := out.CompactOutput().(pulsemetric.ForkCompactOutput).Result
+		if compact == nil || !compact.SpecificationVerified || compact.OwnershipVerified {
+			t.Fatalf("compact=%#v", compact)
+		}
+	}
+}

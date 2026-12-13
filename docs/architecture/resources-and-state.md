@@ -54,7 +54,7 @@ Name and project selectors use exact matching, and ambiguous matches fail.
 [`project.Adapter`](../../internal/resources/project/adapter.go) owns canonical project paths, hierarchy cycles, and conflicting project records.
 Its `BeginProjectResolution` creates a lazy hierarchy snapshot for one validation phase.
 A new phase obtains fresh state before consequential revalidation.
-Workbook and datasource dependency acquisition share the command's immutable display hierarchy through [`pullReader`](../../internal/app/app.go).
+Workbook and datasource dependency acquisition share the pull's immutable project hierarchy through [`pullReader`](../../internal/app/app.go).
 Each dependency resolves its authoritative project LUID against that hierarchy without another inventory traversal.
 Project moves validate ancestry through parent LUIDs; display paths cannot establish parent relationships when names contain literal slashes.
 
@@ -104,7 +104,12 @@ Dependency previews use private OS temporary staging, owned and removed by the c
 
 [`WorkbookManager.Pull`](../../internal/artifact/workbook.go) matches existing local content by server origin, site LUID, and workbook LUID.
 It protects local edits with the saved baseline fingerprint and requires overwrite before replacing dirty native bytes.
+Standalone workbook, flow, Pulse definition, and lineage pulls compare the displaced directory with the snapshot taken during the edit check.
+If the directory changed during staging, the pull stops and attempts to restore the changed directory, even with `--overwrite`.
 [`WorkbookBundleManager.Pull`](../../internal/artifact/bundle.go) stages the workbook and datasources, journals the installation, and recovers interrupted bundle transactions.
+The bundle journals the original directory fingerprints from the edit checks and verifies each displaced directory before installing its replacement.
+If a save conflicts with installation, the installer restores that directory and rolls back earlier installations.
+Cleanup preserves a changed backup and the journal for recovery.
 Artifact mutations acquire the workspace lifecycle lease and exclusive artifact lock before reconciling shared bundle journals.
 Managed directory admission runs before journal recovery, including legacy marker cleanup, and before acquisition creates roots or stages content.
 Flow, Pulse-definition, and standalone-lineage acquisition share the same parent and destination checks as preview and metadata selection.
@@ -275,6 +280,7 @@ A preview or discovery result does not authorize a write.
 ## Pulse authoring and portable bundles
 
 Batch preparation resolves Pulse definition destinations from exact definition metadata and the existing artifact preview.
+Pulse pull and preview reject multiple local copies with the same server origin, site LUID, and definition LUID, even with `--overwrite`.
 Execution and explicit `--preview` requests acquire and validate the complete metric bundle, with fresh definition metadata.
 Each nonempty metric inventory page uses one exact-ID batch detail read.
 Pull validates complete membership, unique identities, definition ownership, inventory order, and the 32 MiB portable bundle bound.
@@ -288,6 +294,7 @@ Creation retains the confirmed definition LUID if default-metric resolution fail
 [`definition.Publish`](../../actions/pulse/definition/publish.go) recreates a portable bundle as new objects.
 Its input requires explicit source-to-destination datasource mappings, including publication within the same site.
 `PublishPrepareBundle` reconstructs supported business configuration from retained provider responses and rejects unsupported sections instead of discarding them.
+Within each destination datasource, publish batches reject repeated source definition IDs, names, or equivalent mapped specifications before dispatch.
 Destination fields and variant constraints are validated again before creating objects.
 [`pulseBundleAdapter`](../../internal/app/pulse_bundle.go) connects this action to schema validation and provider calls.
 

@@ -17,6 +17,9 @@ import (
 	"github.com/ahillspace/tadx/internal/pathspec"
 )
 
+// ErrUnreadableWorkbook distinguishes an invalid download from a failed datasource lookup.
+var ErrUnreadableWorkbook = errors.New("downloaded workbook could not be read")
+
 // PullReader owns remote workbook resolution and download.
 type PullReader interface {
 	Resolver
@@ -31,20 +34,18 @@ type PullReader interface {
 // ArtifactWriter owns canonical local persistence and dirty-state protection.
 type ArtifactWriter interface {
 	WriteWorkbook(context.Context, PullArtifact) (PullArtifactResult, error)
+	// WriteBundle returns a populated artifact only after installation, even if the final sync fails.
 	WriteBundle(context.Context, PullArtifact, []DatasourceArtifact) (PullArtifactResult, error)
 }
 
 // Pull resolves, downloads, and materializes one workbook artifact.
 func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input PullInput) (PullOutput, error) {
-	if err := ValidatePullInput(input); err != nil {
+	selector, err := pullSelector(input)
+	if err != nil {
 		return PullOutput{}, err
 	}
 	if reader == nil || writer == nil {
 		return PullOutput{}, &errs.Error{ID: "workbook.pull.unconfigured", Kind: errs.KindRuntime, Operation: "workbook.pull", Summary: "Workbook pull is not configured.", Retryable: new(false), CorrectiveAction: "Configure workbook pulling before retrying."}
-	}
-	selector := input.Selector
-	if selector.LUID == "" && selector.Name == "" && selector.ProjectPath == "" {
-		selector = identity.Selector{LUID: identity.LUID(input.LUID), Name: input.Name, ProjectPath: input.ProjectPath}
 	}
 	workbook, err := reader.ResolveWorkbook(ctx, selector)
 	if err != nil {
@@ -91,6 +92,9 @@ func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input P
 		if input.IncludePDS {
 			return PullOutput{}, pullReferencesError(workbook, input, detectionErr)
 		}
+		if errors.Is(detectionErr, ErrUnreadableWorkbook) {
+			return PullOutput{}, pullDownloadError(workbook, input, download, detectionErr)
+		}
 		warnings = append(warnings, "Published datasource detection was incomplete; workbook portability remains unknown. "+pullReferencesAdvice)
 		references = nil
 	} else {
@@ -136,18 +140,19 @@ func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input P
 		Overwrite: input.Overwrite, TableauRequestID: download.TableauRequestID,
 	}
 	var artifact PullArtifactResult
+	var writeErr error
 	if dependenciesAcquired {
-		artifact, err = writer.WriteBundle(ctx, workbookArtifact, datasourceArtifacts)
+		artifact, writeErr = writer.WriteBundle(ctx, workbookArtifact, datasourceArtifacts)
 	} else {
-		artifact, err = writer.WriteWorkbook(ctx, workbookArtifact)
+		artifact, writeErr = writer.WriteWorkbook(ctx, workbookArtifact)
 	}
-	if err != nil {
-		retryable, correctiveAction := errs.CompleteRetryAdvice(err, "Resolve local artifact conflicts, then retry the complete workbook pull.")
-		failure := &errs.Error{ID: "workbook.pull.write", Kind: errs.KindOperation, Operation: "workbook.pull", Resource: workbook.LUID, Environment: input.Environment, Site: input.Site, Summary: "Workbook artifact transaction failed.", Cause: err, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: download.TableauRequestID}
+	if writeErr != nil && (!dependenciesAcquired || artifact.Path == "") {
+		retryable, correctiveAction := errs.CompleteRetryAdvice(writeErr, "Resolve local artifact conflicts, then retry the complete workbook pull.")
+		failure := &errs.Error{ID: "workbook.pull.write", Kind: errs.KindOperation, Operation: "workbook.pull", Resource: workbook.LUID, Environment: input.Environment, Site: input.Site, Summary: "Workbook artifact transaction failed.", Cause: writeErr, Retryable: retryable, CorrectiveAction: correctiveAction, TableauRequestID: download.TableauRequestID}
 		if denied, ok := errors.AsType[interface {
 			error
 			NotAttempted() bool
-		}](err); ok && denied.NotAttempted() {
+		}](writeErr); ok && denied.NotAttempted() {
 			failure.Phase, failure.Outcome = errs.PhaseSetup, errs.OutcomeNotAttempted
 		}
 		return PullOutput{}, failure
@@ -213,50 +218,51 @@ func Pull(ctx context.Context, reader PullReader, writer ArtifactWriter, input P
 	}
 	warnings = append(warnings, artifact.Warnings...)
 	compactWarnings = append(compactWarnings, artifact.Warnings...)
-	return PullOutput{Source: &value.SourceContext{Environment: input.Environment, Site: input.Site}, Workspace: input.WorkspaceName, Status: "pulled", Workbook: workbook, Artifact: artifact, Warnings: warnings, compactWarnings: compactWarnings, RequestID: download.TableauRequestID, Help: []string{commandhint.SourceUpdate(input.Environment, input.WorkspaceName, "workbook", workbook.LUID, workbook.ProjectLUID)}}, nil
+	out := PullOutput{Source: &value.SourceContext{Environment: input.Environment, Site: input.Site}, Workspace: input.WorkspaceName, Status: "pulled", Workbook: workbook, Artifact: artifact, Warnings: warnings, compactWarnings: compactWarnings, RequestID: download.TableauRequestID, Help: []string{commandhint.SourceUpdate(input.Environment, input.WorkspaceName, "workbook", workbook.LUID, workbook.ProjectLUID)}}
+	if writeErr != nil {
+		out.Help = nil
+		return out, &errs.Error{
+			ID: "workbook.pull.write", Kind: errs.KindOperation, Operation: "workbook.pull",
+			Resource: workbook.LUID, Environment: input.Environment, Site: input.Site, TableauRequestID: download.TableauRequestID,
+			Phase: errs.PhasePersistence, Outcome: errs.OutcomeConfirmed, Retryable: new(false),
+			Summary: "The workbook bundle was installed, but its durability could not be confirmed.", Cause: writeErr,
+			CorrectiveAction: "Check local storage and inspect the installed workbook and datasource files before making further changes.",
+		}
+	}
+	return out, nil
 }
 
 func pullCaptureAutomaticLineage(ctx context.Context, reader PullReader, workbookLUID string) (LineageCapture, bool, string, []string) {
 	request := LineageRequest{RESTLUID: workbookLUID, Direction: "both", Depth: 1}
 	capture, err := reader.CaptureWorkbookLineage(ctx, request)
-	if err != nil {
-		capture.Direction = request.Direction
-		capture.Depth = request.Depth
-		capture.Complete = false
-		capture.RootMetadataID = strings.TrimSpace(capture.RootMetadataID)
-		if capture.Failure == nil {
-			failure := value.LineageFailure{Provider: "tableau-metadata", RootKind: "workbook", RootRESTLUID: workbookLUID, RequestID: errs.TableauRequestID(err)}
-			capture.Failure = &failure
-		}
-		if validationErr := pullValidateLineageCapture(capture, workbookLUID); validationErr != nil {
-			return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture was unavailable. The workbook download remains valid; retry after reviewing Metadata API access."}
-		}
-		if len(capture.Nodes) == 0 && capture.RootMetadataID == "" {
-			return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture was unavailable. The workbook download remains valid; retry after reviewing Metadata API access."}
-		}
-		warnings := pullBoundedLineageWarnings(capture.Warnings)
-		if len(warnings) == 0 {
-			warnings = []string{"Lineage capture was incomplete. The workbook download remains valid; confirmed graph evidence was retained, but counts are unavailable."}
-		}
-		capture.Warnings = warnings
-		return capture, false, "incomplete", warnings
-	}
 	capture.Direction = request.Direction
 	capture.Depth = request.Depth
 	capture.RootMetadataID = strings.TrimSpace(capture.RootMetadataID)
-	if err := pullValidateLineageCapture(capture, workbookLUID); err != nil {
-		return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture returned an invalid or incomplete graph. The workbook download remains valid; retry after Tableau metadata refreshes."}
-	}
-	warnings := pullBoundedLineageWarnings(capture.Warnings)
-	status := "complete"
-	if !capture.Complete {
-		status = "incomplete"
-		if len(warnings) == 0 {
-			warnings = []string{"Lineage capture was incomplete. The workbook download remains valid; use lineage.pull after Tableau metadata refreshes."}
+	if err != nil {
+		capture.Complete = false
+		if capture.Failure == nil {
+			capture.Failure = &value.LineageFailure{Provider: "tableau-metadata", RootKind: "workbook", RootRESTLUID: workbookLUID, RequestID: errs.TableauRequestID(err)}
 		}
 	}
-	capture.Warnings = warnings
-	return capture, true, status, warnings
+	validationErr := pullValidateLineageCapture(capture, workbookLUID)
+	if err != nil && (validationErr != nil || len(capture.Nodes) == 0) {
+		return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture was unavailable. The workbook download remains valid; retry after reviewing Metadata API access."}
+	}
+	if validationErr != nil {
+		return pullUnavailableLineage(), false, "unavailable", []string{"Lineage capture returned an invalid or incomplete graph. The workbook download remains valid; retry after Tableau metadata refreshes."}
+	}
+	capture.Warnings = pullBoundedLineageWarnings(capture.Warnings)
+	if capture.Complete {
+		return capture, true, "complete", capture.Warnings
+	}
+	if len(capture.Warnings) == 0 {
+		if err != nil {
+			capture.Warnings = []string{"Lineage capture was incomplete. The workbook download remains valid; confirmed graph evidence was retained, but counts are unavailable."}
+		} else {
+			capture.Warnings = []string{"Lineage capture was incomplete. The workbook download remains valid; use lineage.pull after Tableau metadata refreshes."}
+		}
+	}
+	return capture, err == nil, "incomplete", capture.Warnings
 }
 
 func pullUnavailableLineage() LineageCapture {
@@ -300,7 +306,7 @@ func pullValidateLineageCapture(capture LineageCapture, workbookLUID string) err
 		edge.FromMetadataID = strings.TrimSpace(edge.FromMetadataID)
 		edge.ToMetadataID = strings.TrimSpace(edge.ToMetadataID)
 		edge.Relationship = strings.TrimSpace(edge.Relationship)
-		if strings.TrimSpace(edge.Relationship) == "" {
+		if edge.Relationship == "" {
 			return errors.New("lineage edge omitted relationship")
 		}
 		if _, exists := seen[edge.FromMetadataID]; !exists {
@@ -390,15 +396,23 @@ func pullReferencesError(workbook Record, input PullInput, err error) error {
 
 // ValidatePullInput checks caller-controlled arguments before dependency setup.
 func ValidatePullInput(input PullInput) error {
+	_, err := pullSelector(input)
+	return err
+}
+
+func pullSelector(input PullInput) (identity.Selector, error) {
 	selector := input.Selector
-	if selector.LUID == "" && selector.Name == "" && selector.ProjectPath == "" {
-		selector = identity.Selector{LUID: identity.LUID(input.LUID), Name: input.Name, ProjectPath: input.ProjectPath}
+	flat := identity.Selector{LUID: identity.LUID(input.LUID), Name: input.Name, ProjectPath: input.ProjectPath}
+	if selector == (identity.Selector{}) {
+		selector = flat
+	} else if flat != (identity.Selector{}) && flat != selector {
+		return identity.Selector{}, errs.New(errs.KindUsage, "conflicting workbook selectors")
 	}
 	if strings.TrimSpace(string(selector.LUID)) == "" && strings.TrimSpace(selector.Name) == "" {
-		return errs.New(errs.KindUsage, "one of workbook LUID or name is required")
+		return identity.Selector{}, errs.New(errs.KindUsage, "one of workbook LUID or name is required")
 	}
-	if input.Selector.LUID != "" && (input.Selector.Name != "" || input.Selector.ProjectPath != "") {
-		return errs.New(errs.KindUsage, "a LUID cannot be combined with name or project selectors")
+	if selector.LUID != "" && (selector.Name != "" || selector.ProjectPath != "" || selector.ProjectLUID != "") {
+		return identity.Selector{}, errs.New(errs.KindUsage, "a LUID cannot be combined with name or project selectors")
 	}
-	return nil
+	return selector, nil
 }

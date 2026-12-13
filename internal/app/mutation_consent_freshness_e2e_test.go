@@ -28,7 +28,8 @@ func TestBatchDispatchRejectsConsentRevokedDuringAuthoritativePreparation(t *tes
 				if err != nil {
 					return current, err
 				}
-				return current, current.SetMutationSetting(environment, false)
+				_, err = current.SetMutationSetting(environment, false)
+				return current, err
 			})
 			if err != nil {
 				t.Errorf("revoke consent during preparation: %v", err)
@@ -63,7 +64,11 @@ func TestBatchDispatchRejectsConsentRevokedDuringAuthoritativePreparation(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	consent, err := current.MutationSetting(environment)
+	index, err := config.IndexSiteMutations(current.SiteMutations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, consent, err := index.Lookup(environment)
 	if err != nil || consent == nil || *consent {
 		t.Fatalf("consent was not revoked: %v, %v", consent, err)
 	}

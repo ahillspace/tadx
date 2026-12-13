@@ -85,14 +85,18 @@ func (p *publishPreparedPublish) Commit(context.Context) (datasourceops.PublishR
 }
 
 type publishPublisher struct {
-	calls    int
-	request  datasourceops.PublishRequest
-	prepared *publishPreparedPublish
+	prepareErr error
+	calls      int
+	request    datasourceops.PublishRequest
+	prepared   *publishPreparedPublish
 }
 
 func (p *publishPublisher) Prepare(_ context.Context, request datasourceops.PublishRequest) (datasourceops.PreparedPublish, error) {
 	p.calls++
 	p.request = request
+	if p.prepareErr != nil {
+		return nil, p.prepareErr
+	}
 	p.prepared = &publishPreparedPublish{}
 	return p.prepared, nil
 }
@@ -156,6 +160,36 @@ func TestPublishPublishRevalidatesThenForwardsExactParents(t *testing.T) {
 	}
 	if publisher.request.Mode != datasourceops.ModeCreate || !reflect.DeepEqual(publisher.request.ParentDataSourceURLs, []string{"parent-a", "parent-b"}) {
 		t.Fatalf("request = %#v", publisher.request)
+	}
+}
+
+func TestPublishPreparationFailureLeavesAppendUnsubmitted(t *testing.T) {
+	reader := &publishPublishArtifactReader{artifact: datasourceops.PublishArtifact{Filename: "Sales.hyper", Name: "Sales", CompositionStatus: "ordinary"}}
+	resolver := &publishPublishResolver{
+		project:    datasourceops.Project{LUID: "project-1"},
+		collisions: []datasourceops.Record{{LUID: "ds-1", ProjectLUID: "project-1"}},
+	}
+	input := datasourceops.PublishInput{File: "Sales.hyper", Environment: "dev", Site: "sandbox", ProjectSelector: identity.Selector{LUID: "project-1"}, Mode: datasourceops.ModeAppend}
+	for _, tc := range []struct {
+		name      string
+		cause     error
+		requestID string
+	}{
+		{"snapshot", errors.New("snapshot failed"), ""},
+		{"upload", &errs.Error{Summary: "upload failed", Retryable: new(true), TableauRequestID: "upload-request", Outcome: errs.OutcomeUnknown}, "upload-request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := &publishPublisher{prepareErr: tc.cause}
+			out, err := datasourceops.NewPublish(reader, resolver, writer).Execute(t.Context(), input, false)
+			failure, ok := errors.AsType[*errs.Error](err)
+			if !ok || failure.ID != "datasource.publish.prepare" || failure.Phase != errs.PhaseSetup || failure.Outcome != errs.OutcomeNotAttempted ||
+				failure.Retryable == nil || *failure.Retryable || failure.TableauRequestID != tc.requestID || !errors.Is(err, tc.cause) {
+				t.Fatalf("preparation failure = %#v", err)
+			}
+			if out.Result != nil || out.Plan.Target.ExistingLUID != "ds-1" {
+				t.Fatalf("unexpected append output = %#v", out)
+			}
+		})
 	}
 }
 

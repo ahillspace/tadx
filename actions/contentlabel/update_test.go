@@ -40,6 +40,9 @@ func (s *labelStub) GetLabelValue(_ context.Context, n string) (value.LabelValue
 }
 func (s *labelStub) SetLabel(_ context.Context, target value.LabelTarget, u value.LabelUpdate) (value.ContentLabel, error) {
 	s.writes++
+	if _, rejected := s.writeErr.(interface{ HTTPStatus() int }); rejected {
+		return value.ContentLabel{}, s.writeErr
+	}
 	s.item = value.ContentLabel{LUID: "label-1", Type: target.Type, TargetLUID: target.LUID, Value: u.Value, Message: u.Message, Active: u.Active, Elevated: u.Elevated}
 	return s.item, s.writeErr
 }
@@ -120,5 +123,35 @@ func TestNewAttachmentDefaults(t *testing.T) {
 	out, e := contentlabel.Update(context.Background(), s, s, in, false)
 	if e != nil || out.Result == nil || !out.Result.Item.Active || !out.Result.Item.Elevated {
 		t.Fatalf("create: %+v %v", out, e)
+	}
+}
+
+type labelRejection struct{}
+
+func (labelRejection) Error() string   { return "forbidden" }
+func (labelRejection) HTTPStatus() int { return 403 }
+
+type incompleteLabelRejection struct{ labelRejection }
+
+func (incompleteLabelRejection) IncompleteResponse() {}
+
+func TestLabelWriteRejection(t *testing.T) {
+	name, msg := "Warning", "new"
+	for _, in := range []contentlabel.UpdateInput{
+		{Environment: "test", Type: "table", TargetID: "table-1", Value: &name},
+		{Environment: "test", ID: "label-1", Message: &msg},
+	} {
+		for cause, want := range map[error]errs.Outcome{labelRejection{}: errs.OutcomeNotApplied, incompleteLabelRejection{}: errs.OutcomeUnknown} {
+			s := fixture()
+			if in.ID == "" {
+				s.item = value.ContentLabel{}
+			}
+			s.writeErr = cause
+			out, err := contentlabel.Update(context.Background(), s, s, in, false)
+			var failure *errs.Error
+			if !errors.As(err, &failure) || failure.Phase != errs.PhaseSubmission || failure.Outcome != want || s.writes != 1 || out.Result == nil || out.Result.Status != string(want) || len(out.Result.Completed) != 0 {
+				t.Errorf("id=%q want=%s result=%+v failure=%+v", in.ID, want, out.Result, failure)
+			}
+		}
 	}
 }

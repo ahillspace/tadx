@@ -15,8 +15,10 @@ import (
 	"testing"
 
 	sessionoverview "github.com/ahillspace/tadx/actions/session/overview"
+	workspaceaction "github.com/ahillspace/tadx/actions/workspace"
 	coreauth "github.com/ahillspace/tadx/internal/auth"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/managedpolicy"
 	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
 
@@ -201,6 +203,15 @@ func TestBareOverviewWorkspaceResolutionReasons(t *testing.T) {
 		if result.ReadEnvironment != "dev" || result.ReadSelection != "only_environment" || result.WriteTarget != "only_environment" {
 			t.Fatalf("single environment inference=%#v", result)
 		}
+		var output bytes.Buffer
+		code = Run(t.Context(), []string{"workspace", "status", "--json"}, &output, options)
+		var status workspaceaction.StatusOutput
+		if err := json.Unmarshal(output.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		if code != 0 || status.Workspace.Name != name {
+			t.Fatalf("expected workspace status for %q, code=%d output=%s", name, code, output.String())
+		}
 	}
 	check("target", "environment_default")
 	env := cfg.Environments["dev"]
@@ -277,5 +288,28 @@ func TestBareOverviewDoesNotMigrateLegacyLocalFiles(t *testing.T) {
 	code, text := runOverview(t, root, []string{"--json", "--full"}, options)
 	if code != 0 || !strings.Contains(text, "local_overview") {
 		t.Fatalf("code=%d output=%s", code, text)
+	}
+}
+
+func TestBareOverviewDistinguishesConsentFromManagedRestriction(t *testing.T) {
+	options := mutationStatusOptions(t)
+	for _, remote := range []bool{false, true} {
+		options.managedPolicy = fixtureManagedPolicy{state: managedpolicy.StateActive, allowed: map[string]bool{"session.overview": true}, remote: remote}
+		for _, args := range [][]string{{"--json"}, {"--json", "--full"}} {
+			code, text := runOverview(t, filepath.Dir(options.ConfigPath), args, options)
+			var result struct {
+				Mutations struct {
+					Enabled     bool
+					Environment string
+				}
+				Restriction *string
+			}
+			if code != 0 || json.Unmarshal([]byte(text), &result) != nil || !result.Mutations.Enabled || result.Mutations.Environment != "dev" {
+				t.Fatalf("args=%v code=%d consent lost: %s", args, code, text)
+			}
+			if remote && result.Restriction != nil || !remote && (result.Restriction == nil || !strings.Contains(*result.Restriction, "blocks remote mutations") || !strings.Contains(*result.Restriction, "site consent only")) {
+				t.Errorf("args=%v remote=%v restriction incorrect: %s", args, remote, text)
+			}
+		}
 	}
 }

@@ -11,11 +11,12 @@ import (
 	"github.com/ahillspace/tadx/actions/env/profile"
 	envcli "github.com/ahillspace/tadx/internal/cli/env"
 	"github.com/ahillspace/tadx/internal/config"
+	"github.com/ahillspace/tadx/internal/errs"
 	tableaucache "github.com/ahillspace/tadx/internal/tableau/cache"
 )
 
 func newEnvironmentDependencies(runtime *runtimeDependencies) *envcli.Dependencies {
-	store := configProfileStore{path: &runtime.configPath}
+	store := configProfileStore{runtime: runtime}
 	return &envcli.Dependencies{
 		Lister: profile.NewList(store).Execute, Getter: profile.NewGet(store).Execute, Adder: profile.NewAdd(store).Execute,
 		Updater: profile.NewUpdate(store).Execute, Remover: profile.NewRemove(store).Execute, DefaultSetter: profile.NewSetDefault(store).Execute,
@@ -25,15 +26,15 @@ func newEnvironmentDependencies(runtime *runtimeDependencies) *envcli.Dependenci
 }
 
 type configProfileStore struct {
-	path    *string
+	runtime *runtimeDependencies
 	preview bool
 }
 
-func (s configProfileStore) updateConfig(createIfMissing bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
+func (s configProfileStore) updateConfig(ctx context.Context, createIfMissing bool, mutate func(config.Config) (config.Config, error)) (config.Config, error) {
 	if s.preview {
-		return config.PreviewUpdate(*s.path, createIfMissing, mutate)
+		return config.PreviewUpdate(s.runtime.configPath, createIfMissing, mutate)
 	}
-	return config.Update(*s.path, createIfMissing, mutate)
+	return config.UpdateContext(ctx, s.runtime.configPath, createIfMissing, mutate)
 }
 
 func (s configProfileStore) PreviewAdd(ctx context.Context, input profile.AddProfile) (profile.AddProfile, error) {
@@ -53,12 +54,15 @@ func (s configProfileStore) PreviewSetDefault(ctx context.Context, alias string)
 	return s.SetDefault(ctx, alias)
 }
 
-func (s configProfileStore) List(_ context.Context) ([]profile.Profile, error) {
-	configuration, err := config.Load(*s.path)
+func (s configProfileStore) List(_ context.Context, offset, limit int) ([]profile.Profile, int, error) {
+	configuration, err := s.runtime.configuration()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	aliases := configuration.EnvironmentAliases()
+	total := len(aliases)
+	start := min(offset, total)
+	aliases = aliases[start : start+min(limit, total-start)]
 	profiles := make([]profile.Profile, 0, len(aliases))
 	for _, alias := range aliases {
 		if invalid, ok := configuration.InvalidEnvironments[alias]; ok {
@@ -67,15 +71,15 @@ func (s configProfileStore) List(_ context.Context) ([]profile.Profile, error) {
 		}
 		environment, resolveErr := configuration.ResolveEnvironment(alias)
 		if resolveErr != nil {
-			return nil, resolveErr
+			return nil, 0, resolveErr
 		}
 		profiles = append(profiles, profileFromConfig(configuration, environment))
 	}
-	return profiles, nil
+	return profiles, total, nil
 }
 
 func (s configProfileStore) Get(_ context.Context, alias string) (profile.Profile, error) {
-	configuration, err := config.Load(*s.path)
+	configuration, err := s.runtime.configuration()
 	if err != nil {
 		return profile.Profile{}, err
 	}
@@ -95,9 +99,11 @@ func (s configProfileStore) Get(_ context.Context, alias string) (profile.Profil
 	return result, nil
 }
 
-func (s configProfileStore) Add(_ context.Context, input profile.AddProfile) (profile.AddProfile, error) {
-	updated, err := s.updateConfig(true, func(configuration config.Config) (config.Config, error) {
-		if slices.Contains(configuration.EnvironmentAliases(), input.Alias) {
+func (s configProfileStore) Add(ctx context.Context, input profile.AddProfile) (profile.AddProfile, error) {
+	updated, err := s.updateConfig(ctx, true, func(configuration config.Config) (config.Config, error) {
+		_, exists := configuration.Environments[input.Alias]
+		_, quarantined := configuration.InvalidEnvironments[input.Alias]
+		if exists || quarantined {
 			return config.Config{}, fmt.Errorf("environment %q already exists", input.Alias)
 		}
 		if configuration.Environments == nil {
@@ -114,31 +120,22 @@ func (s configProfileStore) Add(_ context.Context, input profile.AddProfile) (pr
 		return profile.AddProfile{}, err
 	}
 	profile := addProfile(environment)
-	profile.MultipleEnvironments = len(updated.EnvironmentAliases()) == 2
+	profile.MultipleEnvironments = len(updated.Environments)+len(updated.InvalidEnvironments) == 2
 	return profile, nil
 }
 
-func (s configProfileStore) Update(_ context.Context, alias string, patch profile.Patch) (profile.UpdateResult, error) {
+func (s configProfileStore) Update(ctx context.Context, alias string, patch profile.Patch) (profile.UpdateResult, error) {
 	var changed []string
-	updated, err := s.updateConfig(false, func(configuration config.Config) (config.Config, error) {
+	updated, err := s.updateConfig(ctx, false, func(configuration config.Config) (config.Config, error) {
 		environment, err := configuration.EnvironmentForRepair(alias)
 		if err != nil {
 			return config.Config{}, err
 		}
 		invalid, quarantined := configuration.InvalidEnvironments[alias]
-		credentialRef := environment.Auth.CredentialRef
-		if quarantined {
-			credentialRef = invalid.CredentialRef
-		}
-		if credentialRef != "" &&
-			((patch.ServerURL.Set && environment.URL != patch.ServerURL.Value) ||
-				(patch.SiteContentURL.Set && environment.SiteContentURL != patch.SiteContentURL.Value)) {
-			return config.Config{}, &storedPATProfileError{alias: alias, action: "changing its Tableau target"}
-		}
 		changed = make([]string, 0, 6)
 		fields := make(map[string]any)
 		apply := func(field profile.StringField, name, path, current string) {
-			if field.Set && (quarantined || current != field.Value) {
+			if field.Set && (current != field.Value || invalid.EnvironmentFieldUndecodable(path)) {
 				fields[path] = field.Value
 				changed = append(changed, name)
 			}
@@ -148,11 +145,16 @@ func (s configProfileStore) Update(_ context.Context, alias string, patch profil
 		apply(patch.PATNameEnv, "pat_name_env", "auth.pat_name_env", environment.Auth.PATNameEnv)
 		apply(patch.PATSecretEnv, "pat_secret_env", "auth.pat_secret_env", environment.Auth.PATSecretEnv)
 		apply(patch.DefaultWorkspace, "default_workspace", "default_workspace", environment.DefaultWorkspace)
-		if field := patch.CacheMaxConcurrency; field.Set && (quarantined || environment.CacheMaxConcurrency != field.Value) {
+		if field := patch.CacheMaxConcurrency; field.Set && (environment.CacheMaxConcurrency != field.Value || invalid.EnvironmentFieldUndecodable("cache_max_concurrency")) {
 			fields["cache_max_concurrency"] = field.Value
 			changed = append(changed, "cache_max_concurrency")
 		}
-		if len(changed) == 0 {
+		if fields["url"] != nil || fields["site_content_url"] != nil {
+			if err := requireNoStoredPAT(configuration, alias, "changing its Tableau target"); err != nil {
+				return config.Config{}, err
+			}
+		}
+		if len(changed) == 0 && !quarantined {
 			return config.Config{}, config.ErrNoChange
 		}
 		if err := configuration.PatchEnvironment(alias, fields); err != nil {
@@ -170,24 +172,20 @@ func (s configProfileStore) Update(_ context.Context, alias string, patch profil
 	return profile.UpdateResult{Profile: profile.UpdateProfile{Alias: effective.Alias, Default: effective.Alias == updated.DefaultEnvironment, ServerURL: effective.URL, SiteContentURL: effective.SiteContentURL, AuthType: effective.Auth.Type, PATNameEnv: effective.Auth.PATNameEnv, PATSecretEnv: effective.Auth.PATSecretEnv, DefaultWorkspace: effective.DefaultWorkspace, CacheMaxConcurrency: effective.CacheMaxConcurrency}, ChangedFields: changed}, nil
 }
 
-func (s configProfileStore) Remove(_ context.Context, alias string) error {
-	_, err := s.updateConfig(false, func(configuration config.Config) (config.Config, error) {
-		environment, err := configuration.EnvironmentForRepair(alias)
-		if err != nil {
+func (s configProfileStore) Remove(ctx context.Context, alias string) error {
+	_, err := s.updateConfig(ctx, false, func(configuration config.Config) (config.Config, error) {
+		isDefault := configuration.DefaultEnvironment == alias
+		if _, valid := configuration.Environments[alias]; isDefault && valid {
+			return config.Config{}, &errs.Error{
+				Kind:             errs.KindOperation,
+				Summary:          fmt.Sprintf("environment %q is the default and cannot be removed", alias),
+				CorrectiveAction: "Select another valid default with tadx env default <alias> before removing this environment. Add an environment first if needed.",
+			}
+		}
+		if err := requireNoStoredPAT(configuration, alias, "removing it"); err != nil {
 			return config.Config{}, err
 		}
-		invalid, quarantined := configuration.InvalidEnvironments[alias]
-		credentialRef := environment.Auth.CredentialRef
-		if quarantined {
-			credentialRef = invalid.CredentialRef
-		}
-		if credentialRef != "" {
-			return config.Config{}, &storedPATProfileError{alias: alias, action: "removing it"}
-		}
-		if configuration.DefaultEnvironment == alias {
-			if !quarantined {
-				return config.Config{}, fmt.Errorf("environment %q is the default and cannot be removed", alias)
-			}
+		if isDefault {
 			configuration.DefaultEnvironment = ""
 		}
 		if err := configuration.RemoveEnvironment(alias); err != nil {
@@ -196,6 +194,17 @@ func (s configProfileStore) Remove(_ context.Context, alias string) error {
 		return configuration, nil
 	})
 	return err
+}
+
+func requireNoStoredPAT(configuration config.Config, alias, action string) error {
+	environment, _, err := configuration.EnvironmentForLogout(alias)
+	if err != nil {
+		return err
+	}
+	if environment.Auth.CredentialRef != "" {
+		return &storedPATProfileError{alias: alias, action: action}
+	}
+	return nil
 }
 
 type storedPATProfileError struct{ alias, action string }
@@ -214,9 +223,9 @@ func (e *storedPATProfileError) CorrectiveExplanation() string {
 	return "Log out before " + e.action + "."
 }
 
-func (s configProfileStore) SetDefault(_ context.Context, alias string) (bool, error) {
+func (s configProfileStore) SetDefault(ctx context.Context, alias string) (bool, error) {
 	changed := false
-	_, err := s.updateConfig(false, func(configuration config.Config) (config.Config, error) {
+	_, err := s.updateConfig(ctx, false, func(configuration config.Config) (config.Config, error) {
 		if _, err := configuration.ResolveEnvironment(alias); err != nil {
 			return config.Config{}, err
 		}
@@ -239,7 +248,7 @@ func invalidProfile(configuration config.Config, alias string, invalid config.In
 		fields = append(fields, violation.Field)
 	}
 	slices.Sort(fields)
-	return profile.Profile{Alias: alias, Default: alias == configuration.DefaultEnvironment, Status: "invalid", Violations: slices.Compact(fields)}
+	return profile.Profile{Alias: alias, Default: alias != "" && alias == configuration.DefaultEnvironment, Status: "invalid", Violations: slices.Compact(fields)}
 }
 
 func profileFromConfig(configuration config.Config, environment config.Environment) profile.Profile {

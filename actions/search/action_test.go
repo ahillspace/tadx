@@ -239,3 +239,23 @@ func TestSearchPreservesAdapterOrderAcrossPages(t *testing.T) {
 		t.Fatalf("output=%+v error=%v", out, err)
 	}
 }
+
+func TestExpandedSearchPreservesDistinctCoverageWarnings(t *testing.T) {
+	pages := make([]search.Result, 20)
+	for i := range pages {
+		pages[i].Warnings = []string{"limited window"}
+		if i+1 < len(pages) {
+			pages[i].Page.NextCursor = fmt.Sprintf("next-%d", i)
+		}
+	}
+	last := &pages[len(pages)-1]
+	last.Warnings = append(last.Warnings, "overlapping hits")
+	last.Page.UnresolvedMoreAvailable = true
+	out, err := executeValidatedSearch(t.Context(), &pageSource{pages: pages}, search.Input{Type: "workbook", Limit: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(out.Warnings, []string{"limited window", "overlapping hits"}) || !out.Page.MoreAvailable {
+		t.Fatalf("warnings=%v page=%+v", out.Warnings, out.Page)
+	}
+}

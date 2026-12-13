@@ -3,6 +3,7 @@ package update
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/ahillspace/tadx/internal/errs"
@@ -28,6 +29,9 @@ type Output struct {
 func (o Output) CompactOutput() any { return o }
 func (o Output) FullOutput() any    { return o }
 
+// ErrInvalidExecutable means Install rejected the target before starting the installer.
+var ErrInvalidExecutable = errors.New("run tadx update from the installed tadx executable")
+
 type Runtime interface {
 	Current() string
 	ValidateTargets([]string) error
@@ -39,11 +43,12 @@ type Action struct{ runtime Runtime }
 
 func New(runtime Runtime) *Action { return &Action{runtime: runtime} }
 func (a *Action) Execute(ctx context.Context, in Input) (Output, error) {
-	out := Output{Status: "incomplete"}
+	var out Output
 	fail := func(phase string, cause error) (Output, error) {
 		advice := "Resolve the reported prerequisite; installation was not attempted."
 		failurePhase, outcome := errs.PhaseSetup, errs.OutcomeNotAttempted
 		if phase == "install" {
+			out.Status = "incomplete"
 			advice = "Inspect the returned installation path and version before retrying. Installation may be partial; completed Guidance targets may contain the new bundle."
 			failurePhase, outcome = errs.PhasePersistence, errs.OutcomeUnknown
 		} else {
@@ -72,7 +77,9 @@ func (a *Action) Execute(ctx context.Context, in Input) (Output, error) {
 		return out, nil
 	}
 	if err = a.runtime.Install(ctx, release, in.Targets); err != nil {
-		out.Status = "incomplete"
+		if errors.Is(err, ErrInvalidExecutable) {
+			return fail("target", err)
+		}
 		return fail("install", err)
 	}
 	out.Status = "updated"

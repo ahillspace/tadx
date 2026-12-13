@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -219,5 +220,61 @@ func TestMutationStatusHelpThroughCLI(t *testing.T) {
 				t.Errorf("help omits %q: %s", want, got)
 			}
 		}
+	}
+}
+
+func TestMutationStatusConfigurationFailureThroughCLI(t *testing.T) {
+	options := mutationStatusOptions(t)
+	if err := os.WriteFile(options.ConfigPath, []byte("version: 99\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, selection := range [][]string{nil, {"--environment", "dev"}} {
+		args := append([]string{"mutation", "status", "--full", "--json"}, selection...)
+		code, got := runMutationStatus(t, options, args...)
+		var result struct {
+			Error struct{ ID, Phase, Outcome string }
+		}
+		if code != 1 || json.Unmarshal([]byte(got), &result) != nil || result.Error.ID != "configuration.load" || result.Error.Phase != "setup" || result.Error.Outcome != "not_attempted" {
+			t.Errorf("args=%v code=%d output=%s", args, code, got)
+		}
+	}
+}
+
+func TestMutationStatusKeepsInvocationConsent(t *testing.T) {
+	options := mutationStatusOptions(t)
+	runtime := &runtimeDependencies{configPath: options.ConfigPath}
+	if _, err := runtime.configuration(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(options.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{"", "dev"} {
+		status, err := runtime.ReadMutationStatus(t.Context(), alias)
+		if err != nil || len(status.Sites) == 0 || !status.Sites[0].Enabled {
+			t.Fatalf("alias=%q status=%+v err=%v", alias, status, err)
+		}
+	}
+}
+
+func BenchmarkMutationStatusInventory(b *testing.B) {
+	for _, size := range []int{100, 500, 1000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			cfg := config.Config{Environments: make(map[string]config.Environment, size)}
+			for i := range size {
+				site := strconv.Itoa(i)
+				cfg.Environments[site] = config.Environment{URL: "https://TABLEAU.example.test:443/", SiteContentURL: site}
+				cfg.SiteMutations = append(cfg.SiteMutations, config.SiteMutation{ServerURL: "https://tableau.example.test", SiteContentURL: site, Enabled: true})
+			}
+			runtime := &runtimeDependencies{}
+			runtime.command.configurationOnce.Do(func() { runtime.command.configuration = cfg })
+			b.ReportAllocs()
+			for b.Loop() {
+				status, err := runtime.ReadMutationStatus(b.Context(), "")
+				if err != nil || len(status.Sites) != size || !status.Sites[size-1].Enabled {
+					b.Fatal("incomplete inventory", err)
+				}
+			}
+		})
 	}
 }

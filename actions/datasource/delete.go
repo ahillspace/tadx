@@ -22,7 +22,7 @@ func Delete(ctx context.Context, resolver Resolver, deleter Deleter, input Delet
 	if strings.TrimSpace(input.Environment) == "" || (strings.TrimSpace(input.Site) == "" && !input.TargetResolved) {
 		return DeleteOutput{}, deleteUsage("environment", "datasource delete requires an explicit resolved environment and site")
 	}
-	item, err := resolver.ResolveDatasource(ctx, input.Selector)
+	item, err := resolver.ResolveDatasource(beginProjectResolution(ctx, resolver), input.Selector)
 	if err != nil {
 		return DeleteOutput{}, deleteResolveError(input, "Datasource resolution failed.", err)
 	}
@@ -32,7 +32,7 @@ func Delete(ctx context.Context, resolver Resolver, deleter Deleter, input Delet
 	}
 	output.Plan.Mode = "execute"
 	output.Help = nil
-	current, err := resolver.ResolveDatasource(ctx, input.Selector)
+	current, err := resolver.ResolveDatasource(beginProjectResolution(ctx, resolver), input.Selector)
 	if err != nil {
 		return DeleteOutput{}, deleteResolveError(input, "Datasource revalidation failed.", err)
 	}

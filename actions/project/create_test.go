@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	projectops "github.com/ahillspace/tadx/actions/project"
+	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/identity"
 	render "github.com/ahillspace/tadx/internal/output"
 )
@@ -127,6 +128,21 @@ func TestCreateRejectsCollisionAndChangedParentIdentity(t *testing.T) {
 			t.Fatalf("error=%v calls=%d", err, c.calls)
 		}
 	})
+}
+
+func TestCreateRejectsInvalidParentBeforeResolution(t *testing.T) {
+	for _, parent := range []identity.Selector{
+		{ProjectPath: "  "}, {LUID: "  "}, {LUID: "p1", ProjectPath: "  "}, {ProjectLUID: "p1"}, {Name: "Team"},
+	} {
+		r := &createResolver{parents: []projectops.CreateProject{{LUID: "p1"}}}
+		c := &creator{}
+		input := projectops.CreateInput{Environment: "dev", Site: "sandbox", Name: "Child", ParentSelector: parent}
+		_, err := projectops.NewCreate(r, c).Execute(t.Context(), input, false)
+		var failure *errs.Error
+		if !errors.As(err, &failure) || failure.Kind != errs.KindUsage || r.parentCall != 0 || c.calls != 0 {
+			t.Fatalf("parent=%#v err=%v resolutions=%d creates=%d", parent, err, r.parentCall, c.calls)
+		}
+	}
 }
 
 func TestCreateRequiresExplicitTargetAndValidFields(t *testing.T) {

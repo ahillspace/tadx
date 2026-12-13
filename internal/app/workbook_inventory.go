@@ -6,6 +6,7 @@ import (
 	workbookops "github.com/ahillspace/tadx/actions/workbook"
 
 	"github.com/ahillspace/tadx/internal/cache"
+	"github.com/ahillspace/tadx/internal/errs"
 	resourcedatasource "github.com/ahillspace/tadx/internal/resources/datasource"
 	resourceworkbook "github.com/ahillspace/tadx/internal/resources/workbook"
 	tableaucache "github.com/ahillspace/tadx/internal/tableau/cache"
@@ -42,9 +43,10 @@ func (c *remoteContentCommands) ListWorkbooks(ctx context.Context, input workboo
 		}
 		return output, err
 	}
-	filter, err := tableauworkbook.ListFilter(tableauworkbook.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Tag: input.Tag})
+	request := tableauworkbook.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Tag: input.Tag}
+	filter, err := tableauworkbook.ListFilter(request)
 	if err != nil {
-		return workbookops.ListOutput{}, err
+		return workbookops.ListOutput{}, errs.New(errs.KindUsage, err.Error())
 	}
 	connection, err := c.connect(ctx, input.Environment, false)
 	if err != nil {
@@ -52,14 +54,36 @@ func (c *remoteContentCommands) ListWorkbooks(ctx context.Context, input workboo
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
 
-	if input.All && input.ProjectLUID != "" {
-		snapshot, err := connection.workbooks.CollectProjectWorkbooks(ctx, tableauworkbook.ListRequest{Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Tag: input.Tag})
+	if input.ProjectLUID != "" && (input.All || input.Limit > 1000) {
+		observedAt := c.runtime.now().UTC()
+		request.PageSize = projectSnapshotSize(input.Limit)
+		snapshot, err := connection.workbooks.CollectProjectWorkbooks(ctx, request)
 		if err != nil {
-			return workbookops.ListOutput{}, inventoryRefreshError("workbook.list", input.Environment, input.Site, err)
+			if input.All {
+				return workbookops.ListOutput{}, inventoryRefreshError("workbook.list", input.Environment, input.Site, err)
+			}
+			return workbookops.ListOutput{}, err
 		}
 		output, err := workbookops.List(ctx, workbookListReader{snapshot: &snapshot}, input)
 		if err != nil {
 			return output, err
+		}
+		if input.All {
+			entries := make([]cache.ResourceEntry, len(output.Workbooks))
+			for i, item := range output.Workbooks {
+				entries[i], err = resourceEntry(input.Environment, input.Site, "workbook", item.LUID, item.Name, item.ProjectPath, item.OwnerLUID, "summary", observedAt, item)
+				if err != nil {
+					break
+				}
+			}
+			if err == nil {
+				err = c.runtime.cacheStore(connection.environment).UpsertResources(ctx, entries)
+			}
+			if err != nil {
+				output.Source = liveInventoryWarningSource(observedAt)
+				output.Help = append(output.Help, inventoryRefreshWarningHelp)
+				return output, nil
+			}
 		}
 		output.Source = liveSource(c.runtime.now)
 		return output, nil
@@ -111,12 +135,13 @@ func (c *remoteContentCommands) InspectWorkbook(ctx context.Context, input workb
 		}
 		return output, err
 	}
-	connection, err := c.connect(ctx, input.Environment, false)
+	connection, err := c.runtime.tableauConnection(ctx, input.Environment, false)
 	if err != nil {
 		return workbookops.InspectOutput{}, remoteSetupError("workbook.inspect", input.Environment, input.Site, connection.environment, err)
 	}
 	input.Environment, input.Site = connection.environment.Alias, connection.environment.SiteContentURL
-	output, err := workbookops.Inspect(ctx, connection.workbooks, input)
+	clients := c.runtime.clients(connection)
+	output, err := workbookops.Inspect(ctx, resourceworkbook.NewAdapterWithProjectResolver(clients.workbooks, clients.projectDiscovery), input)
 	if err != nil {
 		return output, err
 	}
@@ -126,7 +151,7 @@ func (c *remoteContentCommands) InspectWorkbook(ctx context.Context, input workb
 	if encodeErr == nil {
 		writeThrough(c.cacheStore(input.Environment), []cache.ResourceEntry{entry})
 	}
-	details, metadataErr := connection.metadataAssets.WorkbookDatasources(ctx, output.Workbook.LUID)
+	details, metadataErr := clients.metadataAssets.WorkbookDatasources(ctx, output.Workbook.LUID)
 	return workbookops.ApplyInspectMetadata(output, details, metadataErr)
 }
 
@@ -157,15 +182,11 @@ func (r workbookListReader) ListWorkbooks(ctx context.Context, input workbookops
 	var page resourceworkbook.Page
 	var err error
 	if r.snapshot != nil {
-		if input.PageNumber < 1 || input.PageSize < 1 {
-			return workbookops.ListPage{}, fmt.Errorf("invalid workbook snapshot page")
+		items, err := projectSnapshotPage(r.snapshot.Items, input.PageNumber, input.PageSize)
+		if err != nil {
+			return workbookops.ListPage{}, err
 		}
-		start := (input.PageNumber - 1) * input.PageSize
-		if start > len(r.snapshot.Items) {
-			return workbookops.ListPage{}, fmt.Errorf("workbook snapshot page exceeds the collected total")
-		}
-		end := min(start+input.PageSize, len(r.snapshot.Items))
-		page = resourceworkbook.Page{Number: input.PageNumber, Size: input.PageSize, Total: r.snapshot.Total, Items: r.snapshot.Items[start:end], RequestID: r.snapshot.RequestID}
+		page = resourceworkbook.Page{Number: input.PageNumber, Size: input.PageSize, Total: r.snapshot.Total, Items: items, RequestID: r.snapshot.RequestID}
 	} else {
 		page, err = r.adapter.ListWorkbooks(ctx, tableauworkbook.ListRequest{PageNumber: input.PageNumber, PageSize: input.PageSize, Name: input.Name, OwnerName: input.OwnerName, ProjectLUID: input.ProjectLUID, ProjectName: input.ProjectName, Tag: input.Tag})
 	}
@@ -175,4 +196,18 @@ func (r workbookListReader) ListWorkbooks(ctx context.Context, input workbookops
 		items[index].Tags = append([]string(nil), item.Tags...)
 	}
 	return workbookops.ListPage{Number: page.Number, Size: page.Size, Total: page.Total, Workbooks: items, RequestID: page.RequestID}, err
+}
+
+// Workbook and datasource windows use complete 1000-row pages until the
+// reported total. Keep zero for --all and round up the last bounded page.
+func projectSnapshotSize(limit int) int {
+	return (limit + 999) / 1000 * 1000
+}
+
+func projectSnapshotPage[T any](items []T, number, size int) ([]T, error) {
+	if number < 1 || size < 1 || number-1 > len(items)/size {
+		return nil, fmt.Errorf("invalid project inventory snapshot page")
+	}
+	start := (number - 1) * size
+	return items[start:min(start+size, len(items))], nil
 }

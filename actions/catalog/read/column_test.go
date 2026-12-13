@@ -2,8 +2,10 @@ package read
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/ahillspace/tadx/internal/errs"
 	"github.com/ahillspace/tadx/internal/value"
 )
 
@@ -57,10 +59,16 @@ func (r *columnInspectReaderStub) DiscoverColumns(context.Context, value.Metadat
 	return value.MetadataPage[value.MetadataColumn]{Items: []value.MetadataColumn{r.item}, Complete: true}, nil
 }
 func TestColumnInspectExactSelectorBeforeRead(t *testing.T) {
-	r := &columnInspectReaderStub{}
-	_, e := InspectColumn(context.Background(), r, ColumnInspectInput{ID: "x", MetadataID: "y"})
-	if e == nil || r.calls != 0 {
-		t.Fatal("conflicting selectors reached provider")
+	for _, in := range []ColumnInspectInput{
+		{ID: "x", MetadataID: "y"},
+		{ID: "x"},
+		{MetadataID: "y", TableID: "parent"},
+	} {
+		r := &columnInspectReaderStub{}
+		_, err := InspectColumn(t.Context(), r, in)
+		if usage, ok := errors.AsType[*errs.Error](err); !ok || usage.Kind != errs.KindUsage || r.calls != 0 {
+			t.Fatalf("input %+v: calls=%d err=%v", in, r.calls, err)
+		}
 	}
 }
 func TestColumnInspectRejectWrongIdentity(t *testing.T) {
@@ -80,5 +88,28 @@ func TestColumnInspectReadMetadataIdentity(t *testing.T) {
 	o.FullOutput()
 	if r.calls != 1 {
 		t.Fatal("output fetched again")
+	}
+}
+
+func TestColumnListRejectsConflictingLUIDAcrossPages(t *testing.T) {
+	r := &columnListReaderStub{pages: []value.MetadataPage[value.MetadataColumn]{
+		{Items: []value.MetadataColumn{
+			{MetadataIdentity: value.MetadataIdentity{MetadataID: "first", LUID: "shared"}},
+			{MetadataIdentity: value.MetadataIdentity{MetadataID: "second"}},
+		}, NextCursor: "next", Total: 4},
+		{Items: []value.MetadataColumn{
+			{MetadataIdentity: value.MetadataIdentity{MetadataID: "third"}},
+			{MetadataIdentity: value.MetadataIdentity{MetadataID: "fourth", LUID: "shared"}},
+		}, Complete: true, Total: 4, ObservedAt: "later", TableauRequestID: "request-2"},
+	}}
+	out, err := ListColumns(t.Context(), r, ColumnListInput{TableID: "parent"})
+	if failure, ok := errors.AsType[*errs.Error](err); !ok || failure.ID != "catalog.column.list.failed" {
+		t.Fatalf("expected conflicting REST identity to fail, got %v", err)
+	}
+	if out.Status != "partial" || out.Complete || !out.Page.MoreAvailable || out.Page.Total != 4 || out.Page.Returned != 3 || out.NextCommand != "" || out.ObservedAt != "later" || out.RequestID != "request-2" {
+		t.Fatalf("partial evidence = %+v", out)
+	}
+	if len(out.Items) != 3 || out.Items[0].MetadataID != "first" || out.Items[1].MetadataID != "second" || out.Items[2].MetadataID != "third" {
+		t.Fatalf("confirmed rows = %+v", out.Items)
 	}
 }

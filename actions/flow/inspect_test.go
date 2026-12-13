@@ -83,3 +83,20 @@ func TestInspectActionRejectsMismatchedProjectLUID(t *testing.T) {
 		t.Fatal("Execute() error = nil, want identity mismatch")
 	}
 }
+
+func TestFullInspectBoundsCopiesWithoutTruncatingCache(t *testing.T) {
+	output := flowget.InspectOutput{Flow: flowget.Record{
+		Tags:        make([]string, 51),
+		Parameters:  make([]flowget.InspectParameter, 52),
+		OutputSteps: make([]flowget.InspectOutputStep, 53),
+	}}
+	full := output.FullOutput().(flowget.InspectFullResult).Flow
+	if len(full.Tags) != 50 || full.TagsOmitted != 1 || len(full.Parameters) != 50 || full.ParametersOmitted != 2 || len(full.OutputSteps) != 50 || full.OutputStepsOmitted != 3 {
+		t.Fatalf("full = %#v", full)
+	}
+	full.Tags[0], full.Parameters[0].Name, full.OutputSteps[0].Name = "edited", "edited", "edited"
+	cache := output.CacheFlow()
+	if len(cache.Tags) != 51 || len(cache.Parameters) != 52 || len(cache.OutputSteps) != 53 || cache.Tags[0] != "" || cache.Parameters[0].Name != "" || cache.OutputSteps[0].Name != "" {
+		t.Fatalf("cache = %#v", cache)
+	}
+}

@@ -74,15 +74,15 @@ func (*partialGroupUpdateFake) ResolveGroup(context.Context, groupops.Selector, 
 func (*partialGroupUpdateFake) UpdateGroup(context.Context, string, groupops.UpdateRequest) (groupops.Record, error) {
 	return groupops.Record{}, nil
 }
-func (f *partialGroupUpdateFake) AddGroupUser(_ context.Context, _, user string) (string, error) {
+func (f *partialGroupUpdateFake) AddGroupUser(_ context.Context, _, user string) (groupops.MembershipReceipt, error) {
 	f.calls++
 	if f.calls == 2 {
-		return "", errors.New("second member failed")
+		return groupops.MembershipReceipt{}, errors.New("second member failed")
 	}
-	return "request-" + user, nil
+	return groupops.MembershipReceipt{RequestID: "request-" + user}, nil
 }
-func (*partialGroupUpdateFake) RemoveGroupUser(context.Context, string, string) (string, error) {
-	return "", nil
+func (*partialGroupUpdateFake) RemoveGroupUser(context.Context, string, string) (groupops.MembershipReceipt, error) {
+	return groupops.MembershipReceipt{}, nil
 }
 func TestGroupUpdateReportsExactPartialProgress(t *testing.T) {
 	fake := &partialGroupUpdateFake{}
@@ -91,7 +91,7 @@ func TestGroupUpdateReportsExactPartialProgress(t *testing.T) {
 	if !errors.As(err, &structured) {
 		t.Fatalf("error = %v", err)
 	}
-	if structured.ID != "admin.group.update.partial" || structured.Retryable == nil || *structured.Retryable || len(structured.Completed) != 1 || structured.Completed[0] != "member.add:u1" || structured.Failed != "member.add:u2" {
+	if structured.ID != "admin.group.update.partial" || structured.Outcome != errs.OutcomeUnknown || structured.Phase != errs.PhaseSubmission || structured.Retryable == nil || *structured.Retryable || len(structured.Completed) != 1 || structured.Completed[0] != "member.add:u1" || structured.Failed != "member.add:u2" {
 		t.Fatalf("structured = %#v", structured)
 	}
 }
@@ -141,13 +141,13 @@ func (f *groupUpdateFake) UpdateGroup(context.Context, string, groupops.UpdateRe
 	f.calls = append(f.calls, "metadata")
 	return f.group, nil
 }
-func (f *groupUpdateFake) AddGroupUser(_ context.Context, _, u string) (string, error) {
+func (f *groupUpdateFake) AddGroupUser(_ context.Context, _, u string) (groupops.MembershipReceipt, error) {
 	f.calls = append(f.calls, "add:"+u)
-	return "add-request", nil
+	return groupops.MembershipReceipt{RequestID: "add-request"}, nil
 }
-func (f *groupUpdateFake) RemoveGroupUser(_ context.Context, _, u string) (string, error) {
+func (f *groupUpdateFake) RemoveGroupUser(_ context.Context, _, u string) (groupops.MembershipReceipt, error) {
 	f.calls = append(f.calls, "remove:"+u)
-	return "remove-request", nil
+	return groupops.MembershipReceipt{RequestID: "remove-request"}, nil
 }
 func TestGroupUpdatePlansAndOrdersMembershipDiff(t *testing.T) {
 	fake := &groupUpdateFake{group: groupops.Record{LUID: "g1", Name: "Authors", Members: []groupops.Member{{LUID: "u2"}, {LUID: "u1"}}}}
@@ -264,11 +264,11 @@ func (*unknownGroupUpdateFake) ResolveGroup(context.Context, groupops.Selector, 
 func (*unknownGroupUpdateFake) UpdateGroup(context.Context, string, groupops.UpdateRequest) (groupops.Record, error) {
 	return groupops.Record{LUID: "g1", RequestID: "req-gu", MutationStatus: "unknown"}, errors.New("post-mutation status mismatch")
 }
-func (*unknownGroupUpdateFake) AddGroupUser(context.Context, string, string) (string, error) {
-	return "", nil
+func (*unknownGroupUpdateFake) AddGroupUser(context.Context, string, string) (groupops.MembershipReceipt, error) {
+	return groupops.MembershipReceipt{}, nil
 }
-func (*unknownGroupUpdateFake) RemoveGroupUser(context.Context, string, string) (string, error) {
-	return "", nil
+func (*unknownGroupUpdateFake) RemoveGroupUser(context.Context, string, string) (groupops.MembershipReceipt, error) {
+	return groupops.MembershipReceipt{}, nil
 }
 
 type unknownGroupDeleteFake struct{}

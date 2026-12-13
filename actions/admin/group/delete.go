@@ -89,14 +89,16 @@ func Delete(ctx context.Context, resolver Resolver, deleter DeleteWriter, in Del
 	}
 	result, err := deleter.DeleteGroup(ctx, g.LUID)
 	if err != nil {
-		if result.Status == "unknown" {
-			luid := result.GroupLUID
-			if luid == "" {
-				luid = g.LUID
-			}
-			return DeleteOutput{}, &errs.Error{ID: "admin.group.delete.outcome_unknown", Kind: errs.KindOperation, Operation: "admin.group.delete", Resource: luid, Environment: in.Environment, Site: in.Site, Summary: "The group delete outcome could not be determined safely.", Cause: err, Retryable: errs.Bool(false), CorrectiveAction: "Inspect the exact group and Tableau request before retrying: " + commandhint.Environment(in.Environment, "admin", "group", "inspect", "--id", luid), TableauRequestID: result.TableauRequestID}
+		out.Help = []string{commandhint.Environment(in.Environment, "admin", "group", "inspect", "--id", g.LUID)}
+		failure := errs.MutationFailure(errs.Error{ID: "admin.group.delete.failed", Kind: errs.KindOperation, Operation: "admin.group.delete", Resource: g.LUID, Environment: in.Environment, Site: in.Site,
+			Summary: "Group deletion failed.", Cause: err, TableauRequestID: result.TableauRequestID,
+			CorrectiveAction: "Inspect the exact group and Tableau request before retrying: " + out.Help[0]}, result.Status)
+		if failure.Outcome == errs.OutcomeUnknown {
+			failure.ID = "admin.group.delete.outcome_unknown"
+			failure.Summary = "The group delete outcome could not be determined safely."
 		}
-		return DeleteOutput{}, err
+		out.Result = &DeleteResult{Status: string(failure.Outcome), GroupLUID: g.LUID, TableauRequestID: failure.TableauRequestID}
+		return out, failure
 	}
 	out.Result = &result
 	out.Help = []string{commandhint.Environment(in.Environment, "admin", "group", "list")}

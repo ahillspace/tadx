@@ -132,11 +132,15 @@ site_mutations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	consent, err := c.MutationSetting(config.Environment{URL: "https://example.test", SiteContentURL: "exact"})
+	index, err := config.IndexSiteMutations(c.SiteMutations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, consent, err := index.Lookup(config.Environment{URL: "https://example.test", SiteContentURL: "exact"})
 	if err != nil || consent == nil || !*consent {
 		t.Fatalf("explicit merged consent is lost: %v err=%v", consent, err)
 	}
-	if other, err := c.MutationSetting(config.Environment{URL: "https://example.test", SiteContentURL: "inherited"}); err != nil || other != nil {
+	if _, other, err := index.Lookup(config.Environment{URL: "https://example.test", SiteContentURL: "inherited"}); err != nil || other != nil {
 		t.Fatal("overridden merge target grants consent")
 	}
 }

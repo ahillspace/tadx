@@ -34,13 +34,13 @@ func TestCleanAndPreviewMeasurementFailuresRenderRelativePaths(t *testing.T) {
 	defer windows.CloseHandle(held)
 	for _, operation := range []struct {
 		name string
-		run  func(context.Context, string, string) (workspacecore.CleanResult, error)
+		run  func(context.Context, workspacecore.Record, string) (workspacecore.CleanResult, error)
 	}{
 		{"preview", workspacecore.PreviewClean},
 		{"clean", workspacecore.Clean},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
-			_, err := operation.run(t.Context(), root, "logs")
+			_, err := operation.run(t.Context(), workspacecore.Record{Root: root}, "logs")
 			if err == nil || strings.Contains(err.Error(), root) || !strings.Contains(err.Error(), ".tadx/logs") {
 				t.Fatalf("unsafe or incomplete measurement error: %v", err)
 			}
@@ -89,7 +89,7 @@ func TestCleanRemovalFailureRendersRelativePathsAndReleasesLock(t *testing.T) {
 			_ = windows.CloseHandle(held)
 		}
 	})
-	_, err = workspacecore.Clean(t.Context(), root, "temporary")
+	_, err = workspacecore.Clean(t.Context(), workspacecore.Record{Root: root}, "temporary")
 	if err == nil || strings.Contains(err.Error(), root) || strings.Contains(err.Error(), canonical) || !strings.Contains(err.Error(), ".tadx/tmp/held.txt") {
 		t.Fatalf("unsafe or incomplete removal error: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestCleanRemovalFailureRendersRelativePathsAndReleasesLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	held = windows.InvalidHandle
-	if _, err := workspacecore.Clean(t.Context(), root, "temporary"); err != nil {
+	if _, err := workspacecore.Clean(t.Context(), workspacecore.Record{Root: root}, "temporary"); err != nil {
 		t.Fatalf("cleanup lock was not released after failure: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".tadx", "tmp")); !errors.Is(err, fs.ErrNotExist) {
