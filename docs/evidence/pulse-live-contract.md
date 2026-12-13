@@ -48,6 +48,21 @@ Tableau remains authoritative for datasource permissions, connection access, fie
 Tableau can reject a schema-valid definition request for a datasource that fails those rules.
 TADX must preserve that upstream rejection and its request identifier.
 
+### Definition creation after successful field discovery
+
+On 2026-12-13, Tableau Cloud returned HTTP 404 when creating a metric definition on a freshly published synthetic datasource.
+A second copy of the same package also returned 404 more than two hours after publication, when the catalog already showed the requested fields.
+Keeping the same Hyper bytes and replacing the datasource XML with Tableau's generated model allowed creation and independent readback of the definition and its default metric.
+The original XML still returned 404 with the extract from Tableau's package.
+
+In a second pair, the XML differed only in how four field records referenced the logical table.
+Pulse accepted bracketed object references such as `[Extract_Table]` and rejected the bare form in this fixture.
+These observations identify a model-dependent failure on the tested site.
+They do not establish a general XML validation rule or explain every 404.
+
+After a 404 at creation, keep the Tableau request ID and use the suggested `pulse definition list` command to check the exact datasource.
+Also check whether Pulse offers that datasource when creating a new definition on the selected site.
+
 ## Site identity boundary
 
 Every unversioned Pulse request carries `X-Tableau-Site-Id` from the authenticated session.
