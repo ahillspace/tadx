@@ -141,6 +141,8 @@ func createFailureAdvice(input CreateInput, failure *errs.Error) string {
 		switch status.HTTPStatus() {
 		case 400:
 			return "Review the Tableau error details and the same create command with --preview --full. " + lookup
+		case 404:
+			return "On the selected site, check whether you can select the exact published datasource for a new metric definition in Tableau Pulse, even if field discovery succeeded. " + lookup
 		case 409:
 			return "Tableau rejects an equivalent definition, one with the same datasource, measure, aggregation, time dimension, running total, temporality, and filters whatever its name; check whether one was created since the preview. " + lookup
 		case 401, 403:
