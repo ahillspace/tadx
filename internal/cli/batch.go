@@ -245,7 +245,11 @@ func attachBatchWithOptions(root, command *cobra.Command, options batchspec.Opti
 				}
 				for _, key := range keys {
 					if previous, duplicate := seen[key]; duplicate {
-						return clierr.Usage(cmd.Annotations[CapabilityAnnotation], fmt.Errorf("batch item %d duplicates batch item %d after trimming normalized selectors %q; choose unique selectors", index+1, previous, invocation.selector))
+						message := fmt.Sprintf("batch item %d duplicates batch item %d", index+1, previous)
+						if invocation.selector != "" {
+							message += fmt.Sprintf(" after trimming normalized selectors %q; choose unique selectors", invocation.selector)
+						}
+						return clierr.Usage(cmd.Annotations[CapabilityAnnotation], errors.New(message))
 					}
 					seen[key] = index + 1
 				}

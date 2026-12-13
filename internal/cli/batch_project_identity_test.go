@@ -104,8 +104,11 @@ func TestProjectListBatchDistinguishesFilters(t *testing.T) {
 			root.SetArgs(append(args, tc.flags...))
 			err = root.ExecuteContext(t.Context())
 			if tc.duplicate {
-				if err == nil || !strings.Contains(err.Error(), "duplicates") || service.calls.Load() != 0 {
+				if err == nil || !strings.Contains(err.Error(), "batch item 2 duplicates batch item 1") || service.calls.Load() != 0 {
 					t.Fatalf("calls=%d err=%v", service.calls.Load(), err)
+				}
+				if strings.Contains(err.Error(), "selector") || strings.Contains(err.Error(), tc.second) {
+					t.Fatalf("duplicate request should identify rows without selectors or filter values: %v", err)
 				}
 			} else if err != nil || service.calls.Load() != 2 {
 				t.Fatalf("calls=%d err=%v", service.calls.Load(), err)
