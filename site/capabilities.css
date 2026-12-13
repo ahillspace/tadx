@@ -82,13 +82,15 @@
 .companion-links { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
 .companion-links a { color: var(--green); font-weight: 600; }
 
+@media (max-width: 960px) {
+  .filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 800px) {
   .command-layout { display: block; }
   .command-list-pane { border-right: 0; }
   #command-list { max-height: 26rem; }
   .command-detail { border-top: 1px solid var(--line); }
   #back-to-list { display: inline-block; }
-  .filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 550px) {
   .capability-intro { display: block; }
@@ -96,7 +98,7 @@
   .search-row { grid-template-columns: 1fr; gap: .45rem; }
   .search-field input { padding-right: .65rem; }
   .search-field kbd { display: none; }
-  .runtime-model, .companion-grid, .fact-list > div { grid-template-columns: 1fr; }
+  .filter-grid, .runtime-model, .companion-grid, .fact-list > div { grid-template-columns: 1fr; }
   .row-effect { font-size: .7rem; }
   .command-group button, .resource-group > summary { padding-left: calc(1rem + .7rem); }
   .resource-group button { padding-left: calc(1rem + 1.5rem); }
