@@ -341,7 +341,7 @@ func (c *Client) workbookRelation(ctx context.Context, id, connection, fields st
 		*requests++
 		*requestID = r.TableauRequestID
 		if err != nil {
-			return err
+			return fmt.Errorf("embedded datasource %s: %w", connection, err)
 		}
 		if err = validatePage(env.Data.Embedded, 2, ""); err != nil {
 			return protocol("catalog.metadata.read", r, err)

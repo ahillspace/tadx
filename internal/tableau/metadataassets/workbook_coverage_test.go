@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/ahillspace/tadx/internal/tableau"
@@ -76,6 +77,25 @@ func TestWorkbookDetailFailurePreservesAllObservedEmbeddedIdentities(t *testing.
 	}
 }
 
+func TestWorkbookEmbeddedRelationHTTPFailure(t *testing.T) {
+	calls := 0
+	c := fixtureClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.Header().Set("X-Tableau-Request-Id", "parent-request")
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	var requests int
+	var requestID string
+	err := c.workbookEmbeddedDetails(t.Context(), "emb-1", &value.MetadataWorkbookDatasource{}, &requests, &requestID, workbookInspection)
+	upstream, ok := errors.AsType[*tableau.UpstreamError](err)
+	if !ok || upstream.HTTPStatus() != http.StatusBadRequest || upstream.RequestID() != "parent-request" || upstream.Retryable() {
+		t.Fatalf("missing upstream failure details: %v", err)
+	}
+	if calls != 1 || !strings.Contains(err.Error(), "parentPublishedDatasourcesConnection") {
+		t.Fatalf("calls %d, error %v", calls, err)
+	}
+}
+
 func TestWorkbookInventoryPaginationPreservesEmbeddedMetadata(t *testing.T) {
 	inventoryCalls := 0
 	detailCalls := 0
@@ -137,6 +157,9 @@ func TestWorkbookFieldFailurePreservesObservedPublishedGroups(t *testing.T) {
 	got, err := c.WorkbookDatasources(t.Context(), "wb-1")
 	if err == nil || got.Complete || len(got.Datasources) != 3 || len(got.Datasources[0].Parents) != 2 || calls != 3 {
 		t.Fatalf("got %+v, calls %d, error %v", got, calls, err)
+	}
+	if !strings.Contains(err.Error(), "fieldsConnection") {
+		t.Fatalf("missing failed field relation: %v", err)
 	}
 	for i, datasource := range got.Datasources[1:] {
 		if datasource.Kind != "published" || datasource.Identity.MetadataID != fmt.Sprintf("parent-%d", i+1) || datasource.Identity.LUID != fmt.Sprintf("ds-%d", i+1) || datasource.Complete || len(datasource.Fields) != 0 {
