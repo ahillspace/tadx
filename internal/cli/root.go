@@ -25,6 +25,7 @@ import (
 	"github.com/ahillspace/tadx/internal/cli/clierr"
 	"github.com/ahillspace/tadx/internal/cli/commandset"
 	contentcli "github.com/ahillspace/tadx/internal/cli/content"
+	desktopcli "github.com/ahillspace/tadx/internal/cli/desktop"
 	doctorcli "github.com/ahillspace/tadx/internal/cli/doctor"
 	envcli "github.com/ahillspace/tadx/internal/cli/env"
 	jobcli "github.com/ahillspace/tadx/internal/cli/job"
@@ -102,6 +103,7 @@ type RenderOptions struct {
 
 // Dependencies contains the explicitly wired Phase 0 command dependencies.
 type Dependencies struct {
+	Desktop               *desktopcli.Dependencies
 	Policy                *policycli.Dependencies
 	SessionOverview       SessionOverview
 	Update                *updatecli.Dependencies
@@ -238,6 +240,9 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 			return deps.Renderer.Render(result)
 		}
 	}
+	if deps.Desktop != nil && selection.Wants("desktop") {
+		root.AddCommand(desktopcli.New(*deps.Desktop, deps.Renderer))
+	}
 	if deps.Update != nil && selection.Wants("update") {
 		updateDependencies := *deps.Update
 		updateDependencies.Renderer = deps.Renderer
@@ -341,15 +346,15 @@ Other connected tools remain independent; TADX does not configure, select, proxy
 			StatusUse: deps.CacheStatusUse, StatusShort: deps.CacheStatusShort,
 		}))
 	}
-	if (deps.Catalog != nil || deps.ContentLabels != nil || (deps.Content != nil && deps.Content.LineagePuller != nil)) && (selection.Wants("catalog") || selection.Wants("lineage") || selection.Wants("content.label")) {
+	if (deps.Catalog != nil || deps.ContentLabels != nil || (deps.Content != nil && (deps.Content.LineagePuller != nil || deps.Content.LineageInspector != nil))) && (selection.Wants("catalog") || selection.Wants("lineage") || selection.Wants("content.label")) {
 		node := catalogcli.NewGroup()
 		if deps.Catalog != nil && selection.Wants("catalog") {
 			catalog := *deps.Catalog
 			catalog.Renderer = deps.Renderer
 			node = catalogcli.New(catalog, selected...)
 		}
-		if deps.Content != nil && deps.Content.LineagePuller != nil && selection.Wants("lineage") {
-			node.AddCommand(contentcli.NewLineage(deps.Content.LineagePuller, deps.Renderer))
+		if deps.Content != nil && (deps.Content.LineagePuller != nil || deps.Content.LineageInspector != nil) && selection.Wants("lineage") {
+			node.AddCommand(contentcli.NewLineage(deps.Content.LineagePuller, deps.Content.LineageInspector, deps.Renderer))
 		}
 		if deps.ContentLabels != nil && selection.Wants("content.label") {
 			labels := *deps.ContentLabels

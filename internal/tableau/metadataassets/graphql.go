@@ -74,6 +74,8 @@ type graphNode struct {
 	Role               string           `json:"role"`
 	DataType           string           `json:"dataType"`
 	Aggregation        string           `json:"aggregation"`
+	DefaultFormat      string           `json:"defaultFormat"`
+	SemanticRole       string           `json:"semanticRole"`
 	Formula            string           `json:"formula"`
 	RemoteField        *graphIdentity   `json:"remoteField"`
 	HasExtracts        *bool            `json:"hasExtracts"`
@@ -123,7 +125,7 @@ const tableFields = `__typename id luid name description fullName schema databas
 const columnFields = `__typename id luid name description remoteType isNullable table{__typename id name ... on DatabaseTable {luid}}`
 const fieldIdentityFields = `id name fullyQualifiedName`
 const fieldProvenanceFields = fieldIdentityFields + ` description descriptionInherited(inheritanceType:FIRST,permissionMode:OBFUSCATE_RESULTS){value assetId attribute distance edges} upstreamColumnsConnection(first:100,orderBy:{field:ID,direction:ASC},permissionMode:OBFUSCATE_RESULTS){totalCount pageInfo{hasNextPage endCursor} nodes{` + columnFields + ` ` + graphTagFields + `}}`
-const fieldSchemaFields = fieldProvenanceFields + ` __typename isHidden folderName ... on DataField {role dataType} ... on AnalyticsField {aggregation} ... on CalculatedField {formula} ... on DatasourceField {remoteField{__typename id name fullyQualifiedName}}`
+const fieldSchemaFields = fieldProvenanceFields + ` __typename isHidden folderName ... on DataField {role dataType} ... on AnalyticsField {aggregation defaultFormat semanticRole} ... on CalculatedField {formula} ... on DatasourceField {remoteField{__typename id name fullyQualifiedName}}`
 
 func (c *Client) graph(ctx context.Context, query string, variables map[string]any) (graphEnvelope, tableau.Response, error) {
 	if e := c.configured(); e != nil {
@@ -562,7 +564,7 @@ func (c *Client) datasourceFieldDescriptions(ctx context.Context, luid string, b
 	if e := exact(luid); e != nil {
 		return out, e
 	}
-	fields := fieldProvenanceFields
+	fields := fieldSchemaFields
 	if identitiesOnly {
 		fields = fieldIdentityFields
 	}
@@ -744,7 +746,12 @@ func (c *Client) enrichFieldPage(ctx context.Context, datasource string, nodes [
 }
 
 func fieldDescription(n graphNode) (value.FieldDescription, error) {
-	v := value.FieldDescription{MetadataID: n.ID, Name: n.Name, FullyQualifiedName: n.FullyQualifiedName, Type: n.Type, Role: n.Role, DataType: n.DataType, Aggregation: n.Aggregation, Formula: n.Formula, FolderName: n.FolderName, Hidden: n.Hidden, Description: n.Description, Inherited: []value.DescriptionObservation{}, InheritedObserved: n.Inherited != nil, UpstreamColumns: []value.MetadataColumn{}}
+	v := value.FieldDescription{
+		MetadataID: n.ID, Name: n.Name, FullyQualifiedName: n.FullyQualifiedName, Type: n.Type,
+		Role: n.Role, DataType: n.DataType, Aggregation: n.Aggregation, DefaultFormat: n.DefaultFormat, SemanticRole: n.SemanticRole,
+		Formula: n.Formula, FolderName: n.FolderName, Hidden: n.Hidden, Description: n.Description,
+		Inherited: []value.DescriptionObservation{}, InheritedObserved: n.Inherited != nil, UpstreamColumns: []value.MetadataColumn{},
+	}
 	if n.RemoteField != nil {
 		if n.RemoteField.ID == "" || n.RemoteField.Name == "" {
 			return v, errors.New("remote field identity incomplete")

@@ -119,7 +119,7 @@ func contentReferenceActionNotes(action *cobra.Command) []string {
 			notes = append(notes, "Publish missing datasources first. Tableau binds them by content URL.")
 		}
 		if resource == "workbook" || resource == "flow" {
-			return append(notes, "Creates; --overwrite replaces an exact collision.")
+			return append(notes, "Creates. --overwrite replaces exact matches.")
 		}
 		return append(notes, "Creates by default; --overwrite replaces an exact collision.")
 	case "update":
@@ -128,11 +128,11 @@ func contentReferenceActionNotes(action *cobra.Command) []string {
 		}
 	case "schema":
 		if resource == "workbook" {
-			return []string{"Live fields. Use --datasource for duplicate IDs."}
+			return []string{"One field limit. Scope IDs with --datasource."}
 		}
-		return []string{"--field-id: <=10000 matching fields. Scope duplicate IDs with --table.", "Live schema reads attempt cache updates. --cache requires a prior schema read. Cache refresh omits schema."}
+		return []string{"--field-id: <=10000 matches. Scope IDs with --table.", "Live schema reads attempt cache updates. --cache needs a prior read. Refresh skips schema. --catalog skips VDS and cache."}
 	case "structure":
-		return []string{"Element: name or chain (" + contentcli.StructureExample(resource) + "). Children: ? optional, * many, + 1+, | one of."}
+		return []string{"Name or chain (" + contentcli.StructureExample(resource) + "). Children: ? optional, * many, + 1+, | one of."}
 	case "create":
 		return []string{"Omit parent for top level; omit content-permissions for the server default."}
 	case "move":

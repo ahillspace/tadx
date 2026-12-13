@@ -100,12 +100,15 @@ func (r *recordingBindingResolver) ReadDatasource(ctx context.Context, luid stri
 }
 
 func TestPublishStopsWhenDatasourceChangesDuringPreparation(t *testing.T) {
-	for _, change := range []string{"deleted and URL reused", "URL changed"} {
-		t.Run(change, func(t *testing.T) {
+	for _, test := range []struct{ change, wantID string }{
+		{"deleted and URL reused", "workbook.publish.datasource_binding"},
+		{"URL changed", "workbook.publish.datasource_bindings_changed"},
+	} {
+		t.Run(test.change, func(t *testing.T) {
 			resolver := publishBindingResolver()
 			resolver.site = slices.Clone(resolver.site)
 			publisher := &publishPublisher{onPrepare: func() {
-				if change == "URL changed" {
+				if test.change == "URL changed" {
 					resolver.datasources["ds-name"] = value.Datasource{LUID: "ds-name", ContentURL: "Renamed"}
 					return
 				}
@@ -118,7 +121,8 @@ func TestPublishStopsWhenDatasourceChangesDuringPreparation(t *testing.T) {
 				t.Fatalf("commits = %d, closes = %d", publisher.calls, publisher.closes)
 			}
 			var failure *errs.Error
-			if !errors.As(err, &failure) || failure.Resource != "ds-name" || failure.Outcome != errs.OutcomeNotAttempted {
+			if !errors.As(err, &failure) || failure.ID != test.wantID || failure.Resource != "ds-name" ||
+				failure.Phase != errs.PhaseValidation || failure.Outcome != errs.OutcomeNotAttempted {
 				t.Fatalf("error = %#v", err)
 			}
 		})
@@ -160,6 +164,42 @@ func TestPublishReadsEachDatasourceTargetOncePerPhase(t *testing.T) {
 	}
 	if want := map[string]string{"SalesMargin": "SalesMargin_1", "Orders": "Orders_2", "Returns": "Orders_2"}; !reflect.DeepEqual(publisher.input.DatasourceContentURLs, want) {
 		t.Fatalf("upload rewrite = %#v, want %#v", publisher.input.DatasourceContentURLs, want)
+	}
+}
+
+func TestPublishPreparedBindingsPinSharedTargetByLUID(t *testing.T) {
+	resolver := &recordingBindingResolver{publishResolver: publishBindingResolver()}
+	publisher := &publishPublisher{}
+	action := publishBindingAction(publisher, resolver)
+	input := publishBindingInput(
+		workbookops.DatasourceBinding{Source: "Orders", TargetLUID: "ds-orders"},
+		workbookops.DatasourceBinding{Source: "Returns", TargetLUID: "ds-orders"},
+	)
+	plan, err := action.Plan(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := action.PreviewDependencies(t.Context(), plan, 3)
+	if len(preview.Rows) != 3 || !slices.Equal(resolver.reads, []string{"ds-orders"}) {
+		t.Fatalf("dependencies = %#v, target reads = %v", preview, resolver.reads)
+	}
+	want := workbookops.PublishDependencyTarget{LUID: "ds-orders", Name: "Orders", ContentURL: "Orders", Project: "Finance", ProjectID: "project-1"}
+	for _, row := range preview.Rows[1:] {
+		if row.Status != "mapped" || row.Target == nil || *row.Target != want {
+			t.Fatalf("dependency = %#v, target = %#v", row, row.Target)
+		}
+	}
+
+	prepared := plan.PrepareInput(input)
+	replacement := resolver.datasources["ds-orders"]
+	replacement.LUID = "replacement"
+	resolver.datasources[replacement.LUID] = replacement
+	prepared.DatasourceBindings[1].TargetLUID = replacement.LUID
+	_, err = action.Execute(t.Context(), prepared, false)
+	var failure *errs.Error
+	if !errors.As(err, &failure) || failure.ID != "workbook.publish.datasource_bindings_changed" ||
+		failure.Phase != errs.PhaseValidation || failure.Outcome != errs.OutcomeNotAttempted || publisher.input.Name != "" {
+		t.Fatalf("error = %#v, prepared upload = %#v", err, publisher.input)
 	}
 }
 

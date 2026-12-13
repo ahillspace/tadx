@@ -46,10 +46,10 @@ var categoryHelpExamples = []helpExampleSet{
 	}},
 	{"content datasource", "Inspect requires --id, or --name with --project or --project-id. Pull requires --id, or --name with --project. Schema requires --id.\nPublish requires exactly one of --create, --overwrite, --append, or --replace.", []string{
 		"tadx content datasource list --env dev", "tadx content datasource schema --env dev --id <datasource-luid> --role measure",
-		"tadx content datasource publish --env dev --workspace dev --id <datasource-luid> --project-id <project-luid> --create --preview",
+		"tadx content datasource publish --env dev --ws dev --id <luid> --project Ops --create --preview",
 	}},
 	{"content datasource schema", "Repeat --field-id for exact fields. Use --all or --limit, but not both.", []string{
-		"tadx content datasource schema --env dev --id <datasource-luid> --query <field-term>",
+		"tadx content datasource schema --env dev --id <luid> --query Sales",
 		"tadx content datasource schema --env dev --id <datasource-luid> --field-id <field-id> --field-id <second-field-id> --descriptions",
 	}},
 	{"content workbook schema", "Inspect embedded and published fields together; --datasource narrows to one exact datasource name.", []string{
@@ -66,6 +66,7 @@ var categoryHelpExamples = []helpExampleSet{
 		"tadx content project move --project Ops/Reports --top-level --preview",
 	}},
 	{"catalog lineage", "An exact --id identifies the starting item. Use --list-types for available filters. Depth ranges from 1 to 3.", []string{
+		"tadx catalog lineage inspect --env dev --kind workbook --id <workbook-luid> --full",
 		"tadx catalog lineage pull --env dev --workspace dev --kind workbook --id <workbook-luid> --direction upstream --depth 2",
 	}},
 	{"catalog label", "List requires --type and --target-id. Inspect and delete require the attachment --id.\nUpdate requires --id, or --type and --target-id with --value. Supply at least one label change.", []string{

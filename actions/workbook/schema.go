@@ -23,6 +23,7 @@ type SchemaInput struct {
 	FieldIDs                                                         []string
 	Limit                                                            int
 	All, Descriptions, Tags                                          bool
+	Catalog                                                          bool `json:",omitempty"`
 }
 
 type SchemaPage struct {

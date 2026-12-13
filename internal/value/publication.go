@@ -9,4 +9,7 @@ type PublishDestination struct {
 	ProjectLUID  string `json:"project_luid"`
 	Name         string `json:"name"`
 	ExistingLUID string `json:"existing_luid"`
+	// Workbook bindings are pinned to their reviewed source and target content
+	// URLs. Older snapshots leave this empty and use their original contract.
+	DatasourceBindingIdentity string `json:"datasource_binding_identity,omitempty"`
 }

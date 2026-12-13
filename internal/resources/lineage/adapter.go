@@ -28,14 +28,7 @@ type Client interface {
 }
 
 // Request selects one exact authoritative REST root.
-type Request struct {
-	Selection *value.LineageSelection
-	Kind      string
-	RESTLUID  string
-	Direction string
-	Depth     int
-	Fields    bool
-}
+type Request = value.LineageRequest
 
 // Node preserves distinct Metadata and REST identities.
 type Node = value.LineageNode
@@ -44,23 +37,7 @@ type Node = value.LineageNode
 type Edge = value.LineageEdge
 
 // Graph is one deterministic bounded lineage result.
-type Graph struct {
-	RootFieldsComplete bool
-	MatchIDs           []string
-	Coverage           []value.LineageTypeCoverage
-	RootRESTLUID       string
-	RootMetadataID     string
-	Direction          string
-	Depth              int
-	Fields             bool
-	Complete           bool
-	Failure            *value.LineageFailure
-	Nodes              []Node
-	Edges              []Edge
-	Warnings           []string
-	RequestIDs         []string
-	RequestIDsOmitted  int
-}
+type Graph = value.LineageGraph
 
 // Adapter isolates Metadata API normalization from actions.
 type Adapter struct{ client Client }
@@ -68,8 +45,8 @@ type Adapter struct{ client Client }
 // NewAdapter creates a lineage resource adapter.
 func NewAdapter(client Client) *Adapter { return &Adapter{client: client} }
 
-// Capture returns a deterministic graph within the frozen artifact bounds.
-func (a *Adapter) Capture(ctx context.Context, input Request) (Graph, error) {
+// CaptureLineage returns a deterministic graph within the frozen artifact bounds.
+func (a *Adapter) CaptureLineage(ctx context.Context, input Request) (Graph, error) {
 	if a == nil || a.client == nil {
 		return Graph{}, errors.New("lineage resource adapter is not configured")
 	}

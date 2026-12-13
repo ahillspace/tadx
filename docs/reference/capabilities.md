@@ -85,6 +85,10 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `datasource.update` | cli | ship | ready | implemented | `tadx content datasource update` |
 | `datasource.validate-changes` | cli | ship | ready | implemented | `tadx content datasource validate-changes` |
 | `datasource.work-copy` | cli | ship | blocked | implemented-gated | None |
+| `desktop.install` | cli | ship | ready | implemented | `tadx desktop install` |
+| `desktop.pair` | cli | ship | ready | implemented | `tadx desktop pair` |
+| `desktop.serve` | cli | ship | ready | implemented | `tadx desktop serve` |
+| `desktop.uninstall` | cli | ship | ready | implemented | `tadx desktop uninstall` |
 | `doctor.run` | cli | ship | ready | implemented | `tadx doctor` |
 | `env.profile.add` | cli | ship | ready | implemented | `tadx env add` |
 | `env.profile.get` | cli | ship | ready | implemented | `tadx env get` |
@@ -103,6 +107,7 @@ Use `tadx capability get <id>` for the same focused metadata at runtime.
 | `job.inspect` | cli | ship | ready | implemented | `tadx job inspect` |
 | `job.wait` | cli | ship | ready | implemented | `tadx job wait` |
 | `last` | cli | ship | ready | implemented | `tadx last` |
+| `lineage.inspect` | cli | ship | ready | implemented | `tadx catalog lineage inspect` |
 | `lineage.pull` | cli | ship | ready | implemented | `tadx catalog lineage pull` |
 | `mutation.set` | cli | ship | ready | implemented | `tadx mutation set` |
 | `mutation.status` | cli | ship | ready | implemented | `tadx mutation status` |
@@ -1966,7 +1971,7 @@ Inspect one datasource's logical tables and search a bounded field projection.
 - Surface: tadx content datasource schema
 - Operation type: inspect
 - Owner: cli
-- Selectors: Datasource LUID; field text, role, table, repeated --field-id; --limit or --all; optional --descriptions and --tags for source-aware metadata
+- Selectors: Datasource LUID; field text, role, table, repeated --field-id; --limit or --all; optional --descriptions, --tags, or live --catalog
 - Products and availability: Cloud / Server with VDS or Metadata API access
 - Product disposition: ship
 - Evidence level: contract-verified
@@ -1980,9 +1985,9 @@ Inspect one datasource's logical tables and search a bounded field projection.
 - Raw capable: No
 - Safety and guard: Query Tableau by default; --cache is local-only with no source fallback; preserve raw field identity separately from display captions; report more_available without opaque cursors
 - Artifact effect: None
-- Upstream operation: VDS read-metadata, VDS describe-datasource, then Metadata API fallback
+- Upstream operation: VDS read-metadata, VDS describe-datasource, then Metadata API fallback; --catalog reads the Metadata API directly without connecting to source data
 - Evidence: Proven existing field-catalog implementation plus hermetic TADX contract tests
-- Validation or blocker: VDS-first fields; exact identity enrichment preserving direct/inherited descriptions and upstream column tags; no caption joins; explicit coverage and local-only cached metadata
+- Validation or blocker: VDS-first fields by default; Catalog-only reads preserve observed fields and report incomplete coverage; exact identity enrichment; local-only cached metadata
 - Blocker ID: None
 - Command binding: `tadx content datasource schema`
 
@@ -2228,6 +2233,114 @@ Read and export an exact work copy, compare an intent file, or recover an attemp
 - Validation or blocker: Requires authorized exact and collection reads on an eligible REST 3.30 datasource, including named absence and incomplete records.
 - Blocker ID: provider-qualification
 - Command binding: None
+
+### `desktop.install`
+
+Install and authorize the TADX Workspace Extension and its per-user login helper.
+
+- Surface: tadx desktop install
+- Operation type: change
+- Owner: cli
+- Selectors: Existing repository directory, publisher contact and optional manual startup
+- Products and availability: Local; Windows and macOS login startup
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: Yes
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Per-user installation, exact-origin signed pane requests and original command policy checks
+- Artifact effect: Writes the private manifest, installation record and optional user login entry
+- Upstream operation: Tableau Desktop workspace extension manifest
+- Evidence: internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go
+- Validation or blocker: Local manifest, authorization and loopback service tests
+- Blocker ID: None
+- Command binding: `tadx desktop install`
+
+### `desktop.pair`
+
+Authorize a browser profile for an older TADX Workspace Extension installation.
+
+- Surface: tadx desktop pair
+- Operation type: change
+- Owner: cli
+- Selectors: P-256 public key from an older extension
+- Products and availability: Local; Windows and macOS login startup
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: Yes
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Per-user installation, exact-origin signed pane requests and original command policy checks
+- Artifact effect: Records the authorized public key
+- Upstream operation: Tableau Desktop workspace extension manifest
+- Evidence: internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go
+- Validation or blocker: Local manifest, authorization and loopback service tests
+- Blocker ID: None
+- Command binding: `tadx desktop pair`
+
+### `desktop.serve`
+
+Serve the installed TADX Workspace Extension on loopback.
+
+- Surface: tadx desktop serve
+- Operation type: change
+- Owner: cli
+- Selectors: Current TADX Workspace Extension installation
+- Products and availability: Local; Windows and macOS login startup
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: Yes
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Per-user installation, exact-origin signed pane requests and original command policy checks
+- Artifact effect: Runs the local helper and delegates bounded requests to their original TADX operations
+- Upstream operation: Tableau Desktop workspace extension manifest
+- Evidence: internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go
+- Validation or blocker: Local manifest, authorization and loopback service tests
+- Blocker ID: None
+- Command binding: `tadx desktop serve`
+
+### `desktop.uninstall`
+
+Remove the installed TADX Workspace Extension and its login entry.
+
+- Surface: tadx desktop uninstall
+- Operation type: change
+- Owner: cli
+- Selectors: Current TADX Workspace Extension installation
+- Products and availability: Local; Windows and macOS login startup
+- Product disposition: ship
+- Evidence level: local-contract
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: Yes
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Per-user installation, exact-origin signed pane requests and original command policy checks
+- Artifact effect: Removes the recorded manifest, authorization and owned login entry
+- Upstream operation: Tableau Desktop workspace extension manifest
+- Evidence: internal/desktopdirectory/http_test.go; internal/desktopdirectory/install_test.go
+- Validation or blocker: Local manifest, authorization and loopback service tests
+- Blocker ID: None
+- Command binding: `tadx desktop uninstall`
 
 ### `doctor.run`
 
@@ -2714,6 +2827,33 @@ Display one globally saved full result and timestamp without re-execution.
 - Validation or blocker: No-network saved result display
 - Blocker ID: None
 - Command binding: `tadx last`
+
+### `lineage.inspect`
+
+Show the upstream, downstream, and contained items Tableau reports for a workbook, published data source, or flow.
+
+- Surface: tadx catalog lineage inspect
+- Operation type: inspect
+- Owner: cli
+- Selectors: Environment, content kind and exact REST LUID
+- Products and availability: Cloud / Server with Metadata API access
+- Product disposition: ship
+- Evidence level: contract-verified
+- Verification readiness: ready
+- Implementation state: implemented
+- Local write: No
+- Remote mutation: No
+- Administrative: No
+- Supports `--preview`: No
+- Supports `--batch-file`: No
+- Raw capable: No
+- Safety and guard: Verify the Metadata root against the selected REST LUID. Preserve partial graph coverage.
+- Artifact effect: None
+- Upstream operation: Bounded, single-hop Metadata API lineage reads
+- Evidence: docs/evidence/lineage-metadata-contract.md
+- Validation or blocker: Contract-tested workbook containment, upstream data sources and partial reads
+- Blocker ID: None
+- Command binding: `tadx catalog lineage inspect`
 
 ### `lineage.pull`
 
@@ -3748,7 +3888,7 @@ Inspect embedded and connected published datasource fields, local overrides, des
 - Surface: tadx content workbook schema
 - Operation type: inspect
 - Owner: cli
-- Selectors: Workbook REST LUID; exact datasource name; field text, role, and repeated field IDs; --limit or --all; optional descriptions and tags
+- Selectors: Workbook REST LUID; exact datasource name; field text, role, and repeated field IDs; --limit or --all; optional --descriptions, --tags, or --catalog
 - Products and availability: Cloud / Server with Metadata API access
 - Product disposition: ship
 - Evidence level: contract-verified
@@ -3762,7 +3902,7 @@ Inspect embedded and connected published datasource fields, local overrides, des
 - Raw capable: No
 - Safety and guard: Exact REST identity; independent Metadata identities; global bounded field paging; no cache or metadata source fallback; incomplete coverage remains explicit
 - Artifact effect: None
-- Upstream operation: REST workbook identity and Metadata API workbook, embedded datasource, and published parent connections
+- Upstream operation: REST workbook identity and Metadata API workbook, embedded datasource, and published parent connections; --catalog skips VDS on published datasources
 - Evidence: docs/evidence/metadata-semantics-contract.md; provider, action, and HTTP-backed command tests
 - Validation or blocker: Hermetic metadata contracts; live deployment verification is not claimed
 - Blocker ID: None

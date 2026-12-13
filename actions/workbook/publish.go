@@ -140,13 +140,22 @@ func (a *Publisher) Plan(ctx context.Context, input PublishInput) (PublishPlan, 
 		existingLUID = existing[0].LUID
 	}
 	destination := value.PublishDestination{Environment: input.Environment, Site: input.Site, ProjectLUID: project.LUID, Name: name, ExistingLUID: existingLUID}
-	if expected := input.ExpectedDestination; expected != nil && *expected != destination {
-		return PublishPlan{}, &errs.Error{ID: "workbook.publish.destination_changed", Kind: errs.KindOperation, Operation: "workbook.publish", Environment: input.Environment, Site: input.Site, Resource: expected.ExistingLUID, Summary: "The workbook publish destination changed after batch preparation.", Retryable: new(false), CorrectiveAction: "Review a new batch plan before publishing.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
+	if expected := input.ExpectedDestination; expected != nil {
+		// Compare the binding identity separately after reading the destination datasources.
+		destination.DatasourceBindingIdentity = expected.DatasourceBindingIdentity
+		if *expected != destination {
+			return PublishPlan{}, &errs.Error{ID: "workbook.publish.destination_changed", Kind: errs.KindOperation, Operation: "workbook.publish", Environment: input.Environment, Site: input.Site, Resource: expected.ExistingLUID, Summary: "The workbook publish destination changed after batch preparation.", Retryable: new(false), CorrectiveAction: "Review a new batch plan before publishing.", Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted}
+		}
 	}
 	target := PublishTarget{Origin: origin, Environment: input.Environment, Site: input.Site, ProjectLUID: project.LUID, ProjectPath: project.Path, ExistingLUID: existingLUID}
-	contentURLs, err := a.readDatasourceURLs(ctx, target, bindings)
+	targets, err := a.readDatasourceTargets(ctx, target, bindings)
 	if err != nil {
 		return PublishPlan{}, err
+	}
+	contentURLs, datasourceBindings := describeDatasourceBindings(artifact.Datasources, targets)
+	if expected := input.ExpectedDestination; expected != nil && expected.DatasourceBindingIdentity != "" &&
+		expected.DatasourceBindingIdentity != datasourceBindingIdentity(datasourceBindings) {
+		return PublishPlan{}, datasourceBindingsChanged(target)
 	}
 	request := PublishRequest{Name: name, ProjectLUID: project.LUID, Filename: artifact.Filename, ContentPath: artifact.PayloadPath, ContentSize: artifact.Size, ExpectedFingerprint: artifact.Fingerprint, Overwrite: overwrite, DatasourceContentURLs: contentURLs}
 	sourceKind := "managed_artifact"
@@ -160,9 +169,10 @@ func (a *Publisher) Plan(ctx context.Context, input PublishInput) (PublishPlan, 
 		Mode: "preview", Operation: "workbook.publish", ArtifactPath: artifact.Path, SourceKind: sourceKind,
 		ArtifactFingerprint: artifact.Fingerprint, Filename: artifact.Filename, WorkbookName: name,
 		Target:    target,
-		Overwrite: overwrite, DatasourceBindings: describeDatasourceBindings(artifact.Datasources, bindings, contentURLs),
+		Overwrite: overwrite, DatasourceBindings: datasourceBindings,
 		Substeps: []string{"resolve exact destination", "check workbook collision", "upload workbook", "publish workbook", "confirm destination"},
 		request:  request, planned: true, selection: selection, datasources: artifact.Datasources, bindings: bindings,
+		bindingTargets: targets,
 	}, nil
 }
 
@@ -193,19 +203,16 @@ func (a *Publisher) Apply(ctx context.Context, plan PublishPlan) (PublishResult,
 	defer func() { _ = prepared.Close() }()
 	ctx = beginProjectResolution(ctx, a.resolver)
 	// Tableau resolves the staged content URLs at submission.
-	current, err := a.readDatasourceURLs(ctx, plan.Target, plan.bindings)
+	current, err := a.readDatasourceTargets(ctx, plan.Target, plan.bindings)
 	if err != nil {
 		return PublishResult{}, err
 	}
 	for _, binding := range plan.bindings {
-		if current[binding.Source] != plan.request.DatasourceContentURLs[binding.Source] {
-			return PublishResult{}, &errs.Error{
-				ID: "workbook.publish.datasource_binding", Kind: errs.KindOperation, Operation: "workbook.publish",
-				Resource: binding.TargetLUID, Environment: plan.Target.Environment, Site: plan.Target.Site,
-				Summary:   fmt.Sprintf("The target datasource content URL for %q changed after planning.", binding.Source),
-				Retryable: new(false), CorrectiveAction: "Review a new preview before publishing.",
-				Phase: errs.PhaseValidation, Outcome: errs.OutcomeNotAttempted,
-			}
+		if current[binding.Source].ContentURL != plan.request.DatasourceContentURLs[binding.Source] {
+			failure := datasourceBindingsChanged(plan.Target)
+			failure.Resource = binding.TargetLUID
+			failure.Summary = fmt.Sprintf("The target datasource content URL for %q changed after planning.", binding.Source)
+			return PublishResult{}, failure
 		}
 	}
 	if plan.request.Overwrite {

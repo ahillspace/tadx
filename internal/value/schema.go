@@ -75,6 +75,7 @@ func CompactSchemaFields(fields []SchemaField) []SchemaCompactField {
 		if field.Metadata != nil {
 			metadata := *field.Metadata
 			metadata.Role, metadata.DataType, metadata.Aggregation, metadata.Formula, metadata.FolderName = "", "", "", "", ""
+			metadata.DefaultFormat, metadata.SemanticRole = "", ""
 			metadata.Hidden = nil
 			out[i].Metadata = &metadata
 		}
@@ -83,7 +84,7 @@ func CompactSchemaFields(fields []SchemaField) []SchemaCompactField {
 }
 
 // ProjectMetadata suppresses unrequested descriptions and tags without changing the observation.
-// Workbook field identity can remain visible independently of those optional facts.
+// Workbook and Catalog field identities can remain visible independently of those optional facts.
 func (f SchemaField) ProjectMetadata(descriptions, tags, retainIdentity bool) SchemaField {
 	if !descriptions && !tags && !retainIdentity {
 		f.Metadata, f.MetadataMatch = nil, ""

@@ -46,6 +46,7 @@ func newWorkbookSchema(getter WorkbookSchemaGetter, renderer Renderer) *cobra.Co
 	_ = c.Flags().MarkHidden("cursor")
 	c.Flags().BoolVar(&in.Descriptions, "descriptions", false, "include direct and inherited descriptions with provenance")
 	c.Flags().BoolVar(&in.Tags, "tags", false, "include upstream column tags; fields do not own tags")
+	c.Flags().BoolVar(&in.Catalog, "catalog", false, "read embedded and published field metadata from Tableau Catalog without connecting to the underlying data")
 	c.MarkFlagsMutuallyExclusive("all", "limit")
 	c.MarkFlagsMutuallyExclusive("all", "cursor")
 	return c

@@ -7,9 +7,9 @@ import (
 
 const (
 	// FullNodeLimit bounds expanded command output.
-	FullNodeLimit = 100
+	FullNodeLimit = value.LineageFullNodeLimit
 	// FullEdgeLimit bounds expanded command output.
-	FullEdgeLimit = 200
+	FullEdgeLimit = value.LineageFullEdgeLimit
 )
 
 // Input selects one authoritative resource and bounded lineage scope.
@@ -51,14 +51,7 @@ type Resource struct {
 }
 
 // CaptureRequest selects bounded Metadata lineage for an exact REST LUID.
-type CaptureRequest struct {
-	Selection *value.LineageSelection
-	Kind      string
-	RESTLUID  string
-	Direction string
-	Depth     int
-	Fields    bool
-}
+type CaptureRequest = value.LineageRequest
 
 // Node preserves distinct Metadata and REST identities.
 type Node = value.LineageNode
@@ -67,21 +60,7 @@ type Node = value.LineageNode
 type Edge = value.LineageEdge
 
 // Graph is one bounded lineage capture.
-type Graph struct {
-	MatchIDs          []string
-	Coverage          []value.LineageTypeCoverage
-	RootMetadataID    string
-	Direction         string
-	Depth             int
-	Fields            bool
-	Complete          bool
-	Failure           *value.LineageFailure
-	Nodes             []Node
-	Edges             []Edge
-	Warnings          []string
-	RequestIDs        []string
-	RequestIDsOmitted int
-}
+type Graph = value.LineageGraph
 
 // Artifact is one metadata-only lineage write request.
 type Artifact struct {

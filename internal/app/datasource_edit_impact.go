@@ -53,7 +53,7 @@ func (c *remoteContentCommands) DatasourceImpact(ctx context.Context, env, id st
 				return out, err
 			}
 			out.LineageObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
-			graph, captureErr := conn.lineage.Capture(ctx, resourcelineage.Request{Kind: "published_datasource", RESTLUID: target.DatasourceLUID, Direction: "downstream", Depth: 3, Selection: &selection})
+			graph, captureErr := conn.lineage.CaptureLineage(ctx, resourcelineage.Request{Kind: "published_datasource", RESTLUID: target.DatasourceLUID, Direction: "downstream", Depth: 3, Selection: &selection})
 			catalogErr = captureErr
 			out.Warnings = append(out.Warnings, graph.Warnings...)
 			out.RequestIDs = append(out.RequestIDs, graph.RequestIDs...)

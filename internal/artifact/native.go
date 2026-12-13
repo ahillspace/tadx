@@ -88,7 +88,7 @@ func ReadNative(ctx context.Context, path, kind string) (Native, error) {
 		}
 		switch kind {
 		case "workbook":
-			result.Datasources, err = walkWorkbookDefinition(ctx, definition, nil, nil)
+			result.Datasources, err = walkWorkbookDefinition(ctx, definition, nil, nil, nil)
 		case "flow":
 			err = validateNativeFlow(ctx, definition)
 		case "datasource":
@@ -316,7 +316,7 @@ func ReadWorkbookXML(ctx context.Context, path string, limit int64) ([]byte, err
 		}
 		return nil, err
 	}
-	if _, err := walkWorkbookDefinition(ctx, bytes.NewReader(doc), nil, nil); err != nil {
+	if _, err := walkWorkbookDefinition(ctx, bytes.NewReader(doc), nil, nil, nil); err != nil {
 		return nil, err
 	}
 	return doc, nil

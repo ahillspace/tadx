@@ -4,11 +4,57 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestReadWorkbookEmbeddedSourcesUsesOnlyTheBoundedPrimaryDefinition(t *testing.T) {
+	const primary = `<workbook><datasources><datasource caption="Local extract"><connection class="federated"/></datasource><datasource caption="Shared"><connection class="sqlproxy"/></datasource></datasources></workbook>`
+	for _, test := range []struct {
+		name, definition string
+		want             []string
+		wantErr          string
+	}{
+		{"uses the top-level workbook", primary, []string{"Local extract"}, ""},
+		{"leading BOM", "\ufeff" + primary, []string{"Local extract"}, ""},
+		{"extra root", primary + "<workbook/>", nil, "one complete workbook root"},
+		{"duplicate attribute", strings.Replace(primary, "</workbook>", `<sheet name="a" name="b"/></workbook>`, 1), nil, "repeats an XML attribute"},
+		{"limits the expanded definition", "<workbook><description>" + strings.Repeat("x", 8<<20) + "</description></workbook>", nil, "preview limit"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := os.Create(filepath.Join(t.TempDir(), "book.twbx"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			writer := zip.NewWriter(file)
+			for _, pair := range [][2]string{{"book.twb", test.definition}, {"Data/nested.twb", "<not-a-workbook/>"}} {
+				entry, err := writer.Create(pair[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.WriteString(entry, pair[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got, err := ReadWorkbookEmbeddedSources(t.Context(), file)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) || len(got) != 0 {
+					t.Fatalf("embedded sources = %v, err = %v, want no sources and error containing %q", got, err, test.wantErr)
+				}
+			} else if err != nil || !slices.Equal(got, test.want) {
+				t.Fatalf("embedded sources = %v, %v; want %v", got, err, test.want)
+			}
+		})
+	}
+}
 
 func TestReadNativeValidatesWithoutWritingOrRewriting(t *testing.T) {
 	for _, test := range []struct {

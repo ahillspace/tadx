@@ -30,7 +30,7 @@ func TestAdapterRetainsPartialGraphAndProviderCause(t *testing.T) {
 			{MetadataID: "meta-ds", Kind: "published_datasource", RESTLUID: "ds-1"},
 		}, Edges: []tableaumetadata.Edge{{FromMetadataID: "meta-ds", ToMetadataID: "meta-flow", Relationship: "upstream"}},
 	}, err: providerErr}
-	graph, err := resourcelineage.NewAdapter(client).Capture(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1", Direction: "upstream", Depth: 1})
+	graph, err := resourcelineage.NewAdapter(client).CaptureLineage(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1", Direction: "upstream", Depth: 1})
 	if !errors.Is(err, providerErr) {
 		t.Fatalf("error = %v, want provider cause", err)
 	}
@@ -52,7 +52,7 @@ func TestAdapterNormalizesAndSortsLineageDeterministically(t *testing.T) {
 		Edges:    []tableaumetadata.Edge{{FromMetadataID: "meta-flow", ToMetadataID: " z ", Relationship: " downstream "}},
 		Warnings: []string{" warning-b ", "warning-a", "warning-a"}, RequestIDs: []string{"request-2", "request-1"},
 	}}
-	graph, err := resourcelineage.NewAdapter(client).Capture(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1", Direction: "both", Depth: 1})
+	graph, err := resourcelineage.NewAdapter(client).CaptureLineage(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1", Direction: "both", Depth: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestAdapterNormalizesAndSortsLineageDeterministically(t *testing.T) {
 	if len(graph.Warnings) != 2 || graph.Warnings[0] != "warning-a" || graph.Edges[0].ToMetadataID != "z" {
 		t.Fatalf("normalized graph = %#v", graph)
 	}
-	if client.input.Kind != tableaumetadata.KindFlow || client.input.RESTLUID != "flow-1" {
+	if client.input.Kind != tableaumetadata.KindFlow || client.input.RESTLUID != "flow-1" || client.input.Selection != nil {
 		t.Fatalf("input = %#v", client.input)
 	}
 }
@@ -84,9 +84,12 @@ func TestAdapterTruncatesGraphAndMarksItIncomplete(t *testing.T) {
 		capture.Edges = append(capture.Edges, tableaumetadata.Edge{FromMetadataID: "root", ToMetadataID: id, Relationship: "contains", ProviderRelation: "fieldsConnection"})
 	}
 	client := &captureClient{result: capture}
-	graph, err := resourcelineage.NewAdapter(client).Capture(t.Context(), resourcelineage.Request{Kind: "published_datasource", RESTLUID: "ds-1", Selection: &selection})
+	graph, err := resourcelineage.NewAdapter(client).CaptureLineage(t.Context(), resourcelineage.Request{Kind: "published_datasource", RESTLUID: "ds-1", Selection: &selection})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if client.input.Selection == nil || !slices.Equal(client.input.Selection.Types, selection.Types) {
+		t.Fatalf("field selection did not reach the provider: %+v", client.input.Selection)
 	}
 	if graph.Complete || graph.RootFieldsComplete || len(graph.Nodes) != resourcelineage.MaxNodes || len(graph.Warnings) == 0 {
 		t.Fatalf("complete=%t fields complete=%t nodes=%d warnings=%v", graph.Complete, graph.RootFieldsComplete, len(graph.Nodes), graph.Warnings)
@@ -112,7 +115,7 @@ func TestAdapterRejectsConflictsAndInvalidReferences(t *testing.T) {
 		{RootRESTLUID: "flow-1", RootMetadataID: "root", Nodes: []tableaumetadata.Node{{MetadataID: "root", Kind: "flow", RESTLUID: "flow-1"}}, Edges: []tableaumetadata.Edge{{FromMetadataID: "root", ToMetadataID: "missing", Relationship: "downstream"}}},
 	}
 	for _, capture := range tests {
-		if _, err := resourcelineage.NewAdapter(&captureClient{result: capture}).Capture(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1"}); err == nil {
+		if _, err := resourcelineage.NewAdapter(&captureClient{result: capture}).CaptureLineage(context.Background(), resourcelineage.Request{Kind: "flow", RESTLUID: "flow-1"}); err == nil {
 			t.Fatalf("expected error for %#v", capture)
 		}
 	}

@@ -90,7 +90,6 @@ func run(ctx context.Context, args []string, stdout io.Writer, options Options, 
 		}
 		return runPublicationWorker(context.Background(), args[1], args[2], options)
 	}
-	ctx = ensurePublicationScopes(ctx)
 	options.ConfigPath = cli.StartupConfigPath(args, options.ConfigPath)
 	renderOptions := &cli.RenderOptions{HintConfig: options.ConfigPath}
 	renderOptions.JSON = hasJSONFlag(args)
@@ -164,6 +163,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, options Options, 
 		RenderOptions:         renderOptions,
 		BatchOptions:          capability.BatchOptions(),
 		BatchTargets:          batchTargetResolver{runtime: runtime},
+		Desktop:               desktopCommands(options, runtime.configPath),
 		MutationsEnabled:      false,
 		MutationPolicy:        registryMutationPolicy{},
 		Policy:                runtime.policyDependencies(),
@@ -236,6 +236,11 @@ func run(ctx context.Context, args []string, stdout io.Writer, options Options, 
 	}
 	if selected != nil {
 		capture.operation = selected.Annotations[cli.CapabilityAnnotation]
+		// Each transfer binds its source or destination workspace for the worker.
+		// Keep that state out of the long-lived Desktop helper's context.
+		if nativeLongOperation(capture.operation) {
+			ctx = ensurePublicationScopes(ctx)
+		}
 		if options.publicationExecution != nil && options.publicationExecution.operation != "" && capture.operation != options.publicationExecution.operation {
 			capture.enabled = false
 			return fail(publicationWorkerError("identity", "The saved publication command no longer matches its recorded operation; no action was started.", nil), renderOptions)
@@ -661,7 +666,7 @@ func (r pullReader) DownloadPublishedDatasource(ctx context.Context, luid string
 
 func (r pullReader) CaptureWorkbookLineage(ctx context.Context, input workbookops.LineageRequest) (workbookops.LineageCapture, error) {
 	progress.SetLabel(ctx, "Reading workbook metadata")
-	graph, err := r.lineage.Capture(ctx, resourcelineage.Request{Kind: "workbook", RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth})
+	graph, err := r.lineage.CaptureLineage(ctx, resourcelineage.Request{Kind: "workbook", RESTLUID: input.RESTLUID, Direction: input.Direction, Depth: input.Depth})
 	nodes := make([]workbookops.LineageNode, len(graph.Nodes))
 	for index, node := range graph.Nodes {
 		nodes[index] = workbookops.LineageNode{MetadataID: node.MetadataID, Kind: node.Kind, RESTLUID: node.RESTLUID, Name: node.Name}
@@ -818,6 +823,9 @@ func (s *publishService) Execute(ctx context.Context, input workbookops.PublishI
 	}
 	action := workbookops.NewPublish(reader, bridge, bridge)
 	out, err := action.Execute(ctx, input, preview)
+	if err == nil && preview {
+		captureDesktopWorkbookDependencies(ctx, action, out.Plan)
+	}
 	if result := out.Result; result != nil && result.Status != "" && lifecycle != nil {
 		var saveErr error
 		result.ReceiptPath, saveErr = lifecycle.record(ctx, publicationResult{
@@ -863,7 +871,7 @@ func (r artifactReader) ReadWorkbook(ctx context.Context, path string) (workbook
 func publishDatasources(items []artifact.WorkbookDatasource) []workbookops.PublishDatasource {
 	var datasources []workbookops.PublishDatasource
 	for _, item := range items {
-		datasources = append(datasources, workbookops.PublishDatasource{Caption: item.Caption, ContentURL: item.ContentURL})
+		datasources = append(datasources, workbookops.PublishDatasource{Caption: item.Caption, ContentURL: item.ContentURL, PublishedName: item.PublishedName})
 	}
 	return datasources
 }

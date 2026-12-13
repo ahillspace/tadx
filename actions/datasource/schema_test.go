@@ -107,6 +107,10 @@ func TestSchemaSchemaCursorBindsFiltersAndSource(t *testing.T) {
 	if err == nil {
 		t.Fatal("cursor accepted changed source")
 	}
+	_, err = datasourceops.Schema(context.Background(), actionReader, actionNow, datasourceops.SchemaInput{Environment: "dev", Site: "site", DatasourceLUID: "ds-1", Role: "measure", Limit: 1, Cursor: first.Page.NextCursor, Catalog: true})
+	if err == nil || r.calls != 1 {
+		t.Fatalf("Catalog read accepted a live data cursor: calls=%d err=%v", r.calls, err)
+	}
 }
 
 func TestSchemaSchemaRejectsInvalidInputBeforeRead(t *testing.T) {
@@ -116,6 +120,7 @@ func TestSchemaSchemaRejectsInvalidInputBeforeRead(t *testing.T) {
 		{},
 		{DatasourceLUID: "ds-1", Role: "metric"},
 		{DatasourceLUID: "ds-1", Limit: 10001},
+		{DatasourceLUID: "ds-1", Catalog: true, Cache: true},
 	} {
 		if _, err := datasourceops.Schema(context.Background(), actionReader, actionNow, input); err == nil {
 			t.Fatalf("accepted %#v", input)

@@ -193,7 +193,7 @@ func TestNativeDefinitionValidationObservesCancellationDuringRead(t *testing.T) 
 			var err error
 			switch kind {
 			case "workbook":
-				_, err = walkWorkbookDefinition(ctx, source, nil, nil)
+				_, err = walkWorkbookDefinition(ctx, source, nil, nil, nil)
 			case "flow":
 				err = validateNativeFlow(ctx, source)
 			case "datasource":
