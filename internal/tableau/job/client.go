@@ -92,12 +92,16 @@ type jobXML struct {
 	Type        string        `xml:"type,attr"`
 	Progress    *int          `xml:"progress,attr"`
 	FinishCode  *int          `xml:"finishCode,attr"`
-	CompletedAt string        `xml:"completedAt,attr"`
+	CompletedAt *string       `xml:"completedAt,attr"`
 	Datasources []resourceXML `xml:"datasource"`
 	Workbooks   []resourceXML `xml:"workbook"`
 }
 
 func (j jobXML) status() (string, error) {
+	// Tableau can return a refresh before it reports any progress or outcome.
+	if j.Type == "RefreshExtract" && j.Progress == nil && j.FinishCode == nil && j.CompletedAt == nil {
+		return "pending", nil
+	}
 	if j.Type == "" || j.Progress == nil || j.FinishCode == nil || *j.Progress < 0 || *j.Progress > 100 {
 		return "", errors.New("job response omitted valid type, progress, or finish code")
 	}
@@ -106,7 +110,7 @@ func (j jobXML) status() (string, error) {
 	if strings.Contains(strings.ToLower(j.Type), "bridge") && finish == 0 {
 		return "running", nil
 	}
-	if progress < 100 && j.CompletedAt == "" {
+	if progress < 100 && (j.CompletedAt == nil || *j.CompletedAt == "") {
 		if progress == 0 {
 			return "pending", nil
 		}
