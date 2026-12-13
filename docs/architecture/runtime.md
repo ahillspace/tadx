@@ -260,6 +260,10 @@ Workbook, datasource, and flow publishing are synchronous: TADX never requests a
 `publication.record` saves that result and preserves it when local receipt persistence fails.
 Local storage failure must not trigger resubmission to recover a receipt.
 
+`job inspect` and `job cancel --preview` can report a pending extract refresh before Tableau supplies any progress.
+When the response identifies the exact `RefreshExtract` job and omits `progress`, `finishCode`, and `completedAt` together, the [job client](../../internal/tableau/job/client.go) leaves the numbers unknown.
+Use `job wait` to follow that job to its reported outcome.
+
 [`Monitor.Wait`](../../internal/jobmonitor/monitor.go) observes accepted identities and never submits or cancels remote work.
 Ctrl+C during `job wait` stops observation without requesting cancellation of the accepted job.
 It stops automatic observation at the shared deadline or after three consecutive read failures while retaining the known identity.
