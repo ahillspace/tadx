@@ -53,6 +53,26 @@ func TestReplaceInstallsDirectory(t *testing.T) {
 	}
 }
 
+func TestRenameStagedPreservesFileAtDirectoryDestination(t *testing.T) {
+	parent := t.TempDir()
+	from := filepath.Join(parent, ".stage")
+	to := filepath.Join(parent, "artifact")
+	if err := os.Mkdir(from, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(from, "payload"), "downloaded")
+	writeFile(t, to, "saved")
+
+	var conflict *os.LinkError
+	err := RenameStaged(from, to)
+	if !errors.As(err, &conflict) || conflict.Old != from || conflict.New != to {
+		t.Fatalf("expected a rename conflict for both paths, got %v", err)
+	}
+	if readFile(t, to) != "saved" || readFile(t, filepath.Join(from, "payload")) != "downloaded" {
+		t.Fatal("rename conflict changed the destination or the staged payload")
+	}
+}
+
 func TestReplaceSkipsSyncWhenRenameFails(t *testing.T) {
 	directory := t.TempDir()
 	to := filepath.Join(directory, "record.json")

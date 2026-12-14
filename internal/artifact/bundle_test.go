@@ -482,6 +482,7 @@ func TestWorkbookBundleRejectsNewlyOccupiedDestination(t *testing.T) {
 			if strings.HasPrefix(phase, "file") {
 				saved = target
 			}
+			occupied := false
 			occupy := func() {
 				if saved == target {
 					if err := os.WriteFile(target, []byte("saved"), 0o600); err != nil {
@@ -490,6 +491,7 @@ func TestWorkbookBundleRejectsNewlyOccupiedDestination(t *testing.T) {
 				} else {
 					writeBundleFixture(t, target, "saved")
 				}
+				occupied = true
 			}
 			switch phase {
 			case "file at rename":
@@ -514,7 +516,11 @@ func TestWorkbookBundleRejectsNewlyOccupiedDestination(t *testing.T) {
 					return link(from, to)
 				}
 			}
-			if _, err := manager.Pull(ctx, input); err == nil {
+			_, err = manager.Pull(ctx, input)
+			if !occupied {
+				t.Fatal("the competing entry was never created at the bundle destination")
+			}
+			if err == nil {
 				t.Error("bundle took a path occupied after preparation")
 			}
 			assertFileContent(t, saved, "saved")

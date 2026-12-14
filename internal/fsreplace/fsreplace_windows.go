@@ -27,6 +27,24 @@ func Rename(from, to string) error {
 	return retrySharing(func() error { return os.Rename(from, to) })
 }
 
+// RenameStaged moves a staged entry to a destination expected to be vacant.
+// Windows allows os.Rename to replace a file with a directory. Omit the
+// replacement flag so a file created after the last check survives the move.
+func RenameStaged(from, to string) error {
+	source, err := windows.UTF16PtrFromString(from)
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+	}
+	target, err := windows.UTF16PtrFromString(to)
+	if err == nil {
+		err = retrySharing(func() error { return windows.MoveFileEx(source, target, 0) })
+	}
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+	}
+	return nil
+}
+
 // CrossDevice reports whether err is a rename that failed because its paths
 // are on different volumes.
 func CrossDevice(err error) bool {

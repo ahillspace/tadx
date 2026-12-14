@@ -15,6 +15,12 @@ func Rename(from, to string) error {
 	return os.Rename(from, to)
 }
 
+// RenameStaged moves a staged entry to a destination expected to be vacant.
+// POSIX already forbids replacing a file with a directory.
+func RenameStaged(from, to string) error {
+	return os.Rename(from, to)
+}
+
 // CrossDevice reports whether err is a rename that failed because its paths
 // are on different filesystems.
 func CrossDevice(err error) bool {

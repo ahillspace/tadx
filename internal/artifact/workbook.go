@@ -964,14 +964,7 @@ type directoryOperations struct {
 }
 
 func defaultDirectoryOperations() directoryOperations {
-	return directoryOperations{
-		stat:      os.Stat,
-		rename:    fsreplace.Rename,
-		link:      os.Link,
-		removeAll: os.RemoveAll,
-		writeFile: writeFileSync,
-		syncDir:   fsreplace.SyncDir,
-	}
+	return directoryOperations{}.withDefaults()
 }
 
 // withDefaults fills any unset hook with its production implementation so that
@@ -981,7 +974,7 @@ func (o directoryOperations) withDefaults() directoryOperations {
 		o.stat = os.Stat
 	}
 	if o.rename == nil {
-		o.rename = fsreplace.Rename
+		o.rename = fsreplace.RenameStaged
 	}
 	if o.link == nil {
 		o.link = os.Link

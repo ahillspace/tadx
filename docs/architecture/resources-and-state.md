@@ -120,6 +120,7 @@ If the directory changed during staging, the pull stops and attempts to restore 
 [`WorkbookBundleManager.Pull`](../../internal/artifact/bundle.go) stages the workbook and datasources, journals the installation, and recovers interrupted bundle transactions.
 The bundle journals the original directory fingerprints from the edit checks and verifies each displaced directory before installing its replacement.
 If a save conflicts with installation, the installer restores that directory and rolls back earlier installations.
+If a file appears at a new bundle destination before the final rename, the pull leaves the file in place and rolls back earlier installations.
 Cleanup preserves a changed backup and the journal for recovery.
 Artifact mutations acquire the workspace lifecycle lease and exclusive artifact lock before reconciling shared bundle journals.
 Managed directory admission runs before journal recovery, including legacy marker cleanup, and before acquisition creates roots or stages content.
