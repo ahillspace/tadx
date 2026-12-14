@@ -38,6 +38,16 @@ func TestInstallAuthorizesEveryPaneFromTheSameManifest(t *testing.T) {
 	}
 }
 
+// Install records the resolved repository even when setup uses a path alias.
+func recordedRepository(t *testing.T, repo string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
 func TestLegacyManifestMigratesAndStopsItsHelper(t *testing.T) {
 	state, repo := t.TempDir(), t.TempDir()
 	dir := filepath.Join(repo, "Extensions")
@@ -57,7 +67,7 @@ func TestLegacyManifestMigratesAndStopsItsHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := filepath.Join(state, "config")
-	record := installation{ID: "old-helper", Config: config, Repository: repo, Executable: executable,
+	record := installation{ID: "old-helper", Config: config, Repository: recordedRepository(t, repo), Executable: executable,
 		Digest: digest(legacy), Manifest: manifestName, Manual: true}
 	data, err := json.Marshal(record)
 	if err != nil {
@@ -116,7 +126,7 @@ func TestInstallResumesAnInterruptedManifestMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := installation{ID: "pending-update", Config: config, Repository: repo, Executable: executable,
+	record := installation{ID: "pending-update", Config: config, Repository: recordedRepository(t, repo), Executable: executable,
 		Digest: digest(updated), PreviousDigest: digest(legacy), AuthKey: key, Manifest: manifestName, Manual: true}
 	if err := saveInstallation(state, record); err != nil {
 		t.Fatal(err)

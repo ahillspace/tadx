@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -307,11 +306,11 @@ func TestDesktopPublicationBindsReviewedDestination(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				path, err := filepath.Rel(workspace, result.ArtifactPath)
+				path, err := artifactWorkspaceRelativePath(workspace, result.ArtifactPath, "workbook", "path")
 				if err != nil {
 					t.Fatal(err)
 				}
-				args = append(args, "--artifact", filepath.ToSlash(path))
+				args = append(args, "--artifact", path)
 			}
 			var launches int
 			done := make(chan int, 1)

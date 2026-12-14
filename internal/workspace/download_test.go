@@ -301,10 +301,16 @@ func TestDownloadsRejectWorkspaceChangeWhileWaitingForFirstFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.Release()
-	downloads := workspacecore.NewDownloads(target.Root)
+	// Pulls pin the physical root. Deletion still needs the registered path.
+	destination := target
+	destination.Root, err = workspacecore.CanonicalRoot(target.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloads := workspacecore.NewDownloads(destination.Root)
 	defer downloads.Close()
 	synctest.Test(t, func(t *testing.T) {
-		ctx := workspacecore.WithPullDestination(t.Context(), target)
+		ctx := workspacecore.WithPullDestination(t.Context(), destination)
 		done := make(chan error, 1)
 		go func() {
 			_, err := downloads.File(ctx, func(io.Writer) error {

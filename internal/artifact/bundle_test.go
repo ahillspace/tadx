@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ahillspace/tadx/internal/commitguard"
+	workspacecore "github.com/ahillspace/tadx/internal/workspace"
 )
 
 func TestWorkbookBundleRejectsLaterDirtyDependencyWithoutChangingAnyArtifact(t *testing.T) {
@@ -469,7 +470,12 @@ func TestWorkbookBundleRejectsNewlyOccupiedDestination(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			target := filepath.Join(workspace, filepath.FromSlash(plan.Path))
+			// The rename hook sees the physical root held by the bundle transaction.
+			root, err := workspacecore.CanonicalRoot(workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(root, filepath.FromSlash(plan.Path))
 			manager := NewWorkbookBundleManager(nil)
 			ctx := t.Context()
 			saved := filepath.Join(target, "payload")
