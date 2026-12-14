@@ -111,6 +111,7 @@ Read [Getting started](docs/getting-started.md) for authentication checks, works
 
 Browse configured sites and registered local workspaces in a docked or popped-out Tableau Desktop pane.
 Select an item to download, upload or manage its local copy using the same TADX operations as the VS Code extension.
+On Windows or macOS, run `tadx desktop install` and select `TADX Workspace Extension.trex` in Tableau Desktop under **Extensions > Add Workspace Extension**.
 See [Workspace extension setup and supported actions](extensions/desktop/README.md).
 
 ## VS Code extension

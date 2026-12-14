@@ -9,8 +9,8 @@ import (
 )
 
 func TestInstalledAuthorizationFilesHavePrivateModes(t *testing.T) {
-	state, repo := t.TempDir(), t.TempDir()
-	if _, err := Install(t.Context(), state, repo, fixtureDesktopContact, true, filepath.Join(state, "config")); err != nil {
+	state, repo := t.TempDir(), testRepository(t)
+	if _, err := Install(t.Context(), state, true, filepath.Join(state, "config")); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{filepath.Join(repo, "Extensions", manifestName), filepath.Join(state, markerName)} {

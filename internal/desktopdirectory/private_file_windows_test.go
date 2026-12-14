@@ -8,8 +8,8 @@ import (
 )
 
 func TestInstalledAuthorizationFilesHavePrivateACLs(t *testing.T) {
-	state, repo := t.TempDir(), t.TempDir()
-	if _, err := Install(t.Context(), state, repo, fixtureDesktopContact, true, filepath.Join(state, "config")); err != nil {
+	state, repo := t.TempDir(), testRepository(t)
+	if _, err := Install(t.Context(), state, true, filepath.Join(state, "config")); err != nil {
 		t.Fatal(err)
 	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()

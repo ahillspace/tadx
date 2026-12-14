@@ -1,7 +1,6 @@
 package desktopdirectory
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -10,16 +9,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
-	"net/mail"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	"github.com/ahillspace/tadx/internal/fsreplace"
@@ -31,10 +27,6 @@ const manifestName = extensionName + ".trex"
 const legacyManifestName = "org.tadx.desktop.directory.trex"
 const markerName = "installation.json"
 const installationKeyBytes = 32
-
-// PublisherEmail may be set by the packager at link time. The public source tree
-// contains no personal contact address.
-var PublisherEmail string
 
 type installation struct {
 	ID             string `json:"id"`
@@ -56,34 +48,16 @@ func StateDir() (string, error) {
 	return filepath.Join(d, "tadx", "desktop"), nil
 }
 
-func manifest(contact, key string) ([]byte, error) {
-	if contact == "" {
-		contact = PublisherEmail
-	}
-	a, err := mail.ParseAddress(contact)
-	if err != nil || a.Address != contact || a.Name != "" || strings.ContainsAny(contact, "\r\n") {
-		return nil, errors.New("provide the publisher’s contact address with --author-email")
-	}
-	var email bytes.Buffer
-	if err := xml.EscapeText(&email, []byte(contact)); err != nil {
-		return nil, err
-	}
-	sourceURL := localOrigin + "/"
-	if key != "" {
-		if _, err := decodeInstallationKey(key); err != nil {
-			return nil, err
-		}
-		sourceURL += "#tadx=" + key
-	}
+func manifest(key string) []byte {
 	return []byte(`<?xml version="1.0" encoding="utf-8"?>
 <manifest manifest-version="0.1" xmlns="http://www.tableau.com/xml/extension_manifest">
   <workspace-extension id="org.tadx.desktop.directory" extension-version="0.1.0">
     <default-locale>en_US</default-locale>
     <name resource-id="name"/>
     <description>Browse TADX sites and local workspaces.</description>
-    <author name="TADX" email="` + email.String() + `" website="https://github.com/ahillspace/tadx"/>
+    <author name="TADX" website="https://github.com/ahillspace/tadx"/>
     <min-api-version>1.1</min-api-version>
-    <source-location><url>` + sourceURL + `</url></source-location>
+    <source-location><url>` + localOrigin + `/#tadx=` + key + `</url></source-location>
     <entry-points>
       <authoring-toolbar region="primary"><label resource-id="name"/><icon><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#535353" stroke-width="1.6"><path d="M3 6h7l2 3h9v11H3zM3 12h18"/></svg></icon><on-click><side-pane/></on-click></authoring-toolbar>
       <authoring-menu><label resource-id="name"/><on-click><side-pane/></on-click></authoring-menu>
@@ -91,8 +65,9 @@ func manifest(contact, key string) ([]byte, error) {
   </workspace-extension>
   <resources><resource id="name"><text locale="en_US">` + extensionName + `</text></resource></resources>
 </manifest>
-`), nil
+`)
 }
+
 func digest(data []byte) string { v := sha256.Sum256(data); return hex.EncodeToString(v[:]) }
 
 func decodeInstallationKey(key string) ([]byte, error) {
@@ -184,28 +159,39 @@ func inspectManifest(target string, i installation) (manifestStatus, error) {
 		return manifestMissing, errors.New("the existing Desktop manifest differs from this installation")
 	}
 }
-func Install(ctx context.Context, state, repo, contact string, manual bool, configPath string) (any, error) {
+
+// Updates stay in the recorded repository, even if Documents has moved.
+func tableauRepository(repo string) (string, error) {
+	if repo == "" {
+		documents, err := documentsDir()
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(documents) {
+			return "", errors.New("could not locate the Documents folder")
+		}
+		repo = filepath.Join(documents, "My Tableau Repository")
+	}
+	resolved, err := filepath.EvalSymlinks(repo)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", errors.New("My Tableau Repository was not found. Check File > Repository Location in Tableau Desktop")
+	}
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("My Tableau Repository must be a directory")
+	}
+	return resolved, nil
+}
+
+func Install(ctx context.Context, state string, manual bool, configPath string) (any, error) {
 	if !manual && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		return nil, errors.New("login startup requires Windows or macOS; use --no-startup for a manual installation")
-	}
-	legacyData, err := manifest(contact, "")
-	if err != nil {
-		return nil, err
-	}
-	if repo == "" {
-		return nil, errors.New("provide the path to My Tableau Repository with --repository")
-	}
-	repo, err = filepath.Abs(repo)
-	if err != nil {
-		return nil, err
-	}
-	repo, err = filepath.EvalSymlinks(repo)
-	if err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(repo)
-	if err != nil || !info.IsDir() {
-		return nil, errors.New("the Tableau repository directory must already exist")
 	}
 	l, err := stateLock(ctx, state)
 	if err != nil {
@@ -225,13 +211,17 @@ func Install(ctx context.Context, state, repo, contact string, manual bool, conf
 	if err != nil && !fresh {
 		return nil, err
 	}
+	repo, err := tableauRepository(i.Repository)
+	if err != nil {
+		return nil, err
+	}
 	if fresh {
-		i = installation{ID: rand.Text(), Config: configPath, Repository: repo, Executable: exe, Manifest: manifestName, Manual: manual}
+		i = installation{Config: configPath, Repository: repo, Executable: exe, Manifest: manifestName, Manual: manual}
 	} else if i.Manifest != manifestName || i.Config != configPath || i.Repository != repo || i.Executable != exe || i.Manual != manual {
-		return nil, errors.New("a different Desktop installation exists; uninstall it before installing here")
+		return nil, errors.New("a different Desktop installation exists. Run tadx desktop uninstall before installing here")
 	}
 	dir := filepath.Join(repo, "Extensions")
-	if err = os.MkdirAll(dir, 0755); err != nil {
+	if err = os.Mkdir(dir, 0755); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, err
 	}
 	entry, err := os.Lstat(dir)
@@ -239,42 +229,34 @@ func Install(ctx context.Context, state, repo, contact string, manual bool, conf
 		return nil, errors.New("Extensions must be a directory inside the Tableau repository")
 	}
 	target := filepath.Join(dir, i.Manifest)
-	legacy := !fresh && i.AuthKey == ""
-	if legacy && i.Digest != digest(legacyData) {
-		return nil, errors.New("a different Desktop installation exists; use its original publisher contact to update it")
+	status, err := inspectManifest(target, i)
+	if err != nil {
+		return nil, err
 	}
-	if fresh || legacy {
-		if _, err = inspectManifest(target, i); err != nil {
-			return nil, err
-		}
+	if i.AuthKey == "" {
 		var key [installationKeyBytes]byte
 		if _, err := rand.Read(key[:]); err != nil {
 			return nil, err
 		}
 		i.AuthKey = base64.RawURLEncoding.EncodeToString(key[:])
-		if legacy {
+	}
+	data := manifest(i.AuthKey)
+	if next := digest(data); next != i.Digest {
+		// On a retry the file may still be the older of two recorded versions.
+		// Keep its digest until the replacement is complete.
+		if status != manifestPrevious || i.PreviousDigest == next {
 			i.PreviousDigest = i.Digest
-			// The previous helper observes this change and releases the port.
-			i.ID = rand.Text()
 		}
-	}
-	data, err := manifest(contact, i.AuthKey)
-	if err != nil {
-		return nil, err
-	}
-	if fresh || legacy {
-		i.Digest = digest(data)
-		// Record both owned versions before replacing the manifest to allow
-		// safe retry or uninstall after either file write.
+		i.Digest = next
+		// The previous helper observes the new ID and releases the port.
+		i.ID = rand.Text()
 		if err = saveInstallation(state, i); err != nil {
 			return nil, err
 		}
-	} else if i.Digest != digest(data) {
-		return nil, errors.New("a different Desktop installation exists; use its original publisher contact to update it")
-	}
-	status, err := inspectManifest(target, i)
-	if err != nil {
-		return nil, err
+		status, err = inspectManifest(target, i)
+		if err != nil {
+			return nil, err
+		}
 	}
 	switch status {
 	case manifestMissing:

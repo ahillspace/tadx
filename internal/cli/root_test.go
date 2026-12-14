@@ -14,6 +14,7 @@ import (
 	sessionoverview "github.com/ahillspace/tadx/actions/session/overview"
 	versionget "github.com/ahillspace/tadx/actions/version/get"
 	"github.com/ahillspace/tadx/internal/cli"
+	desktopcli "github.com/ahillspace/tadx/internal/cli/desktop"
 	envcli "github.com/ahillspace/tadx/internal/cli/env"
 	versioncli "github.com/ahillspace/tadx/internal/cli/version"
 	workspacecli "github.com/ahillspace/tadx/internal/cli/workspace"
@@ -115,6 +116,31 @@ func TestRootExposesOnlyPhaseZeroExecutableCommands(t *testing.T) {
 	want := []string{"capability get", "capability list"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("commands = %v, want %v", got, want)
+	}
+}
+
+func TestDesktopInstallDefaultsToLoginStartup(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		manual bool
+	}{
+		{[]string{"desktop", "install"}, false},
+		{[]string{"desktop", "install", "--no-startup"}, true},
+		{[]string{"dsk", "ist", "--nst"}, true},
+	} {
+		out := &renderer{}
+		deps := dependencies(&lister{}, &getter{}, out)
+		deps.Desktop = &desktopcli.Dependencies{
+			Install: func(_ context.Context, manual bool) (any, error) { return manual, nil },
+		}
+		root := cli.NewRoot(deps)
+		root.SetArgs(tc.args)
+		if err := root.Execute(); err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+		if len(out.values) != 1 || out.values[0] != tc.manual {
+			t.Errorf("%v: got manual startup %v, want %v", tc.args, out.values, tc.manual)
+		}
 	}
 }
 

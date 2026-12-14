@@ -52,7 +52,7 @@ async function fixtureWorkbook(workspace) {
 async function acceptDirectory() {
   const base = await mkdtemp(join(tmpdir(), 'tadx-desktop-accept-'));
   const config = join(base, 'config.json');
-  const repo = join(base, 'repository');
+  const repo = join(base, 'Documents', 'My Tableau Repository');
   const binary =
       process.argv[2] ? resolve(process.argv[2]) : join(base, process.platform === 'win32' ? 'tadx.exe' : 'tadx');
   const allow = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL']);
@@ -80,7 +80,7 @@ async function acceptDirectory() {
   try {
     if (!process.argv[2])
       await exec('go', ['build', '-trimpath', '-o', binary, './cmd/tadx'], {cwd: repository, timeout: 180_000});
-    await mkdir(repo);
+    await mkdir(repo, {recursive: true});
     await writeFile(config, '{"version":1}\n');
     await cli('env', 'add', 'Fixture site', '--url', 'https://tableau.example.test', '--site', 'fixture');
     for (const name of ['Authoring', 'Delivery']) await cli('workspace', 'create', name, '--path', join(base, name));
@@ -88,9 +88,7 @@ async function acceptDirectory() {
     const rows = async name => (await cli('workspace', 'status', '--workspace', name, '--all')).artifacts.artifacts;
     assert.equal((await rows('Authoring'))[0]?.state, 'clean');
 
-    const setup = await cli(
-        'desktop', 'install', '--no-startup', '--repository', repo, '--author-email',
-        ['fixture', 'example.invalid'].join('@'));
+    const setup = await cli('desktop', 'install', '--no-startup');
     installed = true;
     assert.equal(setup.login_startup, false);
     const manifest = await readFile(join(repo, 'Extensions', setup.manifest), 'utf8');

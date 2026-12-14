@@ -2241,7 +2241,7 @@ Install and authorize the TADX Workspace Extension and its per-user login helper
 - Surface: tadx desktop install
 - Operation type: change
 - Owner: cli
-- Selectors: Existing repository directory, publisher contact and optional manual startup
+- Selectors: Optional manual startup
 - Products and availability: Local; Windows and macOS login startup
 - Product disposition: ship
 - Evidence level: local-contract

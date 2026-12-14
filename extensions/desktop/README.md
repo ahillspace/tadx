@@ -9,29 +9,19 @@ A wider pane shows the inventory beside the selection.
 
 ## Install and open the pane
 
-Build the CLI from this checkout with the Go toolchain in the root module.
-Install the resulting executable at a stable location before registering it for login.
-
-```sh
-go build -trimpath -o ./bin/ ./cmd/tadx
-```
-
-Use that executable for setup.
-The install command takes the path to the existing **My Tableau Repository** and the publisher's contact email required by the Desktop manifest.
-Replace both placeholders below.
-Distributors can set the publisher contact once at build time with the Go linker variable `github.com/ahillspace/tadx/internal/desktopdirectory.PublisherEmail`.
-An executable built with that contact accepts the install command with only the repository flag.
+On Windows or macOS, [install TADX](../../README.md#install) and run this command once for your account.
 
 ```text
-tadx desktop install --repository "<My Tableau Repository>" --author-email "<publisher contact>"
+tadx desktop install
 ```
 
-In Tableau Desktop 2026.3.1 or later with workspace extensions enabled, use **Extensions > Add Workspace Extension** and select `TADX Workspace Extension.trex` under the repository's **Extensions** directory.
+TADX finds **My Tableau Repository** in your Documents folder and puts `TADX Workspace Extension.trex` in **Extensions**.
+If the repository is missing, check **File > Repository Location** in Tableau Desktop before trying again.
+In Tableau Desktop 2026.3.1 or later with workspace extensions enabled, use **Extensions > Add Workspace Extension** and select that file.
 Open **TADX Workspace Extension** from the toolbar or authoring menu.
 Every Tableau Desktop window opened by your OS user can open the inventory after installation.
 The installed pane uses the sites and credentials already configured in TADX.
 The generated manifest is private to this installation.
-Run the installer on each account that needs the extension.
 
 Windows uses the current user's login startup registry entry.
 macOS uses a per-user launchd agent that starts at login and keeps the helper available while idle.
@@ -40,7 +30,8 @@ Installation also requests an immediate helper start.
 For manual startup, install with `--no-startup` and run `tadx desktop serve` in a terminal.
 The helper uses the TADX configuration selected at installation.
 
-To update an earlier installation with the current manifest name, run `tadx desktop install` again and select the updated manifest in Tableau Studio.
+To update an existing installation, run `tadx desktop install` again with the same startup mode.
+TADX updates its manifest in the original repository and leaves any hand-edited file alone.
 The older filename `org.tadx.desktop.directory.trex` requires `tadx desktop uninstall` before installing again.
 Uninstall removes the login entry and this installation's authorization.
 TADX checks the recorded manifest before removing it.
@@ -121,6 +112,7 @@ The browser acceptance runner uses temporary workspaces, a fresh browser profile
 It requires a free loopback port 18764 and a local policy allowing the tested operations.
 
 ```sh
+go build -trimpath -o ./bin/ ./cmd/tadx
 go test -race ./internal/desktopdirectory
 node --test extensions/desktop/tests/pane-browser.mjs extensions/desktop/tests/connection-browser.mjs
 node extensions/desktop/tests/live-helper.mjs ./bin/tadx

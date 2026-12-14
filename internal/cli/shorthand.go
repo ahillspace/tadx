@@ -40,8 +40,8 @@ var flagShorthands = map[string]string{
 var flagLongAliases = map[string]string{
 	"original": "ori", "exclude-type": "exty", "list-types": "lty",
 	"work-copy": "wcp", "from-changes": "fch", "audit-file": "auf", "changes-file": "chf", "template-field": "tpf", "acknowledge-unknown": "aku", "field": "fld", "attempt": "atm", "attempts": "ats", "verify": "vfy", "expect-preview": "exp",
-	"author-email": "aem", "no-startup": "nst", "repository": "rep",
-	"fields": "fds", "datasource": "ds",
+	"no-startup": "nst",
+	"fields":     "fds", "datasource": "ds",
 	"output":   "out",
 	"template": "tpl",
 	"no-wait":  "nwt", "operation-id": "opi",

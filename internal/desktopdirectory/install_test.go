@@ -13,14 +13,41 @@ import (
 	"time"
 )
 
-const fixtureDesktopContact = "maintainer@example.invalid"
+func testRepository(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	repo := filepath.Join(home, "Documents", "My Tableau Repository")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func TestInstallRequiresAnExistingTableauRepository(t *testing.T) {
+	repo := testRepository(t)
+	if err := os.Remove(repo); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	_, err := Install(t.Context(), state, true, filepath.Join(state, "config"))
+	if err == nil || !strings.Contains(err.Error(), "My Tableau Repository") {
+		t.Fatalf("missing repository: %v", err)
+	}
+	for _, path := range []string{repo, filepath.Join(state, markerName)} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("unexpected installation at %s: %v", path, err)
+		}
+	}
+}
 
 func TestInstallAuthorizesEveryPaneFromTheSameManifest(t *testing.T) {
-	state, repo := t.TempDir(), t.TempDir()
+	state, repo := t.TempDir(), testRepository(t)
 	config := filepath.Join(state, "config")
 	install := func() []byte {
 		t.Helper()
-		if _, err := Install(t.Context(), state, repo, fixtureDesktopContact, true, config); err != nil {
+		if _, err := Install(t.Context(), state, true, config); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(filepath.Join(repo, "Extensions", manifestName))
@@ -35,6 +62,43 @@ func TestInstallAuthorizesEveryPaneFromTheSameManifest(t *testing.T) {
 	}
 	if second := install(); !bytes.Equal(first, second) {
 		t.Fatal("re-running setup changed the installed pane URL")
+	}
+}
+
+func TestInstallUpdatesOwnedMetadataWithoutChangingPaneURL(t *testing.T) {
+	state, repo := t.TempDir(), testRepository(t)
+	config := filepath.Join(state, "config")
+	if _, err := Install(t.Context(), state, true, config); err != nil {
+		t.Fatal(err)
+	}
+	record, err := readInstallation(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(repo, "Extensions", manifestName)
+	want, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := bytes.Replace(want, []byte(`<author `), []byte(`<author organization="TADX" `), 1)
+	if bytes.Equal(previous, want) {
+		t.Fatal("expected author metadata")
+	}
+	record.Digest = digest(previous)
+	if err := saveInstallation(state, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, previous, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(t.Context(), state, true, config); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, want) {
+		t.Fatal("metadata update did not preserve the authorized pane URL")
+	}
+	if _, err := Uninstall(t.Context(), state); err != nil {
+		t.Fatalf("updated manifest was not recognized: %v", err)
 	}
 }
 
@@ -54,10 +118,7 @@ func TestLegacyManifestMigratesAndStopsItsHelper(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := manifest(fixtureDesktopContact, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	legacy := bytes.Replace(manifest(""), []byte("#tadx="), nil, 1)
 	target := filepath.Join(dir, manifestName)
 	if err := os.WriteFile(target, legacy, 0600); err != nil {
 		t.Fatal(err)
@@ -81,7 +142,7 @@ func TestLegacyManifestMigratesAndStopsItsHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cancel()
-	if _, err := Install(t.Context(), state, repo, fixtureDesktopContact, true, config); err != nil {
+	if _, err := Install(t.Context(), state, true, config); err != nil {
 		t.Fatal(err)
 	}
 	migrated, err := os.ReadFile(target)
@@ -112,15 +173,9 @@ func TestInstallResumesAnInterruptedManifestMigration(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := manifest(fixtureDesktopContact, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	legacy := bytes.Replace(manifest(""), []byte("#tadx="), nil, 1)
 	key := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{42}, 32))
-	updated, err := manifest(fixtureDesktopContact, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	updated := manifest(key)
 	config := filepath.Join(state, "config")
 	executable, err := os.Executable()
 	if err != nil {
@@ -136,7 +191,7 @@ func TestInstallResumesAnInterruptedManifestMigration(t *testing.T) {
 	if err := os.WriteFile(target, edited, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(t.Context(), state, repo, fixtureDesktopContact, true, config); err == nil {
+	if _, err := Install(t.Context(), state, true, config); err == nil {
 		t.Fatal("interrupted migration overwrote a modified manifest")
 	}
 	if data, err := os.ReadFile(target); err != nil || !bytes.Equal(data, edited) {
@@ -145,7 +200,7 @@ func TestInstallResumesAnInterruptedManifestMigration(t *testing.T) {
 	if err := os.WriteFile(target, legacy, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(t.Context(), state, repo, fixtureDesktopContact, true, config); err != nil {
+	if _, err := Install(t.Context(), state, true, config); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(target); err != nil || !bytes.Equal(data, updated) {
@@ -168,8 +223,7 @@ func manifestFixtureKey(t *testing.T, data []byte) []byte {
 }
 
 func TestManualInstallationPreservesForeignFiles(t *testing.T) {
-	state, repo := t.TempDir(), t.TempDir()
-	contact := strings.Join([]string{"maintainer", "example.invalid"}, "@")
+	state, repo := t.TempDir(), testRepository(t)
 	dir := filepath.Join(repo, "Extensions")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -178,7 +232,7 @@ func TestManualInstallationPreservesForeignFiles(t *testing.T) {
 	if err := os.WriteFile(target, []byte("existing user's file"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(context.Background(), state, repo, contact, true, filepath.Join(state, "config")); err == nil {
+	if _, err := Install(context.Background(), state, true, filepath.Join(state, "config")); err == nil {
 		t.Fatal("overwrote a foreign manifest")
 	}
 	b, _ := os.ReadFile(target)
@@ -188,7 +242,7 @@ func TestManualInstallationPreservesForeignFiles(t *testing.T) {
 	if err := os.Remove(target); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(context.Background(), state, repo, contact, true, filepath.Join(state, "config")); err != nil {
+	if _, err := Install(context.Background(), state, true, filepath.Join(state, "config")); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(target)
@@ -198,7 +252,7 @@ func TestManualInstallationPreservesForeignFiles(t *testing.T) {
 	if err = xml.Unmarshal(data, new(any)); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"workspace-extension", `email="` + contact + `"`, localOrigin, "<side-pane/>", `<resource id="name"><text locale="en_US">TADX Workspace Extension</text></resource>`} {
+	for _, want := range []string{"workspace-extension", `<author name="TADX" website="https://github.com/ahillspace/tadx"/>`, localOrigin, "<side-pane/>", `<resource id="name"><text locale="en_US">TADX Workspace Extension</text></resource>`} {
 		if !bytes.Contains(data, []byte(want)) {
 			t.Errorf("missing %q", want)
 		}
@@ -206,7 +260,7 @@ func TestManualInstallationPreservesForeignFiles(t *testing.T) {
 	if strings.Contains(string(data), "<permissions>") {
 		t.Fatal("unsupported permissions")
 	}
-	if _, err = Install(context.Background(), state, repo, contact, true, filepath.Join(state, "config")); err != nil {
+	if _, err = Install(context.Background(), state, true, filepath.Join(state, "config")); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(target, append(data, ' '), 0600); err != nil {

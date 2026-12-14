@@ -2274,7 +2274,7 @@
     "type": "change",
     "disposition": "ship",
     "owner": "cli",
-    "selectors": "Existing repository directory, publisher contact and optional manual startup",
+    "selectors": "Optional manual startup",
     "availability": "Local; Windows and macOS login startup",
     "local_write": true,
     "remote_mutation": false,

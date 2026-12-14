@@ -10,7 +10,7 @@ import (
 )
 
 type Dependencies struct {
-	Install   func(ctx context.Context, repository, contact string, manual bool) (any, error)
+	Install   func(ctx context.Context, manual bool) (any, error)
 	Uninstall func(context.Context) (any, error)
 	Pair      func(ctx context.Context, key string) (any, error)
 	Serve     func(context.Context) (any, error)
@@ -19,7 +19,7 @@ type Renderer interface{ Render(any) error }
 
 func New(d Dependencies, out Renderer) *cobra.Command {
 	root := &cobra.Command{Use: "desktop", Short: "Manage the TADX Workspace Extension."}
-	var repo, email, key string
+	var key string
 	var manual bool
 	command := func(name, short string, fn func(context.Context) (any, error)) *cobra.Command {
 		id := "desktop." + name
@@ -40,11 +40,8 @@ func New(d Dependencies, out Renderer) *cobra.Command {
 		root.AddCommand(c)
 		return c
 	}
-	install := command("install", "Install the TADX Workspace Extension manifest and enable the current user’s login helper.", func(ctx context.Context) (any, error) { return d.Install(ctx, repo, email, manual) })
-	install.Flags().StringVar(&repo, "repository", "", "existing My Tableau Repository directory")
-	install.Flags().StringVar(&email, "author-email", "", "publisher contact required by the Desktop manifest")
-	install.Flags().BoolVar(&manual, "no-startup", false, "install the manifest and start the helper manually")
-	_ = install.MarkFlagRequired("repository")
+	install := command("install", "Install the TADX Workspace Extension in My Tableau Repository and start its login helper.", func(ctx context.Context) (any, error) { return d.Install(ctx, manual) })
+	install.Flags().BoolVar(&manual, "no-startup", false, "skip login startup and run tadx desktop serve manually")
 	command("uninstall", "Remove the TADX Workspace Extension, login entry and authorization.", d.Uninstall)
 	pair := command("pair", "Authorize a public key for an older installation.", func(ctx context.Context) (any, error) { return d.Pair(ctx, key) })
 	pair.Flags().StringVar(&key, "key", "", "public key from a legacy Tableau pane")

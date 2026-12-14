@@ -20,12 +20,12 @@ import (
 func desktopCommands(options Options, configPath string) *desktopcli.Dependencies {
 	state := desktopdirectory.StateDir
 	return &desktopcli.Dependencies{
-		Install: func(ctx context.Context, repo, contact string, manual bool) (any, error) {
+		Install: func(ctx context.Context, manual bool) (any, error) {
 			s, e := state()
 			if e != nil {
 				return nil, e
 			}
-			return desktopdirectory.Install(ctx, s, repo, contact, manual, configPath)
+			return desktopdirectory.Install(ctx, s, manual, configPath)
 		},
 		Uninstall: func(ctx context.Context) (any, error) {
 			s, e := state()
