@@ -10,6 +10,9 @@ It does not query data values, render views, or retrieve Pulse insights.
 
 ## Learn once, then operate
 
+If `tadx` is missing from PATH, try `~/.local/bin/tadx` or `%LOCALAPPDATA%\Programs\tadx\bin\tadx.exe` on Windows.
+If that fails on macOS/Linux, try `"$SHELL" -ic 'command -v tadx'` (or `-lc` for login profiles) and use the absolute path it returns.
+
 Before Tableau or workspace work, run `tadx` once per session for local environments, credential configuration, workspace selection, and mutation policy; reuse that context until it changes.
 Skip that overview for help, capabilities, installed version, or local Guidance installation/removal.
 Go straight to known action help, for example `tadx content datasource inspect -h`; use `tadx -h` only when the route is unknown.
