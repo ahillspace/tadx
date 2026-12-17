@@ -70,8 +70,13 @@ func TestForegroundCancellationStopsRealWorkerBeforeSubmission(t *testing.T) {
 	}
 	options := publicationWorkerTestOptions(runtime.configPath, server, t)
 	workerDone := make(chan int, 1)
+	startupAcknowledged := make(chan struct{})
 	options.WorkerLauncher = func(ctx context.Context, directory, id string) error {
-		return launchPublicationWorkerProcessTest(ctx, directory, id, options.JobDirectory, server.Certificate().Raw, workerDone)
+		if err := launchPublicationWorkerProcessTest(ctx, directory, id, options.JobDirectory, server.Certificate().Raw, workerDone); err != nil {
+			return err
+		}
+		close(startupAcknowledged)
+		return nil
 	}
 	parentCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -86,6 +91,15 @@ func TestForegroundCancellationStopsRealWorkerBeforeSubmission(t *testing.T) {
 		code := Run(parentCtx, []string{"content", "workbook", "publish", "--file", file, "--environment", "production", "--project-id", "project-1", "--json"}, &output, options)
 		foregroundDone <- foregroundResult{code, output.String()}
 	}()
+	// The HTTP request can arrive while the fixture launcher is still waiting
+	// for startup. Cancel only after the launcher has successfully started the worker.
+	select {
+	case <-startupAcknowledged:
+	case got := <-foregroundDone:
+		t.Fatalf("foreground returned before worker startup: exit=%d output=%s", got.code, got.output)
+	case <-time.After(publicationWorkerTestStartLimit):
+		t.Fatal("fixture launcher did not acknowledge worker startup")
+	}
 	select {
 	case <-submitted:
 	case got := <-foregroundDone:
@@ -223,8 +237,13 @@ func TestCancellationDuringAdmittedSubmissionPreservesSuccess(t *testing.T) {
 	}
 	options := publicationWorkerTestOptions(runtime.configPath, server, t)
 	workerDone := make(chan int, 1)
+	startupAcknowledged := make(chan struct{})
 	options.WorkerLauncher = func(ctx context.Context, directory, id string) error {
-		return launchPublicationWorkerProcessTest(ctx, directory, id, options.JobDirectory, server.Certificate().Raw, workerDone)
+		if err := launchPublicationWorkerProcessTest(ctx, directory, id, options.JobDirectory, server.Certificate().Raw, workerDone); err != nil {
+			return err
+		}
+		close(startupAcknowledged)
+		return nil
 	}
 	parentCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -239,6 +258,13 @@ func TestCancellationDuringAdmittedSubmissionPreservesSuccess(t *testing.T) {
 		code := Run(parentCtx, []string{"content", "workbook", "publish", "--file", file, "--environment", "production", "--project-id", "project-1", "--json"}, &output, options)
 		foregroundDone <- foregroundResult{code, output.String()}
 	}()
+	select {
+	case <-startupAcknowledged:
+	case got := <-foregroundDone:
+		t.Fatalf("foreground returned before worker startup: exit=%d output=%s", got.code, got.output)
+	case <-time.After(publicationWorkerTestStartLimit):
+		t.Fatal("fixture launcher did not acknowledge worker startup")
+	}
 	select {
 	case <-submitted:
 	case got := <-foregroundDone:
